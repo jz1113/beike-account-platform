@@ -1,9 +1,12 @@
 import {
+  BulbOutlined,
+  CameraOutlined,
   CheckCircleOutlined,
   DeleteOutlined,
   EditOutlined,
   EyeOutlined,
   FileTextOutlined,
+  UserOutlined,
 } from '@ant-design/icons';
 import {
   Button,
@@ -26,25 +29,16 @@ import {
   buildAssetVersionedUrl,
   type EditTagModalState,
   type EnvSceneGroupEntry,
-  formatSeasonTagLabel,
-  KIND_LABEL_MAP,
   POSE_POOL_LABEL_MAP,
   type PersonaModalData,
   parseViewIndexNumber,
-  SLOT_SHORT_MAP,
   stripCategoryTitlePrefix,
   stripEnvViewSuffix,
 } from './jdVisualAssetLibraryMeta';
 import {
   formatAgeGroupLabel,
   formatColorBucketLabel,
-  formatEnvVariantLabel,
-  formatExpressionVibeLabel,
-  formatGazeModeLabel,
-  formatGreenFoliageRatioLabel,
   formatLightingTagLabel,
-  formatPoseFamilyLabel,
-  formatPropTagLabel,
   formatSceneGroupShortLabel,
   formatSceneTypeLabel,
   formatVibeKeywordsText,
@@ -56,9 +50,186 @@ import {
 
 const { Text } = Typography;
 
+interface CompactTagDescriptor {
+  key: string;
+  label: string;
+  color?: string;
+  tooltip?: string;
+}
+
+interface CompactKeyValueRow {
+  label: string;
+  value: string;
+}
+
+/** 渲染单行最多 3 枚精简标签，避免多行换行拥挤 */
+const CompactTagRow: React.FC<{ tags: CompactTagDescriptor[] }> = ({
+  tags,
+}) => {
+  if (tags.length === 0) return null;
+  return (
+    <Flex
+      gap={4}
+      wrap={false}
+      style={{ overflow: 'hidden', minHeight: 22, alignItems: 'center' }}
+    >
+      {tags.slice(0, 3).map((tag) => {
+        const node = (
+          <Tag
+            key={tag.key}
+            color={tag.color}
+            style={{
+              margin: 0,
+              fontSize: 11,
+              lineHeight: '18px',
+              flexShrink: 0,
+            }}
+          >
+            {tag.label}
+          </Tag>
+        );
+        return tag.tooltip ? (
+          <Tooltip key={tag.key} title={tag.tooltip}>
+            {node}
+          </Tooltip>
+        ) : (
+          node
+        );
+      })}
+    </Flex>
+  );
+};
+
+/** 渲染文本规格卡的紧凑对齐键值对 */
+const CompactKeyValueList: React.FC<{ rows: CompactKeyValueRow[] }> = ({
+  rows,
+}) => {
+  const { token } = theme.useToken();
+  return (
+    <Flex vertical gap={6} style={{ marginTop: 2 }}>
+      {rows.map((row) => (
+        <Flex key={row.label} align="baseline" gap={8}>
+          <Text
+            type="secondary"
+            style={{
+              width: 36,
+              flexShrink: 0,
+              fontSize: 11.5,
+              lineHeight: 1.5,
+            }}
+          >
+            {row.label}
+          </Text>
+          <Text
+            ellipsis={{ tooltip: row.value }}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              fontSize: 12,
+              lineHeight: 1.5,
+              color: token.colorText,
+            }}
+          >
+            {row.value}
+          </Text>
+        </Flex>
+      ))}
+    </Flex>
+  );
+};
+
+interface CardFooterBarProps {
+  checked: boolean;
+  disabled: boolean;
+  loading: boolean;
+  statusLabel: string;
+  onToggle: (checked: boolean) => void;
+  actions?: React.ReactNode;
+}
+
+/** 统一卡片底栏：左侧启用开关与紧凑状态，右侧弱化纯图标操作按钮 */
+const CardFooterBar: React.FC<CardFooterBarProps> = ({
+  checked,
+  disabled,
+  loading,
+  statusLabel,
+  onToggle,
+  actions,
+}) => {
+  const { token } = theme.useToken();
+  return (
+    <Flex
+      justify="space-between"
+      align="center"
+      style={{
+        marginTop: 'auto',
+        paddingTop: 6,
+        borderTop: `1px solid ${token.colorBorderSecondary}`,
+      }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <Space size={6} align="center">
+        <Switch
+          size="small"
+          checked={checked}
+          disabled={disabled}
+          loading={loading}
+          onChange={onToggle}
+        />
+        <Text type="secondary" style={{ fontSize: 11.5 }}>
+          {statusLabel}
+        </Text>
+      </Space>
+      {actions ? <Space size={2}>{actions}</Space> : null}
+    </Flex>
+  );
+};
+
+function formatUsageBadgeDescriptor(
+  count: number,
+  recent7d: number,
+  hotThreshold: number,
+  lastUsedAt?: number,
+  extraTooltip?: string,
+): CompactTagDescriptor {
+  const safeHot = Math.max(3, hotThreshold || 3);
+  const lastText =
+    lastUsedAt && lastUsedAt > 0
+      ? `最近使用：${new Date(lastUsedAt * 1000).toLocaleDateString('zh-CN')}`
+      : '尚未参与自动生图';
+  const tipParts = [
+    `累计调用 ${count} 次 · 近7天 ${recent7d} 次`,
+    lastText,
+    extraTooltip,
+  ].filter(Boolean);
+  if (count <= 0) {
+    return {
+      key: 'usage_count',
+      label: '闲置未用',
+      color: 'default',
+      tooltip: tipParts.join(' · '),
+    };
+  }
+  if (count >= safeHot) {
+    return {
+      key: 'usage_count',
+      label: `高频 ${count}次`,
+      color: 'volcano',
+      tooltip: tipParts.join(' · '),
+    };
+  }
+  return {
+    key: 'usage_count',
+    label: `已用 ${count}次`,
+    color: 'green',
+    tooltip: tipParts.join(' · '),
+  };
+}
+
 export interface JdEnvSceneGroupCardProps {
   entry: EnvSceneGroupEntry;
   canAuditAssets: boolean;
+  hotThreshold?: number;
   togglingGroupId: string | null;
   deletingGroupId: string | null;
   onToggleGroupEnabled: (sceneGroupId: string, checked: boolean) => void;
@@ -68,9 +239,11 @@ export interface JdEnvSceneGroupCardProps {
   onDeleteGroup: (sceneGroupId: string) => void;
 }
 
+/** 实景空镜组聚合卡片：2x2 视角预览 + 精简标题与单行标签 + 图标底栏 */
 export const JdEnvSceneGroupCard: React.FC<JdEnvSceneGroupCardProps> = ({
   entry,
   canAuditAssets,
+  hotThreshold = 3,
   togglingGroupId,
   deletingGroupId,
   onToggleGroupEnabled,
@@ -95,31 +268,6 @@ export const JdEnvSceneGroupCard: React.FC<JdEnvSceneGroupCardProps> = ({
   const spaceTypeLabel = formatSceneTypeLabel(
     readStringField(firstResolved.meta, 'space_type', 'spaceType'),
   );
-  const greenRatios = views
-    .map((v) => {
-      const vm = resolveVisualAssetTitleAndCode(v).meta;
-      const raw = vm?.green_foliage_ratio ?? vm?.greenFoliageRatio;
-      const hasStat = vm?.has_green_foliage_stat ?? vm?.hasGreenFoliageStat;
-      if (
-        raw === undefined ||
-        raw === null ||
-        raw === '' ||
-        (hasStat === false && Number(raw) === 0)
-      ) {
-        return null;
-      }
-      const n = Number(raw);
-      return Number.isFinite(n) ? n : null;
-    })
-    .filter((n): n is number => n !== null);
-  const avgGreenRatio =
-    greenRatios.length > 0
-      ? greenRatios.reduce((a, b) => a + b, 0) / greenRatios.length
-      : undefined;
-  const greenFoliageLabel = formatGreenFoliageRatioLabel(
-    avgGreenRatio,
-    greenRatios.length > 0,
-  );
   const isIndoor = Boolean(firstResolved.meta?.is_indoor);
   const envUsage = (
     first.sceneUsage ||
@@ -136,12 +284,15 @@ export const JdEnvSceneGroupCard: React.FC<JdEnvSceneGroupCardProps> = ({
     readStringField(firstResolved.meta, 'season_tag', 'seasonTag') ||
     'all_season'
   ).toLowerCase();
-  const seasonMeta = formatSeasonTagLabel(envSeason);
   const groupNeedsAdjust = views.some(
     (v) =>
       (v.assetStatus ||
-        readStringField(resolveVisualAssetTitleAndCode(v).meta, 'asset_status')) ===
-      'needs_adjust',
+        readStringField(
+          resolveVisualAssetTitleAndCode(v).meta,
+          'asset_status',
+          'assetStatus',
+        ) ||
+        'active') === 'needs_adjust',
   );
   const groupAdjustNote =
     views
@@ -151,17 +302,80 @@ export const JdEnvSceneGroupCard: React.FC<JdEnvSceneGroupCardProps> = ({
           readStringField(
             resolveVisualAssetTitleAndCode(v).meta,
             'adjust_note',
+            'adjustNote',
           ),
       )
       .find(Boolean) || '';
-  const gPass = first.passCount || 0;
-  const gExc = first.excellentCount || 0;
-  const gRej = first.rejectCount || 0;
-  const gHasHealth = gPass + gExc + gRej > 0;
-  const cleanPrompt = (first.promptText?.trim() || '同景多视角纯净实景空镜组')
+  const cleanPrompt = (
+    first.promptText?.trim() || '同景多视角纯净实景空镜组'
+  )
     .replace(/（第\s*\d+\/\d+\s*视角）/g, '')
     .trim();
   const previewViews = views.slice(0, 4);
+
+  const titleTooltip = [
+    `${cleanGroupTitle}（${entry.sceneGroupId}）`,
+    spaceTypeLabel || undefined,
+    lightingLabel || undefined,
+    cleanPrompt,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const groupUsageCount =
+    first.groupUsageCount ??
+    views.reduce((acc, v) => Math.max(acc, v.groupUsageCount ?? 0), 0);
+  const groupRecent7d =
+    first.recent7dUsageCount ??
+    views.reduce((acc, v) => Math.max(acc, v.recent7dUsageCount ?? 0), 0);
+  const groupLastUsedAt = views.reduce(
+    (acc, v) => Math.max(acc, v.lastUsedAt ?? 0),
+    0,
+  );
+  const viewUsageDist = views
+    .map((v) => {
+      const vr = resolveVisualAssetTitleAndCode(v);
+      const vn = parseViewIndexNumber(v, vr.viewIndex);
+      return `V${vn}:${v.usageCount ?? 0}`;
+    })
+    .join(' ');
+
+  const compactTags: CompactTagDescriptor[] = [];
+  if (groupNeedsAdjust) {
+    compactTags.push({
+      key: 'needs_adjust',
+      label: '待调整',
+      color: 'warning',
+      tooltip: groupAdjustNote || '已移入待调整池并暂停自动调度',
+    });
+  }
+  compactTags.push({
+    key: 'usage',
+    label: envUsage === 'still' ? '静物微景' : '人物实景',
+    color: envUsage === 'still' ? 'purple' : 'cyan',
+  });
+  if (!groupNeedsAdjust) {
+    compactTags.push({
+      key: 'space_views',
+      label: `${envSpace === 'indoor' ? '室内' : '室外'}·${views.length}视角`,
+      color: envSpace === 'indoor' ? 'geekblue' : 'lime',
+    });
+  }
+  compactTags.push(
+    formatUsageBadgeDescriptor(
+      groupUsageCount,
+      groupRecent7d,
+      hotThreshold,
+      groupLastUsedAt,
+      viewUsageDist ? `各视角调用：${viewUsageDist}` : undefined,
+    ),
+  );
+
+  const statusLabel = allEnabled
+    ? '已启用'
+    : anyEnabled
+      ? `${enabledCount}/${views.length} 启用`
+      : '已停用';
 
   return (
     <Col xs={24} sm={12} md={8} lg={6}>
@@ -178,7 +392,7 @@ export const JdEnvSceneGroupCard: React.FC<JdEnvSceneGroupCardProps> = ({
             padding: 10,
             display: 'flex',
             flexDirection: 'column',
-            gap: 7,
+            gap: 8,
             height: '100%',
           },
         }}
@@ -186,7 +400,7 @@ export const JdEnvSceneGroupCard: React.FC<JdEnvSceneGroupCardProps> = ({
         <JdImagePreviewGroup rawUrls={groupRawUrls}>
           <div
             style={{
-              height: 184,
+              height: 192,
               borderRadius: 8,
               padding: 4,
               background: token.colorFillQuaternary,
@@ -210,7 +424,7 @@ export const JdEnvSceneGroupCard: React.FC<JdEnvSceneGroupCardProps> = ({
                     position: 'relative',
                     borderRadius: 5,
                     overflow: 'hidden',
-                    background: '#ffffff',
+                    background: token.colorFillTertiary,
                     border: `1px solid ${token.colorBorderSecondary}`,
                     opacity: v.enabled ? 1 : 0.5,
                   }}
@@ -223,9 +437,9 @@ export const JdEnvSceneGroupCard: React.FC<JdEnvSceneGroupCardProps> = ({
                   <span
                     style={{
                       position: 'absolute',
-                      top: 3,
-                      left: 3,
-                      padding: '0 4px',
+                      left: 4,
+                      top: 4,
+                      padding: '1px 5px',
                       borderRadius: 4,
                       fontSize: 10,
                       lineHeight: '15px',
@@ -243,7 +457,7 @@ export const JdEnvSceneGroupCard: React.FC<JdEnvSceneGroupCardProps> = ({
                         position: 'absolute',
                         right: 3,
                         bottom: 3,
-                        padding: '0 5px',
+                        padding: '1px 5px',
                         borderRadius: 4,
                         fontSize: 10,
                         lineHeight: '16px',
@@ -262,220 +476,103 @@ export const JdEnvSceneGroupCard: React.FC<JdEnvSceneGroupCardProps> = ({
           </div>
         </JdImagePreviewGroup>
 
-        <Flex
-          justify="space-between"
-          align="flex-start"
-          gap={6}
-          wrap="nowrap"
-        >
-          <div style={{ minWidth: 0, flex: 1 }}>
-            <Tooltip title={cleanGroupTitle}>
-              <Text
-                strong
-                ellipsis
-                style={{
-                  display: 'block',
-                  fontSize: 13,
-                  lineHeight: 1.35,
-                }}
-              >
-                {cleanGroupTitle}
-              </Text>
-            </Tooltip>
-            <Text
-              type="secondary"
-              ellipsis
-              style={{
-                display: 'block',
-                fontSize: 10.5,
-                fontFamily: 'monospace',
-                marginTop: 1,
-              }}
-            >
-              {entry.sceneGroupId} · 共 {views.length} 视角
-            </Text>
-          </div>
-          <Tag
-            color="green"
-            style={{ margin: 0, fontSize: 11, flexShrink: 0 }}
-          >
-            实景空镜组
-          </Tag>
-        </Flex>
-
-        <Flex gap={4} wrap="wrap">
-          <Tag
-            color={envUsage === 'still' ? 'purple' : 'cyan'}
-            style={{ margin: 0, fontSize: 11, fontWeight: 500 }}
-          >
-            {envUsage === 'still' ? '静物微景' : '人物实景'}
-          </Tag>
-          <Tag
-            color={envSpace === 'indoor' ? 'geekblue' : 'lime'}
-            style={{ margin: 0, fontSize: 11 }}
-          >
-            {envSpace === 'indoor' ? '室内' : '室外'}
-          </Tag>
-          <Tag color={seasonMeta.color} style={{ margin: 0, fontSize: 11 }}>
-            {seasonMeta.label}
-          </Tag>
-          {groupNeedsAdjust && (
-            <Tooltip
-              title={groupAdjustNote || '该空镜组已被标为待调整，已暂停调度'}
-            >
-              <Tag
-                color="warning"
-                style={{ margin: 0, fontSize: 11, fontWeight: 600 }}
-              >
-                待调整
-              </Tag>
-            </Tooltip>
-          )}
-          {gHasHealth && (
-            <Tag style={{ margin: 0, fontSize: 11 }}>
-              过{gPass} · 优{gExc} · 驳{gRej}
-            </Tag>
-          )}
-          {greenFoliageLabel && (
-            <Tag color="lime" style={{ margin: 0, fontSize: 11 }}>
-              {greenFoliageLabel}
-            </Tag>
-          )}
-          {lightingLabel && (
-            <Tag color="orange" style={{ margin: 0, fontSize: 11 }}>
-              {lightingLabel}
-            </Tag>
-          )}
-          {spaceTypeLabel && (
-            <Tag style={{ margin: 0, fontSize: 11 }}>{spaceTypeLabel}</Tag>
-          )}
-          {firstResolved.envVariant === 'multi_angle' &&
-            anyEnabled &&
-            enabledCount < 4 && (
-              <Tag color="warning" style={{ margin: 0, fontSize: 11 }}>
-                启用仅 {enabledCount}/4 张（暂停入池）
-              </Tag>
-            )}
-        </Flex>
-
-        <Tooltip title={cleanPrompt}>
-          <div
-            style={{
-              fontSize: 11.5,
-              lineHeight: 1.45,
-              color: token.colorTextSecondary,
-              display: '-webkit-box',
-              WebkitLineClamp: 2,
-              WebkitBoxOrient: 'vertical',
-              overflow: 'hidden',
-              flex: 1,
-              minHeight: 34,
-            }}
-          >
-            {cleanPrompt}
-          </div>
+        <Tooltip title={titleTooltip}>
+          <Text strong ellipsis style={{ fontSize: 13.5, lineHeight: 1.4 }}>
+            {cleanGroupTitle}
+          </Text>
         </Tooltip>
 
-        <Flex
-          justify="space-between"
-          align="center"
-          gap={4}
-          style={{
-            paddingTop: 6,
-            borderTop: `1px solid ${token.colorSplit}`,
-          }}
-        >
-          <Space size={5}>
-            <Switch
-              size="small"
-              checked={anyEnabled}
-              disabled={!canAuditAssets}
-              loading={togglingGroupId === entry.sceneGroupId}
-              onChange={(checked) =>
-                onToggleGroupEnabled(entry.sceneGroupId, checked)
-              }
-            />
-            <Text type="secondary" style={{ fontSize: 11 }}>
-              {allEnabled
-                ? '已启用'
-                : anyEnabled
-                  ? `启用 ${enabledCount}/${views.length}`
-                  : '已停用'}
-            </Text>
-          </Space>
+        <CompactTagRow tags={compactTags} />
 
-          <Space size={2}>
-            {canAuditAssets && (
-              <Button
-                size="small"
-                type="link"
-                icon={<EditOutlined />}
-                style={{ paddingInline: 4, fontSize: 11.5 }}
-                onClick={() =>
-                  onOpenEditModal({
-                    mode: 'env_group',
-                    sceneGroupId: entry.sceneGroupId,
-                    title: cleanGroupTitle,
-                    posePool: 'WEAR_FULL',
-                    sceneUsage: envUsage,
-                    spaceEnv: envSpace,
-                    seasonTag: envSeason,
-                    assetStatus: groupNeedsAdjust ? 'needs_adjust' : 'active',
-                    adjustNote: groupAdjustNote,
-                    saving: false,
-                  })
-                }
-              >
-                改标签
-              </Button>
-            )}
-            {canAuditAssets && groupNeedsAdjust && (
-              <Button
-                size="small"
-                type="link"
-                icon={<CheckCircleOutlined />}
-                style={{
-                  paddingInline: 4,
-                  fontSize: 11.5,
-                  color: token.colorSuccess,
-                }}
-                onClick={() => onQuickRestoreActive(entry.sceneGroupId)}
-              >
-                恢复
-              </Button>
-            )}
-            <Button
-              size="small"
-              type="link"
-              icon={<EyeOutlined />}
-              style={{ paddingInline: 4, fontSize: 11.5 }}
-              onClick={() => onOpenGroupDetail(entry.sceneGroupId)}
-            >
-              明细({views.length})
-            </Button>
-            {canAuditAssets && (
-              <Popconfirm
-                title={`确认删除整组 ${entry.sceneGroupId}？`}
-                description={`将永久删除该组全部 ${views.length} 张视角图片并刷新索引快照。`}
-                okText="删整组"
-                cancelText="取消"
-                okButtonProps={{ danger: true }}
-                onConfirm={() => onDeleteGroup(entry.sceneGroupId)}
-              >
+        <CardFooterBar
+          checked={allEnabled}
+          disabled={!canAuditAssets}
+          loading={togglingGroupId === entry.sceneGroupId}
+          statusLabel={statusLabel}
+          onToggle={(checked) =>
+            onToggleGroupEnabled(entry.sceneGroupId, checked)
+          }
+          actions={
+            <>
+              <Tooltip title={`查看视角明细 (${views.length})`}>
                 <Button
                   size="small"
                   type="text"
-                  danger
-                  loading={deletingGroupId === entry.sceneGroupId}
-                  icon={<DeleteOutlined />}
-                  style={{ paddingInline: 4, fontSize: 11.5 }}
+                  icon={<EyeOutlined />}
+                  aria-label="查看视角明细"
+                  style={{ color: token.colorTextTertiary, paddingInline: 5 }}
+                  onClick={() => onOpenGroupDetail(entry.sceneGroupId)}
+                />
+              </Tooltip>
+              {canAuditAssets && (
+                <Tooltip title="编辑标签与状态">
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<EditOutlined />}
+                    aria-label="编辑标签与状态"
+                    style={{
+                      color: token.colorTextTertiary,
+                      paddingInline: 5,
+                    }}
+                    onClick={() =>
+                      onOpenEditModal({
+                        mode: 'env_group',
+                        sceneGroupId: entry.sceneGroupId,
+                        title: cleanGroupTitle,
+                        posePool: 'WEAR_FULL',
+                        sceneUsage: envUsage,
+                        spaceEnv: envSpace,
+                        seasonTag: envSeason,
+                        assetStatus: groupNeedsAdjust
+                          ? 'needs_adjust'
+                          : 'active',
+                        adjustNote: groupAdjustNote,
+                        saving: false,
+                      })
+                    }
+                  />
+                </Tooltip>
+              )}
+              {canAuditAssets && groupNeedsAdjust && (
+                <Tooltip title="恢复启用">
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<CheckCircleOutlined />}
+                    aria-label="恢复启用"
+                    style={{ color: token.colorSuccess, paddingInline: 5 }}
+                    onClick={() => onQuickRestoreActive(entry.sceneGroupId)}
+                  />
+                </Tooltip>
+              )}
+              {canAuditAssets && (
+                <Popconfirm
+                  title={`确认删除整组 ${entry.sceneGroupId}？`}
+                  description={`将永久删除该组全部 ${views.length} 张视角图片并刷新索引快照。`}
+                  okText="删整组"
+                  cancelText="取消"
+                  okButtonProps={{ danger: true }}
+                  onConfirm={() => onDeleteGroup(entry.sceneGroupId)}
                 >
-                  删除
-                </Button>
-              </Popconfirm>
-            )}
-          </Space>
-        </Flex>
+                  <Tooltip title="删除整组">
+                    <Button
+                      size="small"
+                      type="text"
+                      loading={deletingGroupId === entry.sceneGroupId}
+                      icon={<DeleteOutlined />}
+                      aria-label="删除整组"
+                      style={{
+                        color: token.colorTextTertiary,
+                        paddingInline: 5,
+                      }}
+                    />
+                  </Tooltip>
+                </Popconfirm>
+              )}
+            </>
+          }
+        />
       </Card>
     </Col>
   );
@@ -484,6 +581,7 @@ export const JdEnvSceneGroupCard: React.FC<JdEnvSceneGroupCardProps> = ({
 export interface JdSingleVisualAssetCardProps {
   item: JdVisualAssetItem;
   canAuditAssets: boolean;
+  hotThreshold?: number;
   togglingId: number | null;
   deletingId: number | null;
   onToggleEnabled: (item: JdVisualAssetItem, checked: boolean) => void;
@@ -493,11 +591,13 @@ export interface JdSingleVisualAssetCardProps {
   onOpenPersonaModal: (data: PersonaModalData) => void;
 }
 
+/** 单条视觉资产卡片：区分图片卡（动作/色卡/单张空镜）与一体化文本卡（素人骨相/机位/光影） */
 export const JdSingleVisualAssetCard: React.FC<
   JdSingleVisualAssetCardProps
 > = ({
   item,
   canAuditAssets,
+  hotThreshold = 3,
   togglingId,
   deletingId,
   onToggleEnabled,
@@ -507,10 +607,6 @@ export const JdSingleVisualAssetCard: React.FC<
   onOpenPersonaModal,
 }) => {
   const { token } = theme.useToken();
-  const kindMeta = KIND_LABEL_MAP[item.assetKind] || {
-    label: item.assetKind,
-    color: 'default',
-  };
   const resolved = resolveVisualAssetTitleAndCode(item);
   const ageText = formatAgeGroupLabel(
     resolved.ageGroup,
@@ -522,6 +618,7 @@ export const JdSingleVisualAssetCard: React.FC<
   const isPersona = item.assetKind === 'persona_card';
   const isCamera = item.assetKind === 'camera_card';
   const isLighting = item.assetKind === 'lighting_rule';
+
   const displayCardTitle = isColor
     ? stripCategoryTitlePrefix(resolved.title, item.catL3)
     : resolved.title;
@@ -542,57 +639,24 @@ export const JdSingleVisualAssetCard: React.FC<
   const itemAdjustNote =
     item.adjustNote ||
     readStringField(resolved.meta, 'adjust_note', 'adjustNote');
-  const iPass = item.passCount || 0;
-  const iExc = item.excellentCount || 0;
-  const iRej = item.rejectCount || 0;
-  const iDel = item.singleDeleteCount || 0;
-  const iHasHealth = iPass + iExc + iRej + iDel > 0;
+
   const colorBucketLabel = isColor
     ? formatColorBucketLabel(resolveColorBaseBucket(resolved.meta, item.slot))
     : '';
   const colorFamilyLabel = isColor ? resolveColorFamilyLabel(resolved.meta) : '';
-  const sceneTypeLabel = isEnv
-    ? formatSceneTypeLabel(
-        readStringField(resolved.meta, 'scene_type', 'sceneType'),
-      )
-    : '';
-  const spaceTypeLabel = isEnv
-    ? formatSceneTypeLabel(
-        readStringField(resolved.meta, 'space_type', 'spaceType'),
-      )
-    : '';
-  const greenFoliageLabel = isEnv
-    ? formatGreenFoliageRatioLabel(
-        resolved.meta?.green_foliage_ratio ?? resolved.meta?.greenFoliageRatio,
-        resolved.meta?.has_green_foliage_stat ??
-          resolved.meta?.hasGreenFoliageStat,
-      )
-    : '';
-  const poseFamilyLabel = isPose
-    ? formatPoseFamilyLabel(
-        readStringField(resolved.meta, 'pose_family', 'poseFamily'),
-      )
-    : '';
-  const gazeModeLabel = isPose
-    ? formatGazeModeLabel(readStringField(resolved.meta, 'gaze_mode', 'gazeMode'))
-    : '';
-  const expressionVibeLabel = isPose
-    ? formatExpressionVibeLabel(
-        readStringField(resolved.meta, 'expression_vibe', 'expressionVibe'),
-      )
-    : '';
-  const propTagLabel = isPose
-    ? formatPropTagLabel(readStringField(resolved.meta, 'prop_tag', 'propTag'))
-    : '';
   const sceneViewTag = isEnv
     ? formatSceneGroupShortLabel(resolved.sceneGroupId, resolved.viewIndex)
     : '';
+  const isIndoor = Boolean(resolved.meta?.is_indoor);
+  const envSpace = (
+    item.spaceEnv ||
+    readStringField(resolved.meta, 'space_env', 'spaceEnv') ||
+    (isIndoor ? 'indoor' : 'outdoor')
+  ).toLowerCase();
   const lightingTagLabel = formatLightingTagLabel(resolved.lightingTag);
   const promptOnly =
     item.promptOnly ?? item.prompt_only ?? Boolean(resolved.meta?.prompt_only);
-  const envVariantLabel = isEnv
-    ? formatEnvVariantLabel(resolved.envVariant)
-    : '';
+
   const personaHair = isPersona ? readStringField(resolved.meta, 'hair') : '';
   const personaFaceBone = isPersona
     ? readStringField(resolved.meta, 'face_bone', 'faceBone')
@@ -649,43 +713,322 @@ export const JdSingleVisualAssetCard: React.FC<
       multiviewPromptCn ||
       promptOnly,
   );
-  const promptSummary = isPersona
-    ? [
-        distilledAppearanceCn
-          ? `骨相：${distilledAppearanceCn}`
-          : personaFaceBone
-            ? `骨相：${personaFaceBone}`
-            : '',
-        personaSkinTexture ? `肤质：${personaSkinTexture}` : '',
-        exprRule ? `表情：${exprRule}` : '',
-        microRule ? `微动作：${microRule}` : '',
-      ]
-        .filter(Boolean)
-        .join(' ｜ ') ||
-      item.promptText?.trim() ||
-      '自然素人骨相档案'
-    : isCamera
+
+  const openPersonaDetailModal = () => {
+    onOpenPersonaModal({
+      title: resolved.title,
+      genderLabel: resolved.genderLabel,
+      ageLabel: ageText,
+      hair: personaHair,
+      faceBone: personaFaceBone,
+      skinTexture: personaSkinTexture,
+      vibeKeywords: personaVibeKeywords as string | string[] | undefined,
+      promptOnly: Boolean(promptOnly || !item.fileUrl),
+      multiviewPromptCn,
+      multiviewPromptFile,
+      distilledAppearanceCn,
+      expressionManagement: exprRule,
+      microActionRules: microRule,
+    });
+  };
+
+  if (isPersona || isCamera || isLighting) {
+    const headerIcon = isPersona ? (
+      <UserOutlined style={{ color: token.colorInfo, flexShrink: 0 }} />
+    ) : isLighting ? (
+      <BulbOutlined style={{ color: '#ea580c', flexShrink: 0 }} />
+    ) : (
+      <CameraOutlined style={{ color: token.colorWarning, flexShrink: 0 }} />
+    );
+
+    const badgeTag = isPersona
       ? [
-          readStringField(resolved.meta, 'device', 'focal_length'),
-          readStringField(resolved.meta, 'dof', 'aperture'),
-          readStringField(resolved.meta, 'rule_text', 'color_rule'),
+          resolved.genderLabel,
+          readStringField(resolved.meta, 'age')
+            ? `${readStringField(resolved.meta, 'age')}岁`
+            : ageText,
         ]
           .filter(Boolean)
-          .join(' · ') ||
-        item.promptText?.trim() ||
-        '光学机位构图规则'
+          .join(' · ') || '素人'
       : isLighting
+        ? '光影'
+        : '机位';
+
+    const kvRows: CompactKeyValueRow[] = isPersona
+      ? [
+          {
+            label: '骨相',
+            value:
+              distilledAppearanceCn ||
+              personaFaceBone ||
+              item.promptText?.trim() ||
+              '自然素人骨相档案',
+          },
+          {
+            label: '肤质',
+            value: personaSkinTexture || personaHair || '原生真实肌理',
+          },
+          {
+            label: '神态',
+            value:
+              [exprRule, microRule].filter(Boolean).join(' · ') ||
+              personaVibeText ||
+              '自然松弛日常态',
+          },
+        ]
+      : isCamera
         ? [
-            lightingTagLabel,
-            readStringField(resolved.meta, 'light'),
-            readStringField(resolved.meta, 'color_temp', 'mood'),
-            readStringField(resolved.meta, 'rule_text'),
+            {
+              label: '焦段',
+              value:
+                [
+                  readStringField(resolved.meta, 'device'),
+                  readStringField(resolved.meta, 'focal_length'),
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || '全画幅标准定焦',
+            },
+            {
+              label: '景深',
+              value:
+                [
+                  readStringField(resolved.meta, 'aperture'),
+                  readStringField(resolved.meta, 'dof'),
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || '自然景深虚化',
+            },
+            {
+              label: '构图',
+              value:
+                readStringField(
+                  resolved.meta,
+                  'rule_text',
+                  'composition',
+                  'color_rule',
+                ) ||
+                item.promptText?.trim() ||
+                '平视日常种草构图',
+            },
           ]
-            .filter(Boolean)
-            .join(' · ') ||
-          item.promptText?.trim() ||
-          '场景自然光影规则'
-        : item.promptText?.trim() || '暂无中文提示词描述';
+        : [
+            {
+              label: '光源',
+              value:
+                readStringField(resolved.meta, 'light', 'source') ||
+                lightingTagLabel ||
+                '自然环境日光',
+            },
+            {
+              label: '色温',
+              value:
+                [
+                  readStringField(resolved.meta, 'color_temp', 'colorTemp'),
+                  readStringField(resolved.meta, 'mood'),
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || '自然还原色调',
+            },
+            {
+              label: '光控',
+              value:
+                readStringField(
+                  resolved.meta,
+                  'rule_text',
+                  'shadow_rule',
+                  'highlight_rule',
+                ) ||
+                item.promptText?.trim() ||
+                '高光不过曝、暗部保留细节',
+            },
+          ];
+
+    return (
+      <Col xs={24} sm={12} md={8} lg={6}>
+        <Card
+          size="small"
+          variant="outlined"
+          hoverable={isPersona && hasPersonaArchiveContent}
+          onClick={
+            isPersona && hasPersonaArchiveContent
+              ? openPersonaDetailModal
+              : undefined
+          }
+          style={{
+            borderRadius: 10,
+            height: '100%',
+            opacity: item.enabled ? 1 : 0.68,
+            cursor: isPersona && hasPersonaArchiveContent ? 'pointer' : 'default',
+          }}
+          styles={{
+            body: {
+              padding: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              height: '100%',
+            },
+          }}
+        >
+          <Flex justify="space-between" align="center" gap={8}>
+            <Flex align="center" gap={6} style={{ minWidth: 0, flex: 1 }}>
+              {headerIcon}
+              <Tooltip title={displayCardTitle}>
+                <Text
+                  strong
+                  ellipsis
+                  style={{ fontSize: 13.5, lineHeight: 1.4 }}
+                >
+                  {displayCardTitle}
+                </Text>
+              </Tooltip>
+            </Flex>
+            <Tag
+              color={isPersona ? 'cyan' : isLighting ? 'orange' : 'gold'}
+              style={{ margin: 0, fontSize: 11, flexShrink: 0 }}
+            >
+              {badgeTag}
+            </Tag>
+          </Flex>
+
+          <CompactKeyValueList rows={kvRows} />
+
+          <CardFooterBar
+            checked={item.enabled}
+            disabled={!canAuditAssets}
+            loading={togglingId === item.id}
+            statusLabel={item.enabled ? '已启用' : '已停用'}
+            onToggle={(checked) => onToggleEnabled(item, checked)}
+            actions={
+              <>
+                {isPersona && hasPersonaArchiveContent && (
+                  <Tooltip title="查看完整素人骨相档案">
+                    <Button
+                      size="small"
+                      type="text"
+                      icon={<FileTextOutlined />}
+                      aria-label="查看完整素人骨相档案"
+                      style={{
+                        color: token.colorTextTertiary,
+                        paddingInline: 5,
+                      }}
+                      onClick={openPersonaDetailModal}
+                    />
+                  </Tooltip>
+                )}
+                {canAuditAssets && (
+                  <Popconfirm
+                    title="确认删除该资产？"
+                    description="删除后无法自动恢复，生图编排将不再调用该条资产。"
+                    okText="删除"
+                    cancelText="取消"
+                    okButtonProps={{ danger: true }}
+                    onConfirm={() => onDeleteAsset(item)}
+                  >
+                    <Tooltip title="删除资产">
+                      <Button
+                        size="small"
+                        type="text"
+                        loading={deletingId === item.id}
+                        icon={<DeleteOutlined />}
+                        aria-label="删除资产"
+                        style={{
+                          color: token.colorTextTertiary,
+                          paddingInline: 5,
+                        }}
+                      />
+                    </Tooltip>
+                  </Popconfirm>
+                )}
+              </>
+            }
+          />
+        </Card>
+      </Col>
+    );
+  }
+
+  const imagePromptTooltip = [
+    displayCardTitle,
+    item.promptText?.trim() || undefined,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const compactTags: CompactTagDescriptor[] = [];
+  if (isPose) {
+    if (itemStatus === 'needs_adjust') {
+      compactTags.push({
+        key: 'needs_adjust',
+        label: '待调整',
+        color: 'warning',
+        tooltip: itemAdjustNote || '已移入待调整池并暂停自动调度',
+      });
+    }
+    if (posePoolMeta) {
+      compactTags.push({
+        key: 'pose_pool',
+        label: posePoolMeta.label,
+        color: posePoolMeta.color,
+      });
+    }
+    if (resolved.genderLabel) {
+      compactTags.push({
+        key: 'gender',
+        label: resolved.genderLabel,
+        color: 'cyan',
+      });
+    }
+    compactTags.push(
+      formatUsageBadgeDescriptor(
+        item.usageCount ?? 0,
+        item.recent7dUsageCount ?? 0,
+        hotThreshold,
+        item.lastUsedAt,
+        item.hasBackPose ? '含背影动作' : '仅正侧动作',
+      ),
+    );
+  } else if (isColor) {
+    compactTags.push({
+      key: 'color_mode',
+      label: colorIsObject ? '静物器物' : '穿戴穿搭',
+      color: colorIsObject ? 'gold' : 'blue',
+    });
+    if (colorBucketLabel) {
+      compactTags.push({
+        key: 'color_bucket',
+        label: colorBucketLabel,
+        color: 'purple',
+      });
+    }
+    if (colorFamilyLabel && colorFamilyLabel !== colorBucketLabel) {
+      compactTags.push({
+        key: 'color_family',
+        label: colorFamilyLabel,
+        color: 'magenta',
+      });
+    }
+  } else if (isEnv) {
+    if (sceneViewTag) {
+      compactTags.push({
+        key: 'scene_view',
+        label: sceneViewTag,
+        color: 'cyan',
+      });
+    }
+    compactTags.push({
+      key: 'env_space',
+      label: envSpace === 'indoor' ? '室内' : '室外',
+      color: envSpace === 'indoor' ? 'geekblue' : 'lime',
+    });
+    if (lightingTagLabel) {
+      compactTags.push({
+        key: 'lighting',
+        label: lightingTagLabel,
+        color: 'orange',
+      });
+    }
+  }
 
   return (
     <Col xs={24} sm={12} md={8} lg={6}>
@@ -702,320 +1045,100 @@ export const JdSingleVisualAssetCard: React.FC<
             padding: 10,
             display: 'flex',
             flexDirection: 'column',
-            gap: 7,
+            gap: 8,
             height: '100%',
           },
         }}
       >
         <JdVisualAssetCardHeader
           item={item}
-          title={resolved.title}
+          title={displayCardTitle}
           meta={resolved.meta}
         />
 
-        <Flex
-          justify="space-between"
-          align="flex-start"
-          gap={6}
-          wrap="nowrap"
-        >
-          <div style={{ minWidth: 0, flex: 1 }}>
-            <Tooltip
-              title={
-                resolved.code
-                  ? `${resolved.title}（${item.assetUid}）`
-                  : resolved.title
-              }
-            >
-              <Text
-                strong
-                ellipsis
-                style={{
-                  display: 'block',
-                  fontSize: 13,
-                  lineHeight: 1.35,
-                }}
-              >
-                {displayCardTitle}
-              </Text>
-            </Tooltip>
-          </div>
-          <Tag
-            color={kindMeta.color}
-            style={{ margin: 0, fontSize: 11, flexShrink: 0 }}
-          >
-            {kindMeta.label}
-          </Tag>
-        </Flex>
+        <Tooltip title={imagePromptTooltip}>
+          <Text strong ellipsis style={{ fontSize: 13.5, lineHeight: 1.4 }}>
+            {displayCardTitle}
+          </Text>
+        </Tooltip>
 
-        <Flex gap={4} wrap="wrap">
-          {isPose && posePoolMeta && (
-            <Tag
-              color={posePoolMeta.color}
-              style={{ margin: 0, fontSize: 11, fontWeight: 600 }}
-            >
-              {posePoolMeta.label}
-            </Tag>
-          )}
-          {itemStatus === 'needs_adjust' && (
-            <Tooltip title={itemAdjustNote || '已移入待调整池并暂停自动调度'}>
-              <Tag
-                color="warning"
-                style={{ margin: 0, fontSize: 11, fontWeight: 600 }}
-              >
-                待调整
-              </Tag>
-            </Tooltip>
-          )}
-          {iHasHealth && (
-            <Tag style={{ margin: 0, fontSize: 11 }}>
-              过{iPass} · 优{iExc} · 驳{iRej}
-              {iDel > 0 ? ` · 删${iDel}` : ''}
-            </Tag>
-          )}
-          {(resolved.genderLabel || ageText) && (
-            <Tag color="cyan" style={{ margin: 0, fontSize: 11 }}>
-              {isPose
-                ? resolved.genderLabel || ageText
-                : [resolved.genderLabel, ageText].filter(Boolean).join(' · ')}
-            </Tag>
-          )}
-          {isColor && (
-            <Tag
-              color={colorIsObject ? 'gold' : 'blue'}
-              style={{ margin: 0, fontSize: 11 }}
-            >
-              {colorIsObject ? '静物器物' : '穿戴穿搭'}
-            </Tag>
-          )}
-          {isPose && !resolved.shotScale && item.slot && (
-            <Tag color="geekblue" style={{ margin: 0, fontSize: 11 }}>
-              {SLOT_SHORT_MAP[item.slot] || item.slot}
-            </Tag>
-          )}
-          {isEnv && sceneViewTag && (
-            <Tag
-              color="cyan"
-              style={{ margin: 0, fontSize: 11, fontWeight: 500 }}
-            >
-              {sceneViewTag}
-            </Tag>
-          )}
-          {isEnv && envVariantLabel && (
-            <Tag
-              color={resolved.envVariant === 'multi_angle' ? 'blue' : 'default'}
-              style={{ margin: 0, fontSize: 11 }}
-            >
-              {envVariantLabel}
-            </Tag>
-          )}
-          {isEnv && spaceTypeLabel && (
-            <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
-              {spaceTypeLabel}
-            </Tag>
-          )}
-          {isEnv && sceneTypeLabel && sceneTypeLabel !== spaceTypeLabel && (
-            <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
-              {sceneTypeLabel}
-            </Tag>
-          )}
-          {isEnv && greenFoliageLabel && (
-            <Tag color="lime" style={{ margin: 0, fontSize: 11 }}>
-              {greenFoliageLabel}
-            </Tag>
-          )}
-          {(isEnv || isLighting) && lightingTagLabel && (
-            <Tag color="orange" style={{ margin: 0, fontSize: 11 }}>
-              {lightingTagLabel}
-            </Tag>
-          )}
-          {isPose && poseFamilyLabel && (
-            <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>
-              {poseFamilyLabel}
-            </Tag>
-          )}
-          {isPose && gazeModeLabel && (
-            <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>
-              {gazeModeLabel}
-            </Tag>
-          )}
-          {isPose && expressionVibeLabel && (
-            <Tag color="magenta" style={{ margin: 0, fontSize: 11 }}>
-              {expressionVibeLabel}
-            </Tag>
-          )}
-          {isPose && propTagLabel && (
-            <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>
-              {propTagLabel}
-            </Tag>
-          )}
-          {isPersona && promptOnly && (
-            <Tag color="cyan" style={{ margin: 0, fontSize: 11 }}>
-              纯文本入词
-            </Tag>
-          )}
-          {isColor && colorBucketLabel && (
-            <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>
-              {colorBucketLabel}
-            </Tag>
-          )}
-          {isColor &&
-            colorFamilyLabel &&
-            colorFamilyLabel !== colorBucketLabel && (
-              <Tag color="magenta" style={{ margin: 0, fontSize: 11 }}>
-                {colorFamilyLabel}
-              </Tag>
-            )}
-          {(isCamera || isLighting) && promptOnly && (
-            <Tooltip title="生图编排时按文本注入 Prompt，不占用参考图槽位">
-              <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>
-                光学参数入词
-              </Tag>
-            </Tooltip>
-          )}
-          {isPose && (
-            <Tag
-              color={item.hasBackPose ? 'volcano' : 'default'}
-              style={{ margin: 0, fontSize: 11 }}
-            >
-              {item.hasBackPose ? '含背影动作' : '仅正侧'}
-            </Tag>
-          )}
-        </Flex>
+        <CompactTagRow tags={compactTags} />
 
-        {!(isCamera || isLighting || isColor) && (
-          <Tooltip title={promptSummary}>
-            <div
-              style={{
-                fontSize: 11.5,
-                lineHeight: 1.45,
-                color: token.colorTextSecondary,
-                display: '-webkit-box',
-                WebkitLineClamp: isPersona ? 4 : 3,
-                WebkitBoxOrient: 'vertical',
-                overflow: 'hidden',
-                flex: 1,
-                minHeight: 48,
-              }}
-            >
-              {promptSummary}
-            </div>
-          </Tooltip>
-        )}
-
-        {isPersona && hasPersonaArchiveContent && (
-          <Button
-            size="small"
-            block
-            icon={<FileTextOutlined />}
-            onClick={() =>
-              onOpenPersonaModal({
-                title: resolved.title,
-                genderLabel: resolved.genderLabel,
-                ageLabel: ageText,
-                hair: personaHair,
-                faceBone: personaFaceBone,
-                skinTexture: personaSkinTexture,
-                vibeKeywords: personaVibeKeywords as
-                  | string
-                  | string[]
-                  | undefined,
-                promptOnly: Boolean(promptOnly || !item.fileUrl),
-                multiviewPromptCn,
-                multiviewPromptFile,
-                distilledAppearanceCn,
-                expressionManagement: exprRule,
-                microActionRules: microRule,
-              })
-            }
-          >
-            素人骨相档案
-          </Button>
-        )}
-
-        <Flex
-          justify="space-between"
-          align="center"
-          style={{
-            paddingTop: 6,
-            borderTop: `1px solid ${token.colorSplit}`,
-          }}
-        >
-          <Space size={6}>
-            <Switch
-              size="small"
-              checked={item.enabled}
-              disabled={!canAuditAssets}
-              loading={togglingId === item.id}
-              onChange={(checked) => onToggleEnabled(item, checked)}
-            />
-            <Text type="secondary" style={{ fontSize: 11.5 }}>
-              {item.enabled ? '已启用' : '已停用'}
-            </Text>
-          </Space>
-
-          <Space size={2}>
-            {canAuditAssets && isPose && (
-              <Button
-                size="small"
-                type="link"
-                icon={<EditOutlined />}
-                style={{ paddingInline: 4, fontSize: 11.5 }}
-                onClick={() =>
-                  onOpenEditModal({
-                    mode: 'pose',
-                    id: item.id,
-                    title: resolved.title,
-                    posePool: itemPosePool || 'WEAR_FULL',
-                    sceneUsage: 'human',
-                    spaceEnv: 'outdoor',
-                    seasonTag: 'all_season',
-                    assetStatus: itemStatus,
-                    adjustNote: itemAdjustNote,
-                    saving: false,
-                  })
-                }
-              >
-                改池
-              </Button>
-            )}
-            {canAuditAssets && isPose && itemStatus === 'needs_adjust' && (
-              <Button
-                size="small"
-                type="link"
-                icon={<CheckCircleOutlined />}
-                style={{
-                  paddingInline: 4,
-                  fontSize: 11.5,
-                  color: token.colorSuccess,
-                }}
-                onClick={() => onQuickRestoreActive(item.id)}
-              >
-                恢复
-              </Button>
-            )}
-            {canAuditAssets && (
-              <Popconfirm
-                title="确认删除该资产？"
-                description="将同步移除托管图片并刷新后端索引快照。"
-                okText="删除"
-                cancelText="取消"
-                okButtonProps={{ danger: true }}
-                onConfirm={() => onDeleteAsset(item)}
-              >
-                <Button
-                  size="small"
-                  type="text"
-                  danger
-                  loading={deletingId === item.id}
-                  icon={<DeleteOutlined />}
+        <CardFooterBar
+          checked={item.enabled}
+          disabled={!canAuditAssets}
+          loading={togglingId === item.id}
+          statusLabel={item.enabled ? '已启用' : '已停用'}
+          onToggle={(checked) => onToggleEnabled(item, checked)}
+          actions={
+            <>
+              {canAuditAssets && isPose && (
+                <Tooltip title="编辑池位与状态">
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<EditOutlined />}
+                    aria-label="编辑池位与状态"
+                    style={{
+                      color: token.colorTextTertiary,
+                      paddingInline: 5,
+                    }}
+                    onClick={() =>
+                      onOpenEditModal({
+                        mode: 'pose',
+                        id: item.id,
+                        title: resolved.title,
+                        posePool: itemPosePool || 'WEAR_FULL',
+                        sceneUsage: 'human',
+                        spaceEnv: 'outdoor',
+                        seasonTag: 'all_season',
+                        assetStatus: itemStatus,
+                        adjustNote: itemAdjustNote,
+                        saving: false,
+                      })
+                    }
+                  />
+                </Tooltip>
+              )}
+              {canAuditAssets && isPose && itemStatus === 'needs_adjust' && (
+                <Tooltip title="恢复启用">
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<CheckCircleOutlined />}
+                    aria-label="恢复启用"
+                    style={{ color: token.colorSuccess, paddingInline: 5 }}
+                    onClick={() => onQuickRestoreActive(item.id)}
+                  />
+                </Tooltip>
+              )}
+              {canAuditAssets && (
+                <Popconfirm
+                  title="确认删除该资产？"
+                  description="删除后无法自动恢复，生图编排将不再调用该条资产。"
+                  okText="删除"
+                  cancelText="取消"
+                  okButtonProps={{ danger: true }}
+                  onConfirm={() => onDeleteAsset(item)}
                 >
-                  删除
-                </Button>
-              </Popconfirm>
-            )}
-          </Space>
-        </Flex>
+                  <Tooltip title="删除资产">
+                    <Button
+                      size="small"
+                      type="text"
+                      loading={deletingId === item.id}
+                      icon={<DeleteOutlined />}
+                      aria-label="删除资产"
+                      style={{
+                        color: token.colorTextTertiary,
+                        paddingInline: 5,
+                      }}
+                    />
+                  </Tooltip>
+                </Popconfirm>
+              )}
+            </>
+          }
+        />
       </Card>
     </Col>
   );

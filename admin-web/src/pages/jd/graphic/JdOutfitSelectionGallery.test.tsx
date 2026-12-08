@@ -301,4 +301,51 @@ describe('JdOutfitSelectionGallery', () => {
     expect(html).not.toContain('镜3');
     expect(html).not.toContain('镜4');
   });
+
+  it('renders clean symmetric dual-column gallery without mobile frame or placeholders in auditMode', () => {
+    hookRuntime.activeFocusedId = 364;
+    hookRuntime.recipeList = [
+      {
+        data: {
+          mode: 'grid',
+          selected_assets: {
+            env_sheet: {
+              scene_group_id: 'ENV-DYN-GRP-0001',
+              space_type: 'outdoor_nature',
+              lighting: { title: '林间漫射光' },
+            },
+            persona_card: {
+              asset_uid: 'persona:PERSONA-DYN-M-YOUNG-001',
+              gender: '男',
+            },
+          },
+        },
+      },
+    ];
+
+    const singlePost = buildMockPost(364, 1, '山风刮脸的初冬，空间灰硬壳真扛风');
+
+    const html = renderToStaticMarkup(
+      <JdOutfitSelectionGallery
+        posts={[singlePost]}
+        activePostId={364}
+        maxSlots={2}
+        auditMode
+        canAudit
+        onSelectPost={vi.fn()}
+        onAuditPost={vi.fn()}
+      />,
+    );
+
+    expect(html).toContain('同品多篇对照');
+    expect(html).toContain('槽位 #1');
+    expect(html).toContain('单篇精审');
+    expect(html).not.toContain('data-testid="gallery-hero-slot"');
+    expect(html).not.toContain('立即购买');
+    expect(html).not.toContain('未开启配额');
+    expect(html).not.toContain('4K四宫格');
+    expect(html).not.toContain('林间漫射光');
+    expect(html).not.toContain('通过本条');
+    expect(html).not.toContain('驳回本条');
+  });
 });

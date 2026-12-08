@@ -177,24 +177,50 @@ print(json.dumps(parts))
     print(f"  [PULL_OK] {label} ({size/1024**2:.1f} MiB, {len(parts_remote)} parts) in {time.time()-t0:.1f}s", flush=True)
 
 
-def collect_target_categories(pool_core: Path, categories_csv: str) -> list[str]:
+def collect_target_categories(pool_core: Path, out_root: Path, categories_csv: str) -> list[str]:
     if categories_csv.strip():
         return [c.strip() for c in categories_csv.split(",") if c.strip()]
-    return sorted(
-        d.name for d in pool_core.iterdir()
-        if d.is_dir() and not d.name.startswith(".") and d.name != "已经清洗"
-    )
+    import re
+    cats: set[str] = set()
+    mapped_tops: set[str] = set()
+    jdir = pool_core / "_json"
+    if jdir.is_dir():
+        for jp in sorted(jdir.glob("*_parsed.json")):
+            if jp.name.startswith("._"):
+                continue
+            try:
+                jd = json.loads(jp.read_text(encoding="utf-8"))
+                cdir = str(jd.get("category") or jp.stem.replace("_parsed", "")).strip()
+                if not cdir or not (pool_core / cdir).is_dir():
+                    continue
+                mapped_tops.add(cdir)
+                for it in (jd.get("items") or []):
+                    fid = str(it.get("folder_id") or "").strip()
+                    if not fid or not (pool_core / cdir / fid).is_dir():
+                        continue
+                    c3 = str(it.get("cate3") or it.get("cate2") or re.sub(r"^\d+_", "", cdir)).strip()
+                    if c3:
+                        cats.add(c3)
+            except Exception:
+                pass
+    for d in sorted(pool_core.iterdir()):
+        if not d.is_dir() or d.name.startswith(".") or d.name in ("已经清洗", "_json") or d.name in mapped_tops:
+            continue
+        cats.add(re.sub(r"^\d+_", "", d.name).strip() or d.name)
+    return sorted(cats)
 
 
 def collect_input_rel_files(
     pool_root: Path,
     pool_core: Path,
+    out_root: Path,
     target_cats: list[str],
     upload_all_raw: bool = False,
 ) -> tuple[list[str], Path | None]:
     curated_cache = next(
         (
             cp for cp in (
+                out_root / ".distill_cache" / "v40_scanned_posts_curated_quota.json",
                 pool_core / ".distill_cache" / "v40_scanned_posts_curated_quota.json",
                 pool_root / ".distill_cache" / "v40_scanned_posts_curated_quota.json",
             )
@@ -236,14 +262,38 @@ def collect_input_rel_files(
             in_files = []
 
     if not in_files:
+        import re
+        parsed_dir_map: dict[str, str] = {}
+        jdir = pool_core / "_json"
+        if jdir.is_dir():
+            for jp in sorted(jdir.glob("*_parsed.json")):
+                if jp.name.startswith("._"):
+                    continue
+                try:
+                    jd = json.loads(jp.read_text(encoding="utf-8"))
+                    cdir = str(jd.get("category") or jp.stem.replace("_parsed", "")).strip()
+                    for it in (jd.get("items") or []):
+                        fid = str(it.get("folder_id") or "").strip()
+                        c3 = str(it.get("cate3") or it.get("cate2") or "").strip()
+                        if cdir and fid and c3:
+                            parsed_dir_map[f"{cdir}/{fid}"] = c3
+                except Exception:
+                    pass
         for d in sorted(pool_core.iterdir()):
-            if not d.is_dir() or d.name.startswith("."):
+            if not d.is_dir() or d.name.startswith(".") or d.name == "_json":
                 continue
-            if target_cats and d.name not in norm_targets:
+            clean_top = re.sub(r"^\d+_", "", d.name).strip() or d.name
+            if target_cats and not parsed_dir_map and d.name not in norm_targets and clean_top not in norm_targets:
                 continue
             for p in sorted(d.rglob("*")):
                 if p.is_file() and not p.name.startswith("._") and p.name != ".DS_Store":
-                    in_files.append(p.relative_to(pool_core).as_posix())
+                    rel_p = p.relative_to(pool_core).as_posix()
+                    if target_cats and parsed_dir_map:
+                        parts = rel_p.split("/")
+                        hit_c3 = parsed_dir_map.get(f"{parts[0]}/{parts[1]}") if len(parts) >= 2 else None
+                        if hit_c3 and hit_c3 not in norm_targets and hit_c3.replace("/", "_") not in norm_targets:
+                            continue
+                    in_files.append(rel_p)
     return in_files, curated_cache
 
 
@@ -257,10 +307,15 @@ def build_upload_tar(
 ) -> dict[str, int]:
     counts = {"scripts": 0, "rules": 0, "inputs": 0, "cache": 0}
     with tarfile.open(tar_path, "w") as tf:
-        # 1) scripts/*.py
+        # 1) scripts/*.py + scripts/distiller_core/*.py
         for py in sorted(SKILL_SCRIPTS_DIR.glob("*.py")):
             tf.add(py, arcname=f"fast_distill/scripts/{py.name}", recursive=False)
             counts["scripts"] += 1
+        core_dir = SKILL_SCRIPTS_DIR / "distiller_core"
+        if core_dir.is_dir():
+            for py in sorted(core_dir.glob("*.py")):
+                tf.add(py, arcname=f"fast_distill/scripts/distiller_core/{py.name}", recursive=False)
+                counts["scripts"] += 1
 
         # 2) out/规则/*.json + 资产清单.json
         for cand in [out_root / "资产清单.json", *(sorted((out_root / "规则").rglob("*")) if (out_root / "规则").is_dir() else [])]:
@@ -269,7 +324,11 @@ def build_upload_tar(
                 tf.add(cand, arcname=f"curated_batch/out/{rel}", recursive=False)
                 counts["rules"] += 1
 
-        # 3) 配额缓存
+        # 3) 配额缓存与 _json 类目映射（原目录只读打包）
+        if (pool_core / "_json").is_dir():
+            for jp in sorted((pool_core / "_json").glob("*_parsed.json")):
+                if jp.is_file() and not jp.name.startswith("._"):
+                    tf.add(jp, arcname=f"curated_batch/input/_json/{jp.name}", recursive=False)
         if curated_cache is not None and curated_cache.is_file():
             tf.add(
                 curated_cache,
@@ -604,14 +663,19 @@ def main() -> None:
     args = ap.parse_args()
 
     pool_root = Path(args.pool_root)
-    pool_core = Path(args.pool_core) if args.pool_core else (pool_root / "在产类目")
+    if str(args.pool_core or "").strip():
+        pool_core = Path(args.pool_core)
+    elif (pool_root / "在产类目").is_dir():
+        pool_core = pool_root / "在产类目"
+    else:
+        pool_core = pool_root
     out_root = Path(args.out_dir)
     if not pool_core.is_dir():
         raise FileNotFoundError(f"pool_core not found: {pool_core}")
     if args.auto_archive == 1 and "运动户外_精品池" not in str(pool_root):
         raise ValueError("安全保护：非精品池禁止开启 --auto-archive 1，严禁移动原始目录文件！")
 
-    target_cats = collect_target_categories(pool_core, args.categories)
+    target_cats = collect_target_categories(pool_core, out_root, args.categories)
     if not target_cats:
         print(f"[SKIP] {pool_core} 无待清洗类目。", flush=True)
         return
@@ -624,7 +688,7 @@ def main() -> None:
     if not args.skip_push:
         print("=== [1/3] 打包并分卷上传脚本、规则索引与待洗原图至 Colab /content ===", flush=True)
         in_files, curated_cache = collect_input_rel_files(
-            pool_root, pool_core, target_cats, upload_all_raw=args.upload_all_raw
+            pool_root, pool_core, out_root, target_cats, upload_all_raw=args.upload_all_raw
         )
         if not in_files:
             raise RuntimeError(f"未在 {pool_core} 找到可上传原图")

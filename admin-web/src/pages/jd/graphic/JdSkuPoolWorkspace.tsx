@@ -528,7 +528,7 @@ export const JdSkuPoolWorkspace: React.FC = () => {
   const goToDetail = (skuId: number, item?: JdSkuPoolItem) => {
     const targetItem = item || skus.find((it) => it.id === skuId);
     if (targetItem) {
-      preloadJdSkuImages(targetItem, { includeFull: true, priority: 'high' });
+      preloadJdSkuImages(targetItem, { includeFull: false, priority: 'low' });
     }
     const qs = new URLSearchParams({ id: String(skuId) });
     if (targetItem?.imageFilter?.status === 'manual_salvage') {
@@ -642,20 +642,14 @@ export const JdSkuPoolWorkspace: React.FC = () => {
                 { label: '视觉资产库', value: 'visual_assets' },
               ]}
             />
-            {workspaceMode === 'visual_assets' ? (
+            {workspaceMode !== 'visual_assets' && summary && (
               <Text type="secondary" style={{ fontSize: 12.5 }}>
-                统一存放与管理实拍提炼的动作线稿、实景空镜组、部位自适应色卡、素人骨相卡及机位光影规则，供单图四镜头生图编排实时调用
+                {workspaceMode === 'task_pool'
+                  ? `共 ${summary.totalSkus} · 已就绪 ${summary.collectedSkus}`
+                  : workspaceMode === 'salvage_pool'
+                    ? `待回捞 ${summary.manualSalvageSkus ?? 0}`
+                    : `就绪 ${summary.collectedSkus} · 产出 ${summary.producedPosts}/${summary.totalSlots} · 过审 ${summary.approvedPosts}`}
               </Text>
-            ) : (
-              summary && (
-                <Text type="secondary" style={{ fontSize: 12.5 }}>
-                  {workspaceMode === 'task_pool'
-                    ? `已采就绪 ${summary.collectedSkus} / 总计 ${summary.totalSkus} 个 SKU（筛图匹配自动入制作池${(summary.manualSalvageSkus ?? 0) > 0 ? ` · 待人工回捞 ${summary.manualSalvageSkus} 个` : ''}）${(summary.failedCollectSkus ?? 0) > 0 ? ` · 超10次自动放弃 ${summary.failedCollectSkus} 个` : ''}`
-                    : workspaceMode === 'salvage_pool'
-                      ? `待人工回捞 ${summary.manualSalvageSkus ?? 0} 个 SKU（已完整保留全部采集原图，手动勾选可用图或放弃删除）`
-                      : `就绪商品 ${summary.collectedSkus} 个 · 槽位产出 ${summary.producedPosts} / ${summary.totalSlots} 条 · 已过审 ${summary.approvedPosts}（优质 ${summary.excellentPosts}）`}
-                </Text>
-              )
             )}
           </Space>
 
@@ -695,29 +689,14 @@ export const JdSkuPoolWorkspace: React.FC = () => {
                 showIcon
                 closable={{ onClose: () => setImportReceipt(null) }}
                 title={
-                  <Flex justify="space-between" align="center" wrap gap={8}>
-                    <span>
-                      日表「<b>{importReceipt.filename}</b>」
-                      {importReceipt.assignDate
-                        ? `（归属 ${importReceipt.assignDate}）`
-                        : ''}
-                      导入完成：新增{' '}
-                      <b style={{ color: token.green8 }}>
-                        {importReceipt.created}
-                      </b>{' '}
-                      条，更新 <b>{importReceipt.updated}</b> 条
-                      {importReceipt.totalSlots
-                        ? `，合计释放产能槽位 ${importReceipt.totalSlots} 条`
-                        : ''}
-                      {importReceipt.clampedCount
-                        ? `（${importReceipt.clampedCount} 条超 5 篇已按 SOP 自动钳制）`
-                        : ''}
-                      {importReceipt.riskCount
-                        ? ` · 检测到 ${importReceipt.riskCount} 条 SOP 禁做类目`
-                        : ''}
-                      。导入后系统将自动后台采集商详并筛选专属商品图。
-                    </span>
-                  </Flex>
+                  <span>
+                    已导入「<b>{importReceipt.filename}</b>」：新增{' '}
+                    <b style={{ color: token.green8 }}>
+                      {importReceipt.created}
+                    </b>{' '}
+                    条，更新 <b>{importReceipt.updated}</b>{' '}
+                    条（后台自动采集与制作中）
+                  </span>
                 }
               />
             )}

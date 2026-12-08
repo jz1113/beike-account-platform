@@ -31,9 +31,9 @@ APPLE_KEYWORDS = ("apple", "iphone", "ipad", "macbook", "airpods", "apple watch"
 COMPETITOR_TECH_BRANDS = ("华为", "小米", "oppo", "vivo", "荣耀", "三星", "iqoo", "红米", "redmi", "一加", "魅族", "真我", "realme")
 
 # 日常非产品规格数字单位（做参数防幻觉比对时忽略）
-NON_SPEC_UNITS = ("步", "天", "周", "个月", "年", "岁", "小时", "分钟", "min", "秒", "次", "套", "件", "双", "条", "块", "颗", "粒", "片", "张", "人", "个")
+NON_SPEC_UNITS = ("步", "天", "周", "个月", "年", "岁", "小时", "分钟", "min", "秒", "次", "套", "件", "双", "条", "块", "颗", "粒", "片", "张", "人", "个", "瓶", "袋", "盒", "罐", "支")
 SPEC_VALUE_RE = re.compile(
-    r"(?<!\d)(\d+(?:\.\d+)?)\s*(mm|cm|m|ml|mL|l|L|g|克|kg|千克|斤|mAh|mah|W|w|Hz|hz|nits|尼特|%|℃|度|寸|英寸|GB|TB|MB|K|k|dpi|DPI|mPa|Pa|dB|流明|lm|目|支|支装|瓶|袋|盒|罐)",
+    r"(?<!\d)(\d+(?:\.\d+)?)\s*(mm|cm|m|ml|mL|l|L|g|克|kg|千克|斤|mAh|mah|W|w|Hz|hz|nits|尼特|%|℃|度|寸|英寸|GB|TB|MB|K|k|dpi|DPI|mPa|Pa|dB|流明|lm|目|支装)(?![A-Za-z])",
     re.IGNORECASE,
 )
 BACK_FABRICATION_RE = re.compile(
@@ -43,6 +43,48 @@ BACK_FABRICATION_RE = re.compile(
     r"背后(?:印花|图案|贴袋|口袋)|后贴袋|后幅印花|后片印花)",
     re.IGNORECASE,
 )
+SIDE_FABRICATION_RE = re.compile(
+    r"(侧缝拼色条|侧边大贴袋|侧面大口袋|侧袖臂章|侧面反光条|侧腰拉链兜|裤侧大口袋|侧面拼接印花)",
+    re.IGNORECASE,
+)
+PLAIN_LOGO_FABRICATION_RE = re.compile(
+    r"((?:胸口|左胸|右胸|前胸|袖口|胸前|正面)[\u4e00-\u9fff]{0,4}?(?:刺绣标|字母标|文字标|反光标|小标|徽章|刺绣|Logo|logo|LOGO|大?字母|大?印花)|"
+    r"(?:精致|立体|反光|刺绣|白色|黑色|红色|金色)(?:小标|胸标|刺绣标|字母标|Logo|logo|LOGO))"
+)
+NEGATION_PREFIX_RE = re.compile(r"(?:无|没|没有|不带|不含|零|未见|去掉)$")
+_LEXICON_TERM_REGEX_CACHE: Dict[str, re.Pattern] = {}
+
+
+def _contains_lexicon_term(lower_text: str, term: str) -> bool:
+    """带 ASCII 字母/数字边界保护的词库命中检查，避免 'SM' 误杀 'Osmo/Smart/SML'、'vx' 误杀型号。"""
+    t = (term or "").strip().lower()
+    if not t:
+        return False
+    left_ascii = t[0].isascii() and t[0].isalnum()
+    right_ascii = t[-1].isascii() and t[-1].isalnum()
+    if not left_ascii and not right_ascii:
+        return t in lower_text
+    pat_obj = _LEXICON_TERM_REGEX_CACHE.get(t)
+    if pat_obj is None:
+        pat = re.escape(t)
+        if left_ascii:
+            pat = r"(?<![a-z0-9])" + pat
+        if right_ascii:
+            pat = pat + r"(?![a-z0-9])"
+        pat_obj = re.compile(pat)
+        _LEXICON_TERM_REGEX_CACHE[t] = pat_obj
+    return bool(pat_obj.search(lower_text))
+
+
+def _parse_ref_date(raw_val: Any) -> datetime.date:
+    s = str(raw_val or "").strip()
+    if s:
+        cand = s.replace("/", "-")[:10]
+        try:
+            return datetime.date.fromisoformat(cand)
+        except ValueError:
+            pass
+    return datetime.date.today()
 
 
 def load_lexicon(path: Path = LEXICON_PATH) -> Dict[str, Any]:
@@ -295,12 +337,23 @@ def _check_anti_season(text: str, spec_text: str, ref_date: datetime.date) -> Tu
 
 
 def _check_forbidden_category(category: str, product_name: str, lexicon: Dict[str, Any]) -> Optional[str]:
-    combined = f"{category} {product_name}"
-    cleaned = combined
-    for safe in lexicon.get("safe_category_compounds", []):
-        cleaned = cleaned.replace(safe, "")
+    safe_compounds = sorted(lexicon.get("safe_category_compounds", []), key=len, reverse=True)
+    cleaned_cat = category or ""
+    cleaned_prod = product_name or ""
+    for safe in safe_compounds:
+        cleaned_cat = cleaned_cat.replace(safe, "")
+        cleaned_prod = cleaned_prod.replace(safe, "")
+
+    is_appliance_or_cleaning = any(
+        k in f"{category} {product_name}"
+        for k in ("家用电器", "洗衣机", "家庭清洁", "居家日用", "收纳", "洗护", "清洗剂", "洗衣液", "烘干机", "消毒机")
+    ) and not any(k in (category or "") for k in ("服饰内衣", "内衣", "文胸", "内裤"))
+
+    cleaned_combined = f"{cleaned_cat} {cleaned_prod}"
     for kw in lexicon.get("forbidden_categories_keywords", []):
-        if kw.lower() in cleaned.lower():
+        if is_appliance_or_cleaning and kw in ("内衣", "内裤") and kw.lower() not in cleaned_cat.lower():
+            continue
+        if _contains_lexicon_term(cleaned_combined.lower(), kw):
             return f"触发全面禁做/高危受限类目拦截词「{kw}」（SOP 严禁内衣、蓝帽保健品、国药准字药品、医疗器械），必须停止生成并隔离"
     return None
 
@@ -323,7 +376,7 @@ def _scan_lexicon_on_field(
 
     # 1. SOP 高频误伤与敏感词映射
     for trap, repl in lexicon.get("sop_high_freq_traps", {}).items():
-        if trap.lower() in lower_text and (field_name, trap) not in seen_hits:
+        if _contains_lexicon_term(lower_text, trap) and (field_name, trap) not in seen_hits:
             seen_hits.add((field_name, trap))
             errors.append(f"[{field_name}] 命中SOP高危敏感/误伤词「{trap}」")
             fixes.append({"location": field_name, "hit": trap, "category": "SOP高频误伤", "suggestion": repl})
@@ -332,7 +385,7 @@ def _scan_lexicon_on_field(
     ad_cfg = lexicon.get("ad_law_absolutes", {})
     ad_repls = ad_cfg.get("replacements", {})
     for word in ad_cfg.get("words", []):
-        if word.lower() in lower_text and (field_name, word) not in seen_hits:
+        if _contains_lexicon_term(lower_text, word) and (field_name, word) not in seen_hits:
             seen_hits.add((field_name, word))
             errors.append(f"[{field_name}] 命中广告法绝对化极限词「{word}」")
             fixes.append({
@@ -384,27 +437,27 @@ def _scan_lexicon_on_field(
     # 4. 友商导流与拔草吐槽
     plat_cfg = lexicon.get("platform_and_negative_banned", {})
     for w in plat_cfg.get("competitors_and_diversion", []):
-        if w.lower() in lower_text and (field_name, w) not in seen_hits:
+        if _contains_lexicon_term(lower_text, w) and (field_name, w) not in seen_hits:
             seen_hits.add((field_name, w))
             errors.append(f"[{field_name}] 命中友商平台或站外导流词「{w}」")
             fixes.append({"location": field_name, "hit": w, "category": "友商/导流红线", "suggestion": "彻底删除"})
 
     for w in plat_cfg.get("negative_trolling", []):
-        if w in text and (field_name, w) not in seen_hits:
+        if _contains_lexicon_term(lower_text, w) and (field_name, w) not in seen_hits:
             seen_hits.add((field_name, w))
             errors.append(f"[{field_name}] 命中拔草/贬低吐槽词「{w}」（SOP 严禁拔草与跨牌拉踩）")
             fixes.append({"location": field_name, "hit": w, "category": "拔草吐槽红线", "suggestion": "改为正面种草适用场景与客观测评"})
 
     # 5. 封建迷信与红盾补充违禁
     for w in lexicon.get("superstition_and_redshield_extra", []):
-        if w.lower() in lower_text and (field_name, w) not in seen_hits:
+        if _contains_lexicon_term(lower_text, w) and (field_name, w) not in seen_hits:
             seen_hits.add((field_name, w))
             errors.append(f"[{field_name}] 命中封建迷信或红盾禁限词「{w}」")
             fixes.append({"location": field_name, "hit": w, "category": "封建迷信/红盾禁词", "suggestion": "删除或改写为客观寓意/日常设计"})
 
     # 6. AI 套话拦截
     for w in lexicon.get("ai_cliches", []):
-        if w.lower() in lower_text and (field_name, w) not in seen_hits:
+        if _contains_lexicon_term(lower_text, w) and (field_name, w) not in seen_hits:
             seen_hits.add((field_name, w))
             errors.append(f"[{field_name}] 命中典型 AI 低质套话「{w}」（易判文本低质）")
             fixes.append({"location": field_name, "hit": w, "category": "AI套话", "suggestion": "删去空洞口水话，替换为具体参数、材质触感或真实使用场景"})
@@ -433,19 +486,113 @@ def _scan_lexicon_on_field(
     return errors, warnings, fixes
 
 
+_UNIT_CANONICAL: Dict[str, Tuple[str, float]] = {
+    "mg": ("weight", 0.001),
+    "g": ("weight", 1.0),
+    "克": ("weight", 1.0),
+    "kg": ("weight", 1000.0),
+    "千克": ("weight", 1000.0),
+    "斤": ("weight", 500.0),
+    "ml": ("volume", 1.0),
+    "毫升": ("volume", 1.0),
+    "l": ("volume", 1000.0),
+    "升": ("volume", 1000.0),
+    "mm": ("length", 1.0),
+    "毫米": ("length", 1.0),
+    "cm": ("length", 10.0),
+    "厘米": ("length", 10.0),
+    "m": ("length", 1000.0),
+    "米": ("length", 1000.0),
+    "寸": ("inch", 1.0),
+    "英寸": ("inch", 1.0),
+    "℃": ("temp", 1.0),
+    "度": ("temp", 1.0),
+    "摄氏度": ("temp", 1.0),
+    "nits": ("nit", 1.0),
+    "尼特": ("nit", 1.0),
+    "lm": ("lumen", 1.0),
+    "流明": ("lumen", 1.0),
+    "w": ("watt", 1.0),
+    "瓦": ("watt", 1.0),
+    "mah": ("mah", 1.0),
+    "hz": ("hz", 1.0),
+}
+_UNIT_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "g": ("g", "克"),
+    "克": ("g", "克"),
+    "kg": ("kg", "千克"),
+    "千克": ("kg", "千克"),
+    "ml": ("ml", "毫升"),
+    "毫升": ("ml", "毫升"),
+    "l": ("l", "升"),
+    "升": ("l", "升"),
+    "mm": ("mm", "毫米"),
+    "毫米": ("mm", "毫米"),
+    "cm": ("cm", "厘米"),
+    "厘米": ("cm", "厘米"),
+    "m": ("m", "米"),
+    "米": ("m", "米"),
+    "寸": ("寸", "英寸"),
+    "英寸": ("寸", "英寸"),
+    "℃": ("℃", "度", "摄氏度"),
+    "度": ("℃", "度", "摄氏度"),
+    "nits": ("nits", "尼特"),
+    "尼特": ("nits", "尼特"),
+    "lm": ("lm", "流明"),
+    "流明": ("lm", "流明"),
+    "w": ("w", "瓦"),
+    "瓦": ("w", "瓦"),
+}
+
+
+def _collect_ref_dimension_values(ref_source: str) -> Dict[str, List[float]]:
+    dims: Dict[str, List[float]] = {}
+    for m in SPEC_VALUE_RE.finditer(ref_source):
+        try:
+            val = float(m.group(1))
+        except ValueError:
+            continue
+        u = m.group(2).lower()
+        info = _UNIT_CANONICAL.get(u)
+        if info:
+            dim, factor = info
+            dims.setdefault(dim, []).append(val * factor)
+    return dims
+
+
+def _is_spec_token_verified(num_str: str, unit_str: str, ref_source: str, ref_dims: Dict[str, List[float]]) -> bool:
+    u_lower = unit_str.lower()
+    aliases = _UNIT_ALIASES.get(u_lower, (u_lower,))
+    for alias in aliases:
+        if re.search(rf"(?<!\d){re.escape(num_str)}(?:\.0+)?\s*{re.escape(alias)}(?![a-z])", ref_source, re.IGNORECASE):
+            return True
+    info = _UNIT_CANONICAL.get(u_lower)
+    if info:
+        dim, factor = info
+        try:
+            target = float(num_str) * factor
+            for ref_val in ref_dims.get(dim, []):
+                if abs(target - ref_val) <= max(1e-4, abs(target) * 1e-4):
+                    return True
+        except ValueError:
+            pass
+    return False
+
+
 def _check_spec_copy_and_numbers(
     title: str,
     body: str,
     product_name: str,
     spec_text: str,
     category: str = "",
+    extra_verified_text: str = "",
 ) -> Tuple[List[str], List[str]]:
     errors: List[str] = []
     warnings: List[str] = []
-    if not spec_text.strip():
+    if not spec_text.strip() and not extra_verified_text.strip():
         return errors, warnings
 
-    # 1. 连续照抄商详片段检测（仅保留中英文数字字符，k=9 滑窗）
+    # 1. 连续照抄商详片段检测（仅比对 spec_text，保留中英文数字字符，k=9 滑窗）
     norm_body = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", body)
     norm_spec = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", spec_text)
     norm_prod = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", product_name)
@@ -458,12 +605,10 @@ def _check_spec_copy_and_numbers(
         while i <= len(norm_body) - k:
             chunk = norm_body[i:i + k]
             if chunk in spec_chunks:
-                # 向右延伸最大连续匹配长度
                 end = i + k
                 while end < len(norm_body) and norm_body[i:end + 1] in norm_spec:
                     end += 1
                 span = norm_body[i:end]
-                # 若仅是商品品牌型号全称本身，放行；否则拦截
                 if span not in norm_prod and len(span) >= k:
                     copied_spans.append(span)
                 i = end
@@ -473,9 +618,10 @@ def _check_spec_copy_and_numbers(
     if copied_spans:
         errors.append(f"正文存在连续照抄商详/参数原文风险片段（共 {len(copied_spans)} 处，易触发机审文本查重驳回）：{copied_spans[:5]}，请完全口语化重写")
 
-    # 2. 正文/标题带单位规格数值与商详交叉核对（防 1.5mm 误写 1.4mm 等数值幻觉）
+    # 2. 正文/标题带单位规格数值与商详/上游实物文字事实交叉核对（防 1.5mm 误写 1.4mm 等数值幻觉）
     combined_copy = f"{title}\n{body}"
-    ref_source = f"{product_name}\n{spec_text}".lower()
+    ref_source = f"{product_name}\n{spec_text}\n{extra_verified_text}".lower()
+    ref_dims = _collect_ref_dimension_values(ref_source)
     is_recipe = "菜谱" in category
     recipe_cooking_units = {"g", "克", "ml", "毫升", "℃", "度"}
     unverified: List[str] = []
@@ -485,19 +631,21 @@ def _check_spec_copy_and_numbers(
             continue
         if is_recipe and unit_str.lower() in recipe_cooking_units:
             continue
-        # 服饰鞋靴尺码推荐语境下的身高(cm)/体重(斤)属于穿搭人体参考，非商品规格参数
-        sizing_ctx = combined_copy[max(0, m.start() - 10):min(len(combined_copy), m.end() + 14)]
-        if unit_str == "斤" and re.search(r"(身高|体重|穿|上身|选|尺码|[XSML]{1,3}码|微胖|偏瘦|cm)", sizing_ctx, re.IGNORECASE):
+        ctx_win = combined_copy[max(0, m.start() - 12):min(len(combined_copy), m.end() + 14)]
+        # 5G / 4G / 2.4G 网络信号语境豁免（避免与 5g 克重混同）
+        if unit_str.lower() == "g" and num_str in ("2.4", "4", "5") and re.search(r"(网络|信号|手机|连接|频段|wifi|双模|通信|流量|网速|路由|基站)", ctx_win, re.IGNORECASE):
             continue
-        if unit_str.lower() == "cm" and 130 <= float(num_str) <= 215 and re.search(r"(身高|体重|斤|穿|上身|选|尺码|[XSML]{1,3}码)", sizing_ctx, re.IGNORECASE):
+        # 环境气温语境豁免（如“降温到5度”“零下10℃”，但不豁免恒温/控温等设备参数）
+        if unit_str in ("℃", "度") and re.search(r"(零下|气温|天气|降温|升温|室外|户外|室温|温差|体感|暖和|冷风)", ctx_win) and not re.search(r"(最高|最低|恒温|控温|沸点|烧水|热风|调温)", ctx_win):
+            continue
+        # 服饰鞋靴尺码推荐语境下的身高(cm)/体重(斤)属于穿搭人体参考，非商品规格参数
+        if unit_str == "斤" and re.search(r"(身高|体重|穿|上身|选|尺码|[XSML]{1,3}码|微胖|偏瘦|cm)", ctx_win, re.IGNORECASE):
+            continue
+        if unit_str.lower() == "cm" and 130 <= float(num_str) <= 215 and re.search(r"(身高|体重|斤|穿|上身|选|尺码|[XSML]{1,3}码)", ctx_win, re.IGNORECASE):
             continue
         token = f"{num_str}{unit_str}"
-        token_lower = token.lower()
-        # 兼容数字与单位间可能有空格，以及 1kg vs 1000g 等常见书写，先直接匹配数字+单位或数字本身
-        if token_lower not in ref_source:
-            # 再核对纯数字+模糊单位是否出现在参数表
-            if not re.search(rf"(?<!\d){re.escape(num_str)}\s*{re.escape(unit_str)}", ref_source, re.IGNORECASE):
-                unverified.append(token)
+        if token.lower() not in ref_source and not _is_spec_token_verified(num_str, unit_str, ref_source, ref_dims):
+            unverified.append(token)
 
     if unverified:
         errors.append(
@@ -597,8 +745,7 @@ def lint_single_post(payload: Dict[str, Any], lexicon: Dict[str, Any]) -> Dict[s
     category = (payload.get("category") or "").strip()
     is_apple = bool(payload.get("is_apple")) or any(k in product_name.lower() for k in APPLE_KEYWORDS)
 
-    ref_date_str = payload.get("ref_date") or datetime.date.today().isoformat()
-    ref_date = datetime.date.fromisoformat(ref_date_str)
+    ref_date = _parse_ref_date(payload.get("ref_date"))
 
     errors: List[str] = []
     warnings: List[str] = []
@@ -652,6 +799,11 @@ def lint_single_post(payload: Dict[str, Any], lexicon: Dict[str, Any]) -> Dict[s
         elif re.search(r"[\u4e00-\u9fff]{40,}", body):
             warnings.append("正文存在连续 40 字以上未断句片段，易影响可读性与质检评分")
 
+        # 图文模式排版规范告警：段间不得出现空行(\n\n)，自然段顶格无首行缩进
+        raw_body = str(payload.get("raw_body") if payload.get("raw_body") is not None else (payload.get("body") or "")).strip(" \t\r\n")
+        if re.search(r"\n[ \t\u3000]*\n", raw_body):
+            warnings.append("[正文排版] 检测到段落间存在空行（\\n\\n），SOP 要求自然段之间使用单换行 \\n 紧贴分段、严禁空行")
+
     # 排除 12 位以上京东 SKU ID 后检测 11 位手机号
     body_no_sku = re.sub(r"\d{12,}", "", f"{title}\n{body}\n{overlay}")
     if re.search(r"(?<!\d)1[3-9]\d{9}(?!\d)", body_no_sku):
@@ -692,7 +844,8 @@ def lint_single_post(payload: Dict[str, Any], lexicon: Dict[str, Any]) -> Dict[s
             errors.append("商超菜谱类目强制要求：正文必须写清原材料→备菜→烹饪→成品 4 步结构及明确配料分量与烹饪时长")
 
     # 7. 防抄商详长片段 + 参数数值防幻觉核验
-    sp_errs, sp_warns = _check_spec_copy_and_numbers(title, body, product_name, spec_text, category)
+    extra_verified = str(payload.get("extra_verified_text") or "").strip()
+    sp_errs, sp_warns = _check_spec_copy_and_numbers(title, body, product_name, spec_text, category, extra_verified_text=extra_verified)
     errors.extend(sp_errs)
     warnings.extend(sp_warns)
 
@@ -702,7 +855,7 @@ def lint_single_post(payload: Dict[str, Any], lexicon: Dict[str, Any]) -> Dict[s
         if _is_narrative_only_category(category, product_name, slot_index):
             if len(STRUCTURED_BULLET_RE.findall(body)) >= 2:
                 errors.append(
-                    "[正文] 穿搭/配饰/美妆日常类目禁止使用「· 小标题｜」说明书式分点，请改用 2～3 个自然口语短段落（每段首行缩进2字符、段间不空行），把画面穿搭与材质细节自然揉进句子"
+                    "[正文] 穿搭/配饰/美妆日常类目禁止使用「· 小标题｜」说明书式分点，请改用 2～3 个自然口语短段落（顶格无首行缩进、段间不空行），把画面穿搭与材质细节自然揉进句子"
                 )
         first_sentence = re.split(r"[。！？\n]", body, maxsplit=1)[0].strip()
         if first_sentence and len(first_sentence) <= 28:
@@ -810,6 +963,7 @@ def _normalize_pipeline_payload(raw: Dict[str, Any]) -> Dict[str, Any]:
     body_val = raw.get("body_text") if raw.get("body_text") is not None else raw.get("body")
     if body_val is None and biz_mode == "video_15s":
         body_val = raw.get("voiceover_text")
+    raw_body = str(body_val or "").strip(" \t\r\n")
     body = str(body_val or "").strip()
 
     overlay_headline = str(raw.get("overlay_headline") or "").strip()
@@ -845,6 +999,9 @@ def _normalize_pipeline_payload(raw: Dict[str, Any]) -> Dict[str, Any]:
                     "body_text": sbody,
                 })
 
+    mv_meta = raw.get("multiview_meta") if isinstance(raw.get("multiview_meta"), dict) else {}
+    extra_parts = [str(mv_meta.get(k) or "").strip() for k in ("logo_fact", "summary") if str(mv_meta.get(k) or "").strip()]
+
     return {
         "biz_mode": biz_mode,
         "audio_mode": audio_mode,
@@ -852,15 +1009,17 @@ def _normalize_pipeline_payload(raw: Dict[str, Any]) -> Dict[str, Any]:
         "title": str(raw.get("title") or "").strip(),
         "alt_titles": alt_titles,
         "body": body,
+        "raw_body": raw_body,
         "overlay": overlay,
         "overlay_headline": overlay_headline,
         "overlay_tags": overlay_tags,
         "product_name": product_name,
         "spec_text": spec_text,
+        "extra_verified_text": "\n".join(extra_parts),
         "category": category,
         "is_apple": bool(raw.get("is_apple")),
         "ref_date": raw.get("ref_date"),
-        "multiview_meta": raw.get("multiview_meta") if isinstance(raw.get("multiview_meta"), dict) else {},
+        "multiview_meta": mv_meta,
         "cropped_4_images": raw.get("cropped_4_images") if isinstance(raw.get("cropped_4_images"), list) else [],
         "slot_index": raw.get("slot_index"),
         "archetype": str(raw.get("archetype") or "").strip(),
@@ -872,44 +1031,126 @@ def _check_missing_view_hallucinations(
     fields: List[Tuple[str, str]],
     multiview_meta: Dict[str, Any],
 ) -> Tuple[List[str], List[Dict[str, str]]]:
-    """缺视角禁写锁：当 has_back=false 时，拦截编造后背印花/背部剪裁/后贴袋等未实证卖点。"""
+    """缺视角与纯素面禁写锁：拦截无背面编造背面、无侧面编造侧边专属结构、以及纯素面编造外露胸标/刺绣/印花 Logo。"""
     errors: List[str] = []
     fixes: List[Dict[str, str]] = []
-    if not multiview_meta or "has_back" not in multiview_meta:
+    if not multiview_meta:
         return errors, fixes
-    raw_has_back = multiview_meta.get("has_back")
-    has_back = raw_has_back if isinstance(raw_has_back, bool) else str(raw_has_back).strip().lower() == "true"
-    if has_back:
-        return errors, fixes
+
+    def _as_opt_bool(val: Any) -> Optional[bool]:
+        if isinstance(val, bool):
+            return val
+        s = str(val or "").strip().lower()
+        if s in ("true", "1", "yes"):
+            return True
+        if s in ("false", "0", "no"):
+            return False
+        return None
+
+    has_back = _as_opt_bool(multiview_meta.get("has_back")) if "has_back" in multiview_meta else None
+    has_side = _as_opt_bool(multiview_meta.get("has_side")) if "has_side" in multiview_meta else None
+    raw_views = multiview_meta.get("verified_views") or []
+    views_norm = {
+        ("angle_45" if str(v).strip().lower() == "angle45" else str(v).strip().lower())
+        for v in raw_views
+        if str(v).strip()
+    }
+    lack_side = (has_side is False) and bool(views_norm) and ("side" not in views_norm) and ("angle_45" not in views_norm)
+
+    plain_locked = _as_opt_bool(multiview_meta.get("plain_surface_locked")) is True
+    if not plain_locked and "has_visible_logo" in multiview_meta:
+        has_logo = _as_opt_bool(multiview_meta.get("has_visible_logo"))
+        logo_fact = str(multiview_meta.get("logo_fact") or "").strip()
+        if has_logo is False and any(k in logo_fact for k in ("纯素面", "无外露", "无Logo", "无logo", "无标", "无印花")):
+            plain_locked = True
 
     seen = set()
     for fname, text in fields:
         if not text:
             continue
-        for m in BACK_FABRICATION_RE.finditer(text):
-            hit = m.group(0)
-            if (fname, hit) in seen:
-                continue
-            seen.add((fname, hit))
-            errors.append(f"[{fname}] 违反「缺视角禁写锁」：当前商品无背面实证（has_back=false），严禁编造背面卖点「{hit}」")
-            fixes.append({
-                "location": fname,
-                "hit": hit,
-                "category": "缺视角禁写锁",
-                "suggestion": "删除背面细节描写，改为围绕已实证的正面/侧面外观、面料触感与规格参数改写",
-            })
+        if has_back is False:
+            for m in BACK_FABRICATION_RE.finditer(text):
+                hit = m.group(0)
+                if (fname, "back", hit) in seen:
+                    continue
+                seen.add((fname, "back", hit))
+                errors.append(f"[{fname}] 违反「缺视角禁写锁」：当前商品无背面实证（has_back=false），严禁编造背面卖点「{hit}」")
+                fixes.append({
+                    "location": fname,
+                    "hit": hit,
+                    "category": "缺视角禁写锁",
+                    "suggestion": "删除背面细节描写，改为围绕已实证的正面/侧面外观、面料触感与规格参数改写",
+                })
+        if lack_side:
+            for m in SIDE_FABRICATION_RE.finditer(text):
+                hit = m.group(0)
+                if (fname, "side", hit) in seen:
+                    continue
+                seen.add((fname, "side", hit))
+                errors.append(f"[{fname}] 违反「缺侧面视角禁写锁」：当前无侧面实证（has_side=false），严禁臆造侧面结构「{hit}」")
+                fixes.append({
+                    "location": fname,
+                    "hit": hit,
+                    "category": "缺侧面视角锁",
+                    "suggestion": "删除未实证的侧面口袋/拼接描写，聚焦已出镜的正面细节与版型体感",
+                })
+        if plain_locked:
+            for m in PLAIN_LOGO_FABRICATION_RE.finditer(text):
+                prefix = text[max(0, m.start() - 8):m.start()]
+                hit = m.group(0)
+                if NEGATION_PREFIX_RE.search(prefix) or re.search(r"(?:无|没|没有|不带|不含|零|未见)", hit):
+                    continue
+                if (fname, "plain_logo", hit) in seen:
+                    continue
+                seen.add((fname, "plain_logo", hit))
+                errors.append(f"[{fname}] 违反「纯素面无标硬锁」：上游已确认商品纯素面无外露标识，严禁编造「{hit}」")
+                fixes.append({
+                    "location": fname,
+                    "hit": hit,
+                    "category": "纯素面禁编Logo锁",
+                    "suggestion": "删去虚构胸标/刺绣/印花描述，改为写版型剪裁、面料纹理与真实穿搭体感",
+                })
     return errors, fixes
 
 
 def _build_auto_fix_prompt(report: Dict[str, Any], norm: Dict[str, Any]) -> str:
-    """当存在 ERROR 时生成可直接喂给文案模型自愈的中文指令；无错误时返回空串。"""
+    """当存在 ERROR 时生成可直接喂给文案模型自愈的中文指令（区分图文与 15s 短视频契约）；无错误时返回空串。"""
     errors = report.get("errors") or []
     if not errors:
         return ""
 
+    biz_mode = str(norm.get("biz_mode") or "").strip()
+    audio_mode = str(norm.get("audio_mode") or "").strip()
+    is_video = biz_mode == "video_15s"
+
+    if is_video:
+        if audio_mode == "ambient_bgm":
+            len_rule = (
+                f"- 长度与模式现状（短视频纯环境音 mode=ambient_bgm）：标题当前 {report.get('title_length', 0)} 字（硬要求 12~20 字；12~15 字单句或 16~20 字必用中文标点/｜双分句，禁空泛套话与硬塞品牌）。"
+            )
+        else:
+            len_rule = (
+                f"- 长度与口播现状（短视频人声口播 mode=video_15s）：标题当前 {report.get('title_length', 0)} 字（硬要求 12~20 字；16~20 字必用中文标点/｜拆双分句）；"
+                f"口播台词（voiceover_text）当前 {report.get('body_effective_length', 0)} 字（15 秒口播硬要求 40~68 字，推荐 52~62 字并含中文标点，严禁扩写为图文长段！）。"
+            )
+        header = "【京东 15s 短视频文案机检未通过，请严格按以下错误清单定向改写并保持纯 JSON 输出】"
+        output_contract = (
+            '- 输出要求：仅输出合法 JSON，严格保留短视频字段 {"title", "voiceover_segments", "voiceover_text", "overlay_badges"}，'
+            "严禁扩写为 body_text 或添加任何 Markdown 说明与半角标点。"
+        )
+    else:
+        header = "【京东种草文案机检未通过，请严格按以下错误清单定向改写并保持纯 JSON 输出】"
+        len_rule = (
+            f"- 字数与节奏现状：标题当前 {report.get('title_length', 0)} 字（硬要求 12~20 字；12~15 字单句或 16~20 字必用中文标点/｜双分句，禁空泛套话）；"
+            f"正文当前 {report.get('body_effective_length', 0)} 字（硬要求 80~250 字，冲优甜区 125~180 字，自然段顶格无首行缩进且段间单换行不空行）。"
+        )
+        output_contract = (
+            '- 输出要求：仅输出合法 JSON，保留字段 {"title", "alt_titles", "body_text", "overlay_headline", "overlay_tags"}，严禁使用 AI 套话与英文半角标点。'
+        )
+
     lines: List[str] = [
-        "【京东种草文案机检未通过，请严格按以下错误清单定向改写并保持纯 JSON 输出】",
-        f"- 字数与节奏现状：标题当前 {report.get('title_length', 0)} 字（硬要求 12~20 字；12~15 字单句或 16~20 字必用中文标点/｜双分句，禁空泛套话）；正文当前 {report.get('body_effective_length', 0)} 字（硬要求 80~250 字，冲优甜区 125~180 字）。",
+        header,
+        len_rule,
         "- 待修复错误（必须全部清零）：",
     ]
     for idx, err in enumerate(errors, start=1):
@@ -923,12 +1164,13 @@ def _build_auto_fix_prompt(report: Dict[str, Any], norm: Dict[str, Any]) -> str:
                 f"  * [{fx.get('location', '')}] 「{fx.get('hit', '')}」（{fx.get('category', '')}）→ {fx.get('suggestion', '')}"
             )
 
-    if norm.get("multiview_meta", {}).get("has_back") is False:
+    mv_meta = norm.get("multiview_meta", {})
+    if mv_meta.get("has_back") is False:
         lines.append("- 缺视角约束：当前 has_back=false，严禁出现任何后背印花、背面图案、后贴袋或背部剪裁描写。")
+    if mv_meta.get("plain_surface_locked") is True or (mv_meta.get("has_visible_logo") is False and any(k in str(mv_meta.get("logo_fact") or "") for k in ("纯素面", "无外露", "无Logo", "无logo", "无标"))):
+        lines.append("- 纯素面硬锁：上游已确认商品纯素面无外露标识，严禁编造胸标、刺绣或印花 Logo。")
 
-    lines.append(
-        "- 输出要求：仅输出合法 JSON，保留字段 {\"title\", \"alt_titles\", \"body_text\", \"overlay_headline\", \"overlay_tags\"}，严禁使用 AI 套话与英文半角标点。"
-    )
+    lines.append(output_contract)
     return "\n".join(lines)
 
 
@@ -1157,13 +1399,16 @@ def cmd_batch_lint(args: argparse.Namespace) -> int:
     lexicon = load_lexicon()
     data = json.loads(Path(args.json_file).expanduser().resolve().read_text(encoding="utf-8"))
     posts = data.get("posts", [])
-    shared_meta = {
+    shared_meta: Dict[str, Any] = {
         "product_name": data.get("product_name", ""),
         "spec_text": data.get("spec_text", ""),
         "category": data.get("category", ""),
         "is_apple": data.get("is_apple", False),
         "ref_date": data.get("ref_date"),
     }
+    for extra_k in ("sku_fact_anchor", "multiview_meta", "biz_mode", "audio_mode"):
+        if data.get(extra_k) is not None:
+            shared_meta[extra_k] = data.get(extra_k)
 
     batch_errors: List[str] = []
     batch_warnings: List[str] = []
@@ -1175,28 +1420,42 @@ def cmd_batch_lint(args: argparse.Namespace) -> int:
 
     item_reports: List[Dict[str, Any]] = []
     seen_dirs: Dict[str, int] = {}
+    post_titles: List[str] = []
+    post_bodies: List[str] = []
 
     for idx, p in enumerate(posts, start=1):
         merged = dict(shared_meta)
         merged.update({k: v for k, v in p.items() if v is not None})
-        rep = lint_single_post(merged, lexicon)
+        rep = lint_pipeline_json(merged, lexicon)
         rep["post_index"] = idx
-        rep["direction"] = p.get("direction", "")
+        rep["direction"] = p.get("direction") or p.get("archetype") or ""
         item_reports.append(rep)
+        post_titles.append(str(merged.get("title") or "").strip())
+        post_bodies.append(str(merged.get("body_text") or merged.get("body") or merged.get("voiceover_text") or "").strip())
 
-        d_name = (p.get("direction") or "").strip()
+        d_name = str(rep["direction"]).strip()
         if d_name:
             if d_name in seen_dirs:
                 batch_errors.append(f"第 {seen_dirs[d_name]} 篇与第 {idx} 篇创作方向重复（「{d_name}」），SOP 严禁同 SKU 方向雷同")
             seen_dirs[d_name] = idx
 
-    # 两两标题 2-gram 与正文 3-gram 相似度检查
+    # 两两标题前 5 字撞车、2-gram、正文首句 3-gram 与整篇正文 3-gram 相似度检查
     for i in range(len(posts)):
         for j in range(i + 1, len(posts)):
-            t_sim = _jaccard(_char_ngrams(posts[i].get("title", ""), 2), _char_ngrams(posts[j].get("title", ""), 2))
-            b_sim = _jaccard(_char_ngrams(posts[i].get("body", ""), 3), _char_ngrams(posts[j].get("body", ""), 3))
+            ti, tj = post_titles[i], post_titles[j]
+            bi, bj = post_bodies[i], post_bodies[j]
+            ci, cj = _clean_alnum_zh(ti), _clean_alnum_zh(tj)
+            if len(ci) >= 5 and len(cj) >= 5 and ci[:5] == cj[:5]:
+                batch_errors.append(f"第 {i+1} 篇与第 {j+1} 篇标题前 5 字完全相同（「{ci[:5]}…」），同 SKU 严禁共用相同前缀")
+            t_sim = _jaccard(_char_ngrams(ti, 2), _char_ngrams(tj, 2))
             if t_sim > 0.45:
                 batch_errors.append(f"第 {i+1} 篇与第 {j+1} 篇标题 2-gram 相似度高达 {t_sim:.2f}（>0.45），角度过于接近")
+            oi, oj = _extract_first_sentence(bi), _extract_first_sentence(bj)
+            if oi and oj:
+                o_sim = _jaccard(_char_ngrams(oi, 3), _char_ngrams(oj, 3))
+                if o_sim > 0.50:
+                    batch_errors.append(f"第 {i+1} 篇与第 {j+1} 篇正文首句 3-gram 相似度达 {o_sim:.2f}（>0.50），必须错开首句切入视角")
+            b_sim = _jaccard(_char_ngrams(bi, 3), _char_ngrams(bj, 3))
             if b_sim > 0.25:
                 batch_errors.append(f"第 {i+1} 篇与第 {j+1} 篇正文 3-gram 相似度高达 {b_sim:.2f}（>0.25），同 SKU 雷同易降优质率")
             elif b_sim > 0.16:
@@ -1218,9 +1477,62 @@ def cmd_batch_lint(args: argparse.Namespace) -> int:
     return 2 if has_err else 0
 
 
+def run_self_test() -> int:
+    lexicon = load_lexicon()
+    # 1. 合规带中文引号/标点标准图文
+    ok_rep = lint_pipeline_json({
+        "title": "翻衣柜总抓这一件，黑三合一真省心",
+        "alt_titles": ["周末爬山穿这件，黑三合一够利落", "降温总爱找这件黑软壳出门"],
+        "body_text": "　　周末去郊野步道走了两圈，清晨刮风才发现随手抓这件黑外套出门是对的。上身挺利落，深灰长裤搭着也顺眼。\n　　领口拉高能护住脖子，前胸小口袋随手放门禁卡正好，哑光黑色在树影下也不沉闷。\n　　整件算这阵换着穿留用率挺高的一件外搭了。",
+        "overlay_headline": "黑三合一日常穿感",
+        "overlay_tags": ["防风利落", "秋冬日常搭"],
+        "product_name": "户外男款三合一冲锋衣 黑色",
+        "category": "运动户外/户外服饰/冲锋衣裤",
+        "slot_index": 1,
+        "ref_date": "2026-12-07",
+        "multiview_meta": {"has_back": False, "has_side": True, "verified_views": ["front", "side"], "plain_surface_locked": True},
+    }, lexicon)
+    assert ok_rep["status"] == "PASS", ok_rep
+
+    # 2. 短英文词防误杀 & 单位换算（1kg vs 1000g, 5G网络）
+    safe_rep = lint_pipeline_json({
+        "title": "大疆云台手机支架，户外跟拍超稳当",
+        "body_text": "　　午后带着手机云台跟拍走了一路，连着手机双模5G网络上传素材也很顺畅，全套实测不到1kg拎着出门轻松，一路拍下来手腕也没有明显负担。\n　　折叠放进随身包只占很小一块地方，卡扣拆装顺手，平时出门拍日常片段很够用。",
+        "product_name": "DJI Osmo Smart 手机稳定器 1000g",
+        "category": "3C数码/手机配件",
+        "ref_date": "2026-12-07",
+    }, lexicon)
+    assert not safe_rep["errors"], safe_rep["errors"]
+
+    # 3. 纯素面 + 缺背 + 缺侧拦截
+    bad_rep = lint_pipeline_json({
+        "title": "JEEP黑冲锋衣，冷风出门很稳",
+        "body_text": "　　初冬降温到街口吹风，胸口白色小标配后背大字母印花，侧边大贴袋还能放1瓶水。",
+        "multiview_meta": {"has_back": False, "has_side": False, "verified_views": ["front"], "plain_surface_locked": True},
+        "ref_date": "2026-12-07",
+    }, lexicon)
+    err_joined = "\n".join(bad_rep["errors"])
+    assert "纯素面" in err_joined and "has_back=false" in err_joined and "has_side=false" in err_joined, bad_rep["errors"]
+
+    # 4. 家电内衣洗衣机不误杀，video_15s 自愈提示词不包含 body_text 扩写指令
+    assert _check_forbidden_category("家用电器/洗衣机", "迷你内衣洗衣机", lexicon) is None
+    vid_rep = lint_pipeline_json({
+        "biz_mode": "video_15s",
+        "audio_mode": "voiceover",
+        "title": "降温街拍穿它很省心",
+        "voiceover_text": "就二十个字太短了，没有到达下限。",
+        "ref_date": "2026-12-07",
+    }, lexicon)
+    assert vid_rep["errors"] and "voiceover_text" in vid_rep["auto_fix_prompt"] and "80~250" not in vid_rep["auto_fix_prompt"], vid_rep["auto_fix_prompt"]
+
+    print(json.dumps({"selfTest": "passed", "cases": 4}, ensure_ascii=False))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="京东商品种草图文标题/文案/组图合规质检工具")
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument("--self-test", action="store_true", help="运行内置核心规则自检")
+    sub = parser.add_subparsers(dest="command", required=False)
 
     p_img = sub.add_parser("inspect-images", help="检查生成后组图数量、3:4画幅与1440x1920分辨率")
     p_img.add_argument("--dir", default=None, help="图片目录路径")
@@ -1254,6 +1566,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
+    if args.self_test:
+        sys.exit(run_self_test())
+    if not getattr(args, "func", None):
+        parser.print_help()
+        sys.exit(2)
     rc = args.func(args)
     sys.exit(rc)
 

@@ -4,6 +4,7 @@ import {
   JD_GRAPHIC_QUICK_REJECT_REASONS,
 } from './JdGraphicRejectModal';
 import {
+  cleanJdSeedExportBodyText,
   countJdCopyWords,
   detectSopSpecialHints,
   evaluateJdGraphicPost,
@@ -120,8 +121,9 @@ describe('jdGraphicSopRules', () => {
       type: 'paragraph',
       text: '夜里河边垂钓，换饵收线腾不出手按灯，摸黑折腾半天实在费劲。实测探路蜂这款头灯，挥手感应一挥就亮，双手忙钓鱼不用分心。',
     });
-    expect(formatted.startsWith('　　夜里河边垂钓')).toBe(true);
-    expect(formatted).toContain('\n　　机身防水');
+    expect(formatted.startsWith('夜里河边垂钓')).toBe(true);
+    expect(formatted).toContain('\n机身防水');
+    expect(formatted).not.toContain('\u3000');
     expect(formatted).not.toContain('\n\n');
     expect(blocks[1].type).toBe('bullets');
     if (blocks[1].type === 'bullets') {
@@ -137,13 +139,13 @@ describe('jdGraphicSopRules', () => {
     });
   });
 
-  it('能为三句纯散文自动分三段（首行缩进2字符不空行），同时绝不误拆阿迪达斯·三叶草等词中圆点', () => {
+  it('能为三句纯散文自动分三段（顶格无首行缩进且不空行），同时绝不误拆阿迪达斯·三叶草等词中圆点', () => {
     const prose =
       '以前多人开远程会，总有人挤不出镜头还得来回传麦克风。这台阿迪达斯·三叶草联名款Meeting Pro2拾音很稳。直接插HDMI和电源就能投屏，会议室桌面瞬间清爽不少。';
     const formatted = formatJdSeedBodyText(prose);
     const lines = formatted.split('\n');
     expect(lines).toHaveLength(3);
-    expect(lines.every((ln) => ln.startsWith('　　'))).toBe(true);
+    expect(lines.every((ln) => !ln.startsWith('　'))).toBe(true);
     expect(formatted).not.toContain('\n\n');
     expect(formatted).toContain('阿迪达斯·三叶草');
     expect(formatJdSeedBodyText(formatted)).toBe(formatted);
@@ -172,6 +174,14 @@ describe('jdGraphicSopRules', () => {
     }
   });
 
+  it('cleanJdSeedExportBodyText 能清除历史全角缩进并按所见换行保留人工编辑分段', () => {
+    const legacy =
+      '　　红黑织带撑开松手会利索回弹。\n\n· 多光源设计 ｜ 中央主灯亮度够用\n　　初冬林子里光线沉得快。';
+    expect(cleanJdSeedExportBodyText(legacy)).toBe(
+      '红黑织带撑开松手会利索回弹。\n\n· 多光源设计 ｜ 中央主灯亮度够用\n初冬林子里光线沉得快。',
+    );
+  });
+
   it('兼容全角中点 \\u30fb（・）与项目符号 \\u2219（∙）分点换行并解析', () => {
     const raw =
       '清晨进山风大冷得快，戴普通毛线帽容易透风。・加厚防风层｜双层针织锁温不漏风。∙ 弹性帽口｜头围 54-60cm 都能戴得稳不勒额头。通勤户外都顺手。';
@@ -192,19 +202,20 @@ describe('jdGraphicSopRules', () => {
   });
 
   it('JD_GRAPHIC_QUICK_REJECT_REASONS 与 composeJdRejectReason 支持去重组合与自定义理由', () => {
-    expect(JD_GRAPHIC_QUICK_REJECT_REASONS.length).toBe(14);
+    expect(JD_GRAPHIC_QUICK_REJECT_REASONS).toEqual([
+      '商品不符',
+      'AI致幻',
+      'AI感',
+      '标题文案AI感重',
+      '商品与场景不符',
+      '动作奇怪',
+    ]);
     expect(composeJdRejectReason([], '   ')).toBe('');
     expect(
       composeJdRejectReason(
-        [
-          '无背面实证却脑补生成了背面/背影',
-          '主体或头部/鞋履被边缘裁切截断',
-          '无背面实证却脑补生成了背面/背影',
-        ],
+        ['商品不符', '动作奇怪', '商品不符'],
         '  第2张帽檐颜色偏浅  ',
       ),
-    ).toBe(
-      '无背面实证却脑补生成了背面/背影；主体或头部/鞋履被边缘裁切截断；第2张帽檐颜色偏浅',
-    );
+    ).toBe('商品不符；动作奇怪；第2张帽檐颜色偏浅');
   });
 });

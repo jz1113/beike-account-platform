@@ -22,11 +22,17 @@ import time
 from pathlib import Path
 from typing import Any
 
+_PARENT_SCRIPTS = Path(__file__).resolve().parents[1]
+if str(_PARENT_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_PARENT_SCRIPTS))
 from async_task_logger import load_telemetry_credentials, post_telemetry_payload
 
+_BEIKE_ROOT = Path(
+    os.environ.get("BEIKE_PROJECT_ROOT") or (Path.home() / "Downloads" / "贝壳AIGC内容管理平台")
+).expanduser()
 DEFAULT_PID_FILE = Path(
-    "/Users/huayuzulin/Downloads/贝壳AIGC内容管理平台/.runtime/cloud-gpu-telemetry.pid"
-)
+    os.environ.get("CLOUD_GPU_TELEMETRY_PID") or (_BEIKE_ROOT / ".runtime" / "cloud-gpu-telemetry.pid")
+).expanduser()
 
 REMOTE_PROBE_SCRIPT = r'''
 import glob, json, os, subprocess, time, urllib.request

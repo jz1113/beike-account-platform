@@ -261,46 +261,28 @@ func (s *Server) runStage2VlmPromptReintegration(
 	refLabelsJoined := strings.Join(refLabels, "；")
 	garmentStr := string(garmentBytes)
 	candEnvsStr := string(candEnvsBytes)
-	vlmPrompt := ""
-	if tpl := s.loadJdSkillResourceText(promptSkill, SkillCodeJdGraphicPromptOrchestrator, "resources/stage2_vlm_facts_prompt.md"); tpl != "" {
-		vlmPrompt = strings.NewReplacer(
-			"{{ref_labels}}", refLabelsJoined,
-			"{{sku_id}}", sku.SkuID,
-			"{{sku_name}}", sku.SkuName,
-			"{{brand}}", sku.Brand,
-			"{{cat_l3}}", sku.CatL3,
-			"{{body_zone}}", bodyZone,
-			"{{env_mode}}", effEnvMode,
-			"{{slot_index}}", strconv.Itoa(slotIndex),
-			"{{has_back}}", strconv.FormatBool(mv.HasBack),
-			"{{has_seated_draft}}", strconv.FormatBool(hasSeatedDraft),
-			"{{garment_profile}}", garmentStr,
-			"{{mv_summary}}", mv.Summary,
-			"{{candidate_envs}}", candEnvsStr,
-		).Replace(tpl)
+	mvLogoFact := firstNonEmptySkillText(sanitizeJdSkuNoiseForPrompt(mv.LogoFact), "待核实")
+	tpl := s.loadJdSkillResourceText(promptSkill, SkillCodeJdGraphicPromptOrchestrator, "resources/stage2_vlm_facts_prompt.md")
+	if strings.TrimSpace(tpl) == "" {
+		log.Printf("[jd-orchestrator] missing stage2_vlm_facts_prompt.md, skip Stage-2 VLM")
+		return nil
 	}
-	if strings.TrimSpace(vlmPrompt) == "" {
-		vlmPrompt = fmt.Sprintf(
-			"你是京东种草图文 v4.0 多模态看图核验与事实提取器（只输出核实后的客观视觉事实与准入决策，不需要重写分镜 Prompt）。\n\n"+
-				"【上传检查图】%s\n"+
-				"【商品信息】SKU=%s | 名称=%s | 品牌=%s | 类目=%s | body_zone=%s | env_mode=%s | slot=%d | has_back=%v | 草案含坐姿=%v\n"+
-				"【初选款式画像】%s\n"+
-				"【多视图摘要】%s\n"+
-				"【候选空镜表】%s\n\n"+
-				"【硬性核查要求】\n"+
-				"1. 亲眼核对商品多视图，在 `product_visual_facts` 用一句精炼中文写出核心结构事实（包含主色调、领型/连帽、是否有拉链门襟、胸前/袖口标志位置、面料材质及是否无背面视图）。\n"+
-				"2. 亲眼核对所选主实景空镜，在 `env_visual_facts` 用一句精炼中文写出真实地形、地面材质、周边植被/建筑与自然光线方向（切勿臆造图片中不存在的长椅/城市）。\n"+
-				"3. 若当前商品核心使用场景在【候选空镜表】中完全无法覆盖（如 365nm 紫光鉴玉灯需要暗光翡翠鉴定桌面，户外空镜均错配），`decision` 填 `\"SKIP\"` 并写出清晰中文 `skip_reason`；否则填 `\"OK\"`。\n"+
-				"4. 当前主实景空镜已由全局负载均衡器分配以保障多商品场景不重样，`selected_env_uid` 默认必须保持空字符串 `\"\"`，严禁主观改选其他户外空镜；若确认主空镜中没有真实长椅/石阶可供坐姿，且草案含坐姿=true，将 `replace_seated_poses` 设为 `true`。\n\n"+
-				"请严格只输出如下紧凑 JSON（不要输出 shots 字段，也不要附加 Markdown 围栏外文字）：\n"+
-				`{"decision":"OK","skip_reason":"","product_visual_facts":"","env_visual_facts":"","selected_env_uid":"","replace_seated_poses":false}`,
-			refLabelsJoined,
-			sku.SkuID, sku.SkuName, sku.Brand, sku.CatL3, bodyZone, effEnvMode, slotIndex, mv.HasBack, hasSeatedDraft,
-			garmentStr,
-			mv.Summary,
-			candEnvsStr,
-		)
-	}
+	vlmPrompt := strings.NewReplacer(
+		"{{ref_labels}}", refLabelsJoined,
+		"{{sku_id}}", sku.SkuID,
+		"{{sku_name}}", sku.SkuName,
+		"{{brand}}", sku.Brand,
+		"{{cat_l3}}", sku.CatL3,
+		"{{body_zone}}", bodyZone,
+		"{{env_mode}}", effEnvMode,
+		"{{slot_index}}", strconv.Itoa(slotIndex),
+		"{{has_back}}", strconv.FormatBool(mv.HasBack),
+		"{{has_seated_draft}}", strconv.FormatBool(hasSeatedDraft),
+		"{{garment_profile}}", garmentStr,
+		"{{mv_summary}}", mv.Summary,
+		"{{mv_logo_fact}}", mvLogoFact,
+		"{{candidate_envs}}", candEnvsStr,
+	).Replace(tpl)
 
 	resolved := s.resolveJdGraphicAiConfig()
 	modelsToTry := make([]string, 0, 2)
@@ -557,7 +539,9 @@ func applyVlmReintegrationResult(
 				}
 				groupViews = selectHomogeneousGroupFourViews(snap.EnvSheets, newEnv, fmt.Sprintf("%s:%s", newEnv.SceneGroupID, seedHex))
 				if len(groupViews) < 4 {
-					groupEligible = false
+					if !(len(groupViews) >= 1 && strings.EqualFold(strings.TrimSpace(newEnv.EnvVariant), "single")) {
+						groupEligible = false
+					}
 				}
 			}
 			if envModeMatch && groupEligible {

@@ -95,14 +95,19 @@ type jdVideoRecipeMeta struct {
 }
 
 func (s *Server) findJdVideoOrchestratorScriptPath(videoSkill *model.CenterSkill) string {
-	candidates := make([]string, 0, 5)
+	candidates := make([]string, 0, 7)
 	if videoSkill != nil {
 		if dir := s.resolveSkillStorageDir(*videoSkill); dir != "" {
 			candidates = append(candidates, filepath.Join(dir, "scripts", "video_prompt_orchestrator.py"))
 		}
 	}
+	if s != nil && s.store != nil {
+		candidates = append(candidates,
+			filepath.Join(s.store.DataDir(), "uploads", "skills", SkillCodeJdVideoPromptOrchestrator, "scripts", "video_prompt_orchestrator.py"),
+			filepath.Join(s.store.DataDir(), "skills", SkillCodeJdVideoPromptOrchestrator, "scripts", "video_prompt_orchestrator.py"),
+		)
+	}
 	candidates = append(candidates,
-		filepath.Join(s.store.DataDir(), "skills", SkillCodeJdVideoPromptOrchestrator, "scripts", "video_prompt_orchestrator.py"),
 		filepath.Join("builtin_skills", SkillCodeJdVideoPromptOrchestrator, "scripts", "video_prompt_orchestrator.py"),
 		filepath.Join("internal", "server", "builtin_skills", SkillCodeJdVideoPromptOrchestrator, "scripts", "video_prompt_orchestrator.py"),
 		filepath.Join("backend", "internal", "server", "builtin_skills", SkillCodeJdVideoPromptOrchestrator, "scripts", "video_prompt_orchestrator.py"),
@@ -113,10 +118,12 @@ func (s *Server) findJdVideoOrchestratorScriptPath(videoSkill *model.CenterSkill
 		}
 	}
 	// 若运行时尚未触发 EnsureBuiltinCenterSkills，从内置 embed.FS 兜底释放到 DataDir
-	if raw := mustReadEmbeddedSkillFile(SkillCodeJdVideoPromptOrchestrator, "scripts/video_prompt_orchestrator.py"); raw != "" {
-		dst := filepath.Join(s.store.DataDir(), "skills", SkillCodeJdVideoPromptOrchestrator, "scripts", "video_prompt_orchestrator.py")
-		if os.MkdirAll(filepath.Dir(dst), 0o755) == nil && os.WriteFile(dst, []byte(raw), 0o755) == nil {
-			return dst
+	if s != nil && s.store != nil {
+		if raw := mustReadEmbeddedSkillFile(SkillCodeJdVideoPromptOrchestrator, "scripts/video_prompt_orchestrator.py"); raw != "" {
+			dst := filepath.Join(s.store.DataDir(), "skills", SkillCodeJdVideoPromptOrchestrator, "scripts", "video_prompt_orchestrator.py")
+			if os.MkdirAll(filepath.Dir(dst), 0o755) == nil && os.WriteFile(dst, []byte(raw), 0o755) == nil {
+				return dst
+			}
 		}
 	}
 	return ""
@@ -134,7 +141,7 @@ func runJdVideoOrchestratorScript(ctx context.Context, scriptPath string, payloa
 	if err != nil {
 		pyBin = "python3"
 	}
-	cmd := exec.CommandContext(ctx, pyBin, scriptPath, "orchestrate", "--json-stdin")
+	cmd := exec.CommandContext(ctx, pyBin, "-B", scriptPath, "orchestrate", "--json-stdin")
 	cmd.Stdin = bytes.NewReader(rawIn)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -149,18 +156,86 @@ func runJdVideoOrchestratorScript(ctx context.Context, scriptPath string, payloa
 	return &out, nil
 }
 
-func (s *Server) collectJdVideoSkuHistory(orgID int64, skuID string, excludeJobID int64) (usedPersonas []string, usedEnvs []string, usedVoices []string) {
-	usedVoices = s.store.ListUsedVideoVoiceIDsForSku(orgID, skuID, excludeJobID)
-	jobs, err := s.store.ListJdVideoJobs(orgID, 0, "ALL", 120)
+func runJdVideoTimelineCheckScript(ctx context.Context, scriptPath, timelinePrompt string, mvMeta map[string]any, audioMode string) error {
+	if strings.TrimSpace(scriptPath) == "" {
+		return nil
+	}
+	payload := map[string]any{
+		"magi2_timeline_prompt": strings.TrimSpace(timelinePrompt),
+		"multiview_meta":        mvMeta,
+		"audio_mode":            strings.TrimSpace(audioMode),
+		"require_full_guards":   true,
+	}
+	rawIn, err := json.Marshal(payload)
 	if err != nil {
-		return usedPersonas, usedEnvs, usedVoices
+		return err
+	}
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		pyBin = "python3"
+	}
+	cmd := exec.CommandContext(ctx, pyBin, "-B", scriptPath, "check-timeline", "--json-stdin")
+	cmd.Stdin = bytes.NewReader(rawIn)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	runErr := cmd.Run()
+	var chk struct {
+		Status string   `json:"status"`
+		Passed bool     `json:"passed"`
+		Errors []string `json:"errors"`
+	}
+	if outBytes := bytes.TrimSpace(stdout.Bytes()); len(outBytes) > 0 && json.Unmarshal(outBytes, &chk) == nil {
+		if !chk.Passed || len(chk.Errors) > 0 {
+			return fmt.Errorf("视频时间轴防穿帮校验未通过（已零扣费阻断提交）：%s", strings.Join(chk.Errors, "；"))
+		}
+		return nil
+	}
+	if runErr != nil {
+		return fmt.Errorf("视频时间轴校对脚本执行失败: %v (%s)", runErr, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+func (s *Server) collectJdVideoSkuHistory(orgID, skuPoolID int64, skuID string, currentSlot int, excludeJobID int64) (usedPersonas []string, usedEnvs []string, usedVoices []string) {
+	jobs, err := s.store.ListJdVideoJobs(orgID, skuPoolID, "ALL", 120)
+	if err != nil {
+		return nil, nil, s.store.ListUsedVideoVoiceIDsForSku(orgID, skuID, excludeJobID)
+	}
+	contentAudit := make(map[int64]string)
+	if contents, cErr := s.store.ListJdContentsScoped("video", "", "", "", skuID, orgID, 80); cErr == nil {
+		for _, c := range contents {
+			contentAudit[c.ID] = strings.ToLower(strings.TrimSpace(c.AuditStatus))
+		}
 	}
 	normSKU := store.NormalizeJdSkuID(skuID)
 	seenP := map[string]bool{}
 	seenE := map[string]bool{}
+	seenV := map[string]bool{}
+	rejectedOrReplacedVoices := map[string]bool{}
+	activeVoices := map[string]bool{}
+
 	for _, j := range jobs {
-		if j.ID == excludeJobID || j.Status == "FAILED" || store.NormalizeJdSkuID(j.SkuID) != normSKU {
+		if j.ID == excludeJobID || strings.EqualFold(j.Status, "FAILED") || store.NormalizeJdSkuID(j.SkuID) != normSKU {
 			continue
+		}
+		isRejectedOrStaleSlot := currentSlot > 0 && j.SlotIndex == currentSlot
+		if !isRejectedOrStaleSlot && j.ContentID > 0 {
+			st, exists := contentAudit[j.ContentID]
+			if !exists || st == "rejected" {
+				isRejectedOrStaleSlot = true
+			}
+		}
+		if isRejectedOrStaleSlot {
+			if vp := strings.TrimSpace(j.VoicePoolID); vp != "" {
+				rejectedOrReplacedVoices[vp] = true
+			}
+			continue
+		}
+		if vp := strings.TrimSpace(j.VoicePoolID); vp != "" && !seenV[vp] {
+			seenV[vp] = true
+			activeVoices[vp] = true
+			usedVoices = append(usedVoices, vp)
 		}
 		if strings.TrimSpace(j.RecipeJSON) == "" || j.RecipeJSON == "{}" {
 			continue
@@ -177,6 +252,13 @@ func (s *Server) collectJdVideoSkuHistory(orgID int64, skuID string, excludeJobI
 			}
 		}
 	}
+	for _, vp := range s.store.ListUsedVideoVoiceIDsForSku(orgID, skuID, excludeJobID) {
+		vpTrim := strings.TrimSpace(vp)
+		if vpTrim == "" || activeVoices[vpTrim] || rejectedOrReplacedVoices[vpTrim] {
+			continue
+		}
+		usedVoices = append(usedVoices, vpTrim)
+	}
 	return usedPersonas, usedEnvs, usedVoices
 }
 
@@ -189,6 +271,10 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 	if err != nil || job == nil {
 		return nil, errors.New("视频生产任务不存在")
 	}
+	if jdOwnerSubjectFromContext(ctx) == "" && job.CreatorID > 0 {
+		ctx = withJdOwnerSubject(ctx, fmt.Sprintf("user:%d", job.CreatorID))
+	}
+	ownerSubject := jdOwnerSubjectFromContext(ctx)
 
 	failJob := func(err error) (*model.JdVideoJob, error) {
 		job.Status = "FAILED"
@@ -241,22 +327,20 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 	mvDataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(mvBytes)
 
 	// Step B: 调用 jd-video-prompt-orchestrator 生成 9:16 首镜与 15s MAGI-2 时间轴提示词
-	_, videoSkill, _ := s.resolveProjectSkillPrompt("jd_video", SkillCodeJdVideoPromptOrchestrator, []string{"jd_video"}, "")
+	_, videoSkill, videoSkErr := s.resolveProjectSkillPrompt("jd_video", SkillCodeJdVideoPromptOrchestrator, []string{"jd_video"}, "")
+	if isSkillDisabledOrForbiddenErr(videoSkErr) {
+		return failJob(videoSkErr)
+	}
 	orchScript := s.findJdVideoOrchestratorScriptPath(videoSkill)
 	snapshot, _ := s.loadOrRefreshVisualAssetsSnapshot()
-	usedPersonas, usedEnvs, usedVoices := s.collectJdVideoSkuHistory(job.OrgID, sku.SkuID, job.ID)
+	usedPersonas, usedEnvs, usedVoices := s.collectJdVideoSkuHistory(job.OrgID, sku.ID, sku.SkuID, job.SlotIndex, job.ID)
+	mvLintMeta := buildJdMultiviewLintMeta(sku.Multiview)
 
 	orchPayload := map[string]any{
 		"sku_fact_anchor": buildJdSkuStructuredAnchor(*sku, buildJdSkuFactAnchorText(sku)),
-		"multiview_meta": map[string]any{
-			"has_back":       sku.Multiview.HasBack,
-			"has_side":       sku.Multiview.HasSide,
-			"verified_views": sku.Multiview.VerifiedViews,
-			"logo_fact":      sku.Multiview.LogoFact,
-			"summary":        sku.Multiview.Summary,
-		},
-		"slot_index": job.SlotIndex,
-		"audio_mode": job.AudioMode,
+		"multiview_meta":  mvLintMeta,
+		"slot_index":      job.SlotIndex,
+		"audio_mode":      job.AudioMode,
 		"sku_history": map[string]any{
 			"used_persona_ids": usedPersonas,
 			"used_env_groups":  usedEnvs,
@@ -349,16 +433,17 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 			imgModel = "gpt-image-2.6-sunburst"
 		}
 		imgTask, imgErr := aigateway.SubmitImageGeneration(ctx, s.store, aigateway.ImageInvokeRequest{
-			Model:       imgModel,
-			Prompt:      keyframePrompt,
-			AspectRatio: "9:16",
-			Resolution:  "2K",
-			Quality:     "high",
-			Refs:        refs,
-			ScopeType:   "project",
-			ProjectKey:  "jd_video",
-			CreatedBy:   job.CreatorName,
-			ClientIP:    opts.ClientIP,
+			Model:        imgModel,
+			Prompt:       keyframePrompt,
+			AspectRatio:  "9:16",
+			Resolution:   "2K",
+			Quality:      "high",
+			Refs:         refs,
+			ScopeType:    "project",
+			ProjectKey:   "jd_video",
+			CreatedBy:    job.CreatorName,
+			OwnerSubject: ownerSubject,
+			ClientIP:     opts.ClientIP,
 		})
 		if imgErr != nil {
 			return failJob(fmt.Errorf("提交 9:16 定妆首镜生图失败: %w", imgErr))
@@ -406,6 +491,9 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 			if timelinePrompt == "" {
 				timelinePrompt = orchOut.Magi2TimelinePrompt
 			}
+			if chkErr := runJdVideoTimelineCheckScript(ctx, orchScript, timelinePrompt, mvLintMeta, job.AudioMode); chkErr != nil {
+				return failJob(chkErr)
+			}
 			genAudio := true
 			submitted, subErr := aigateway.SubmitVideoGeneration(ctx, s.store, aigateway.VideoInvokeRequest{
 				Model:         videoModel,
@@ -419,6 +507,7 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 				ProjectKey:    "jd_video",
 				DisablePE:     true, // 锁死关闭上游改写，保护时间轴与禁转背约束
 				CreatedBy:     job.CreatorName,
+				OwnerSubject:  ownerSubject,
 				ClientIP:      opts.ClientIP,
 			})
 			if subErr != nil {
@@ -948,36 +1037,56 @@ func (s *Server) generateAndHealJdVideoCopy(
 	visionImages []string,
 	actorName string,
 ) (*jdVideoCopyDraft, *jdCopyLintReport, error) {
-	skillPrompt, copySkill, _ := s.resolveProjectSkillPrompt("jd_video", SkillCodeJdSeedCopywriting, []string{"jd_graphic", "jd_video"}, jdSeedCopywritingFallbackMarkdown)
+	skillPrompt, copySkill, copySkErr := s.resolveProjectSkillPrompt("jd_video", SkillCodeJdSeedCopywriting, []string{"jd_graphic", "jd_video"}, jdSeedCopywritingFallbackMarkdown)
+	if isSkillDisabledOrForbiddenErr(copySkErr) {
+		return nil, nil, copySkErr
+	}
 	lintScript := s.findJdCopyLintScriptPath(copySkill)
 
 	factText := buildJdSkuFactAnchorText(&sku)
 	anchorMap := buildJdSkuStructuredAnchor(sku, factText)
-	mvMeta := map[string]any{
-		"has_back":       sku.Multiview != nil && sku.Multiview.HasBack,
-		"has_side":       sku.Multiview != nil && sku.Multiview.HasSide,
-		"verified_views": []string{},
-	}
+	mvMeta := buildJdMultiviewLintMeta(sku.Multiview)
+	var mvVal model.JdSkuMultiview
 	if sku.Multiview != nil {
-		mvMeta["verified_views"] = sku.Multiview.VerifiedViews
+		mvVal = *sku.Multiview
 	}
+	visualFactsContext := buildJdCopyVisualFactsContext(mvVal, "", "")
 	catJoined := strings.TrimSpace(strings.Trim(strings.Join([]string{sku.CatL1, sku.CatL2, sku.CatL3}, "/"), "/"))
 	now := time.Now()
 	seasonContext := buildJdCurrentSeasonContext(now)
 
-	// 收集同 SKU 已生成视频标题，防止 5 槽位撞车（按 SKU 精确过滤并尽量覆盖所属池子）
+	// 收集同 SKU 已生成视频标题，防止 5 槽位撞车（排除当前自身槽位与已驳回废稿）
 	existingVideos, _ := s.store.ListJdContentsScoped("video", "", "", "", sku.SkuID, sku.OrgID, 50)
 	siblingPosts := make([]map[string]any, 0)
+	usedSiblingTitles := make([]string, 0)
 	normSKU := store.NormalizeJdSkuID(sku.SkuID)
 	for _, item := range existingVideos {
 		if store.NormalizeJdSkuID(item.SkuID) != normSKU {
 			continue
 		}
+		if slotIndex > 0 && item.SlotIndex == slotIndex {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(item.AuditStatus), "rejected") {
+			continue
+		}
+		t := strings.TrimSpace(item.Title)
+		b := strings.TrimSpace(item.BodyText)
+		if t == "" && b == "" {
+			continue
+		}
 		siblingPosts = append(siblingPosts, map[string]any{
 			"slot_index": item.SlotIndex,
-			"title":      item.Title,
-			"body_text":  item.BodyText,
+			"title":      t,
+			"body_text":  b,
 		})
+		if t != "" {
+			usedSiblingTitles = append(usedSiblingTitles, fmt.Sprintf("槽位#%d「%s」", item.SlotIndex, t))
+		}
+	}
+	siblingHint := "- 同品防重锁：严禁生硬植入品牌名，主动变换生活情景起手。"
+	if len(usedSiblingTitles) > 0 {
+		siblingHint = "- 【同 SKU 已有视频标题（严禁同前 5 字与撞角度）】：当前商品已有 " + strings.Join(usedSiblingTitles, "、")
 	}
 
 	backRule := "已核实包含背面视角。"
@@ -985,26 +1094,22 @@ func (s *Server) generateAndHealJdVideoCopy(
 		backRule = "【缺视角禁写锁】has_back=false，严禁出现任何后背印花、背面图案、后贴袋或背部剪裁描写！"
 	}
 
-	sysPrompt := strings.TrimSpace(skillPrompt) + "\n\n你现在是京东真实素人短视频种草作者。严格根据传入的商品事实与实拍画面，仅输出合法 JSON，不要附带任何 Markdown 说明。"
-	basePrompt := fmt.Sprintf(`请为以下京东商品生成 14～15 秒竖版种草视频的标题、口播分段与安全区卖点花字。
-- 当前槽位：%d（方向：%s）
-- 配音模式：%s
-- %s
-- %s
-- 商品事实锚点：
-%s
-
-【严格输出 JSON 格式】
-{
-  "title": "12～20字真实种草标题（16～20字必用中文标点或｜拆双分句，去品牌硬广）",
-  "voiceover_segments": [
-    {"slot": "0-3.5s", "text": "前3秒生活体感钩子（12～18字）"},
-    {"slot": "3.5-10s", "text": "画面可见核心卖点与真实穿戴感受（22～28字）"},
-    {"slot": "10-14.6s", "text": "自然留用感受收尾（14～18字）"}
-  ],
-  "voiceover_text": "上述三段拼接后的完整口播稿（严格 52～62 个汉字，禁'哈喽/家人们/左下角小黄车'等叫卖词）",
-  "overlay_badges": ["4～8字卖点短签1", "4～8字卖点短签2"]
-}`, slotIndex, directionTag, audioMode, seasonContext, backRule, sanitizeJdCopyFactTextForPrompt(factText))
+	roleSuffix := s.loadJdSkillResourceText(copySkill, SkillCodeJdSeedCopywriting, "resources/video_system_role_suffix.md")
+	sysPrompt := strings.TrimSpace(strings.TrimSpace(skillPrompt) + "\n\n" + roleSuffix)
+	vidTpl := s.loadJdSkillResourceText(copySkill, SkillCodeJdSeedCopywriting, "resources/video_user_prompt_template.md")
+	if strings.TrimSpace(vidTpl) == "" {
+		return nil, nil, errors.New("未找到视频文案提示词模板 resources/video_user_prompt_template.md")
+	}
+	basePrompt := strings.NewReplacer(
+		"{{slot_index}}", strconv.Itoa(slotIndex),
+		"{{direction_tag}}", directionTag,
+		"{{audio_mode}}", audioMode,
+		"{{season_context}}", seasonContext,
+		"{{back_rule}}", backRule,
+		"{{visual_facts_context}}", visualFactsContext,
+		"{{sibling_hint}}", siblingHint,
+		"{{fact_text}}", sanitizeJdCopyFactTextForPrompt(factText),
+	).Replace(vidTpl)
 
 	var draft jdVideoCopyDraft
 	var lastReport *jdCopyLintReport
@@ -1021,6 +1126,7 @@ func (s *Server) generateAndHealJdVideoCopy(
 			ProjectKey:   "jd_video",
 			DisablePE:    true,
 			CreatedBy:    actorName,
+			OwnerSubject: jdOwnerSubjectFromContext(ctx),
 		})
 		if err != nil {
 			return nil, nil, err
@@ -1033,7 +1139,10 @@ func (s *Server) generateAndHealJdVideoCopy(
 			curPrompt = basePrompt + "\n\n【格式纠偏】请仅输出合法 JSON 对象。"
 			continue
 		}
-		draft.Title = normalizeJdCopyPunctuation(strings.TrimSpace(draft.Title), true)
+		draft.Title = normalizeJdCopyPunctuation(jdCopyBannedTextReplacer.Replace(strings.TrimSpace(draft.Title)), true)
+		for i := range draft.VoiceoverSegments {
+			draft.VoiceoverSegments[i].Text = normalizeJdCopyPunctuation(jdCopyBannedTextReplacer.Replace(strings.TrimSpace(draft.VoiceoverSegments[i].Text)), false)
+		}
 		if strings.TrimSpace(draft.VoiceoverText) == "" && len(draft.VoiceoverSegments) > 0 {
 			parts := make([]string, 0, len(draft.VoiceoverSegments))
 			for _, seg := range draft.VoiceoverSegments {
@@ -1043,7 +1152,10 @@ func (s *Server) generateAndHealJdVideoCopy(
 			}
 			draft.VoiceoverText = strings.Join(parts, "，")
 		}
-		draft.VoiceoverText = normalizeJdCopyPunctuation(strings.TrimSpace(draft.VoiceoverText), false)
+		draft.VoiceoverText = normalizeJdCopyPunctuation(jdCopyBannedTextReplacer.Replace(strings.TrimSpace(draft.VoiceoverText)), false)
+		for i := range draft.OverlayBadges {
+			draft.OverlayBadges[i] = normalizeJdCopyPunctuation(jdCopyBannedTextReplacer.Replace(strings.TrimSpace(draft.OverlayBadges[i])), true)
+		}
 
 		if lintScript == "" {
 			break
@@ -1084,6 +1196,9 @@ func (s *Server) generateAndHealJdVideoCopy(
 			continue
 		}
 		break
+	}
+	if lastReport != nil && len(lastReport.Errors) > 0 {
+		return &draft, lastReport, fmt.Errorf("视频文案经 %d 次自愈仍未通过合规质检（已阻断进入TTS与入库）：%s", lastReport.RetryCount, strings.Join(lastReport.Errors, "；"))
 	}
 	return &draft, lastReport, nil
 }

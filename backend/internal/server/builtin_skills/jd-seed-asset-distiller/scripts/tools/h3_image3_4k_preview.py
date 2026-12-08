@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import os
 import shutil
 import sqlite3
 import sys
@@ -17,12 +18,19 @@ import tarfile
 from pathlib import Path
 from typing import Any
 
-BEIKE_DB = Path("/Users/huayuzulin/Downloads/贝壳AIGC内容管理平台/backend/data/novel.db")
-BEIKE_UPLOADS = Path("/Users/huayuzulin/Downloads/贝壳AIGC内容管理平台/backend/data/uploads")
-ASSET_PACK_DIR = Path("/Volumes/H/种草图文资产库")
-ORCH_DIR = Path("/Users/huayuzulin/.gemini/config/skills/jd-graphic-prompt-orchestrator/scripts")
-PREVIEW_DIR = Path("/Volumes/H/种草图文资产库/h3_image3_4k_preview")
-STAGE_DEFAULT = Path("/Users/huayuzulin/.gemini/antigravity/scratch/h3_4k_job_stage")
+_BEIKE_ROOT = Path(os.environ.get("BEIKE_PROJECT_ROOT") or (Path.home() / "Downloads" / "贝壳AIGC内容管理平台")).expanduser()
+BEIKE_DB = Path(os.environ.get("BEIKE_DB_PATH") or (_BEIKE_ROOT / "backend" / "data" / "novel.db")).expanduser()
+BEIKE_UPLOADS = Path(os.environ.get("BEIKE_UPLOADS_DIR") or (_BEIKE_ROOT / "backend" / "data" / "uploads")).expanduser()
+ASSET_PACK_DIR = Path(os.environ.get("JD_ASSET_PACK_ROOT") or "/Volumes/H/种草图文资产库").expanduser()
+ORCH_DIR = Path(
+    os.environ.get("JD_ORCH_SCRIPTS_DIR")
+    or (Path.home() / ".gemini" / "config" / "skills" / "jd-graphic-prompt-orchestrator" / "scripts")
+).expanduser()
+PREVIEW_DIR = ASSET_PACK_DIR / "h3_image3_4k_preview"
+STAGE_DEFAULT = Path(
+    os.environ.get("H3_PREVIEW_STAGE_DIR")
+    or (Path.home() / ".gemini" / "antigravity" / "scratch" / "h3_4k_job_stage")
+).expanduser()
 
 
 def _resolve_multiview_path(row_id: int, multiview_json_str: str) -> Path | None:

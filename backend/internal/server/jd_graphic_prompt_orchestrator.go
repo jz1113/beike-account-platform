@@ -24,24 +24,18 @@ type skuInFlightRecipeEntry struct {
 	SpaceType    string
 	LightingTag  string
 	PersonaID    string
+	EnvUIDs      []string
 	PoseUIDs     []string
 	PoseFamilies []string
+	PairKeys     []string
 	ExpiresAt    time.Time
 }
 
 var (
-	skuStage1SelectShards  [64]sync.Mutex
+	globalStage1SelectMu   sync.Mutex
 	skuRecipeLedgerMu      sync.Mutex
 	skuInFlightSlotRecipes = make(map[string]skuInFlightRecipeEntry)
 )
-
-func getSkuStage1SelectLock(skuID int64) *sync.Mutex {
-	idx := skuID
-	if idx < 0 {
-		idx = -idx
-	}
-	return &skuStage1SelectShards[uint64(idx)%uint64(len(skuStage1SelectShards))]
-}
 
 func extractRecipeEnvGroupAndSpace(rm map[string]any) (string, string, string) {
 	var postGroup, postSpace, postLight string
@@ -115,8 +109,13 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 	spaceCounts := make(map[string]int)
 	lightCounts := make(map[string]int)
 	globalGroupCounts := make(map[string]int)
+	globalGroupRecent7d := make(map[string]int)
+	recentCooldownGroups := make([]string, 0)
+	globalEnvUIDCounts := make(map[string]int)
 	globalSpaceCounts := make(map[string]int)
 	globalPoseCounts := make(map[string]int)
+	globalPoseRecent7d := make(map[string]int)
+	globalPairCounts := make(map[string]int)
 	usedPersonasMap := make(map[string]struct{})
 	usedPosesMap := make(map[string]struct{})
 	familyCounts := make(map[string]int)
@@ -125,12 +124,41 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 	slotHasExistingPost := false
 
 	if s != nil && s.store != nil {
-		// 1. 统计全库跨 SKU 场景组、空间地貌与动作线稿全局使用频次，防止不同 SKU 扎堆复用同一空镜组或动作线稿
+		if usageSum, uErr := s.store.GetJdVisualAssetUsageSummary(12); uErr == nil {
+			for k, v := range usageSum.SceneGroupCounts {
+				globalGroupCounts[k] = v
+			}
+			for k, v := range usageSum.SceneGroupRecent7d {
+				globalGroupRecent7d[k] = v
+			}
+			recentCooldownGroups = append(recentCooldownGroups, usageSum.RecentCooldownGroups...)
+			for uid, v := range usageSum.AssetCounts {
+				if strings.HasPrefix(uid, "env:") {
+					globalEnvUIDCounts[uid] = v
+				} else {
+					globalPoseCounts[uid] = v
+				}
+			}
+			for uid, v := range usageSum.AssetRecent7d {
+				if !strings.HasPrefix(uid, "env:") {
+					globalPoseRecent7d[uid] = v
+				}
+			}
+			for pk, v := range usageSum.PairCounts {
+				globalPairCounts[pk] = v
+			}
+		}
+
+		// 1. 统计全库跨 SKU 场景组、空间地貌与动作线稿全局使用频次（账本已命中时仅补充 spaceCounts 与已落盘槽位标记）
+		needLegacyGlobalFallback := len(globalGroupCounts) == 0 && len(globalPoseCounts) == 0
 		if allItems, allErr := s.store.ListJdContents("graphic", "ALL", "", "ALL", "", 240); allErr == nil {
 			for _, it := range allItems {
 				if currentSlot > 0 && it.SlotIndex == currentSlot &&
 					((sku.ID > 0 && it.SkuPoolID == sku.ID) || (it.SkuPoolID == 0 && strings.TrimSpace(sku.SkuID) != "" && it.SkuID == sku.SkuID)) {
 					slotHasExistingPost = true
+				}
+				if it.SkuPoolID > 0 && it.SlotIndex > 0 {
+					persistedGlobalSlots[fmt.Sprintf("%d:%d", it.SkuPoolID, it.SlotIndex)] = true
 				}
 				recipePath := filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(it.ID, 10), "recipe_meta.json")
 				raw, rErr := os.ReadFile(recipePath)
@@ -141,27 +169,37 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 				if json.Unmarshal(raw, &rm) != nil {
 					continue
 				}
-				if it.SkuPoolID > 0 && it.SlotIndex > 0 {
-					persistedGlobalSlots[fmt.Sprintf("%d:%d", it.SkuPoolID, it.SlotIndex)] = true
-				}
 				gGroup, gSpace, _ := extractRecipeEnvGroupAndSpace(rm)
-				if gGroup != "" {
-					globalGroupCounts[gGroup]++
-				}
 				if gSpace != "" {
 					globalSpaceCounts[gSpace]++
 				}
+				if !needLegacyGlobalFallback {
+					continue
+				}
+				if gGroup != "" {
+					globalGroupCounts[gGroup]++
+				}
 				seenPostPose := make(map[string]struct{}, 4)
+				seenPostEnv := make(map[string]struct{}, 4)
 				if rawShots, ok := rm["shots_plan"].([]any); ok {
 					for _, rs := range rawShots {
 						sm, ok2 := rs.(map[string]any)
 						if !ok2 {
 							continue
 						}
+						if euid := strings.TrimSpace(fmt.Sprintf("%v", sm["env_uid"])); euid != "" && euid != "<nil>" {
+							if _, dup := seenPostEnv[euid]; !dup {
+								seenPostEnv[euid] = struct{}{}
+								globalEnvUIDCounts[euid]++
+							}
+						}
 						if puid := strings.TrimSpace(fmt.Sprintf("%v", sm["pose_uid"])); puid != "" && puid != "<nil>" {
 							if _, dup := seenPostPose[puid]; !dup {
 								seenPostPose[puid] = struct{}{}
 								globalPoseCounts[puid]++
+								if gGroup != "" {
+									globalPairCounts[gGroup+"|"+puid]++
+								}
 							}
 						}
 					}
@@ -173,6 +211,9 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 								if _, dup := seenPostPose[puid]; !dup {
 									seenPostPose[puid] = struct{}{}
 									globalPoseCounts[puid]++
+									if gGroup != "" {
+										globalPairCounts[gGroup+"|"+puid]++
+									}
 								}
 							}
 						}
@@ -261,13 +302,26 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 		if !persistedGlobalSlots[k] {
 			if entry.SceneGroupID != "" {
 				globalGroupCounts[entry.SceneGroupID]++
+				globalGroupRecent7d[entry.SceneGroupID]++
+				recentCooldownGroups = append([]string{entry.SceneGroupID}, recentCooldownGroups...)
 			}
 			if entry.SpaceType != "" {
 				globalSpaceCounts[entry.SpaceType]++
 			}
+			for _, eu := range entry.EnvUIDs {
+				if eu != "" {
+					globalEnvUIDCounts[eu]++
+				}
+			}
 			for _, pu := range entry.PoseUIDs {
 				if pu != "" {
 					globalPoseCounts[pu]++
+					globalPoseRecent7d[pu]++
+				}
+			}
+			for _, pk := range entry.PairKeys {
+				if pk != "" {
+					globalPairCounts[pk]++
 				}
 			}
 		}
@@ -316,15 +370,20 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 	sort.Strings(poses)
 
 	return map[string]any{
-		"used_scene_group_ids":      groups,
-		"used_space_type_counts":    spaceCounts,
-		"used_lighting_tag_counts":  lightCounts,
-		"global_scene_group_counts": globalGroupCounts,
-		"global_space_type_counts":  globalSpaceCounts,
-		"global_pose_counts":        globalPoseCounts,
-		"used_persona_ids":          personas,
-		"used_pose_uids":            poses,
-		"used_pose_family_counts":   familyCounts,
+		"used_scene_group_ids":       groups,
+		"used_space_type_counts":     spaceCounts,
+		"used_lighting_tag_counts":   lightCounts,
+		"global_scene_group_counts":  globalGroupCounts,
+		"global_scene_group_recent_7d": globalGroupRecent7d,
+		"recent_cooldown_scene_groups": recentCooldownGroups,
+		"global_env_uid_counts":      globalEnvUIDCounts,
+		"global_space_type_counts":   globalSpaceCounts,
+		"global_pose_counts":         globalPoseCounts,
+		"global_pose_recent_7d":      globalPoseRecent7d,
+		"global_pair_counts":         globalPairCounts,
+		"used_persona_ids":           personas,
+		"used_pose_uids":             poses,
+		"used_pose_family_counts":    familyCounts,
 	}, slotHasExistingPost
 }
 
@@ -359,6 +418,8 @@ func reserveSkuRecipeSlot(skuID int64, slotIndex int, persona map[string]any, sh
 			}
 		}
 	}
+	seenEnv := make(map[string]struct{}, len(shotsPlan))
+	seenPose := make(map[string]struct{}, len(shotsPlan))
 	for _, sp := range shotsPlan {
 		if entry.SceneGroupID == "" && strings.TrimSpace(sp.SceneGroupID) != "" {
 			entry.SceneGroupID = strings.TrimSpace(sp.SceneGroupID)
@@ -369,11 +430,25 @@ func reserveSkuRecipeSlot(skuID int64, slotIndex int, persona map[string]any, sh
 		if entry.LightingTag == "" && strings.TrimSpace(sp.LightingTag) != "" {
 			entry.LightingTag = strings.ToLower(strings.TrimSpace(sp.LightingTag))
 		}
-		if strings.TrimSpace(sp.PoseUID) != "" {
-			entry.PoseUIDs = append(entry.PoseUIDs, strings.TrimSpace(sp.PoseUID))
+		if euid := strings.TrimSpace(sp.EnvUID); euid != "" {
+			if _, ok := seenEnv[euid]; !ok {
+				seenEnv[euid] = struct{}{}
+				entry.EnvUIDs = append(entry.EnvUIDs, euid)
+			}
+		}
+		if puid := strings.TrimSpace(sp.PoseUID); puid != "" {
+			if _, ok := seenPose[puid]; !ok {
+				seenPose[puid] = struct{}{}
+				entry.PoseUIDs = append(entry.PoseUIDs, puid)
+			}
 		}
 		if strings.TrimSpace(sp.PoseFamily) != "" {
 			entry.PoseFamilies = append(entry.PoseFamilies, strings.ToLower(strings.TrimSpace(sp.PoseFamily)))
+		}
+	}
+	if entry.SceneGroupID != "" {
+		for _, puid := range entry.PoseUIDs {
+			entry.PairKeys = append(entry.PairKeys, entry.SceneGroupID+"|"+puid)
 		}
 	}
 	key := fmt.Sprintf("%d:%d", skuID, slotIndex)
@@ -433,11 +508,18 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 	arch := resolveJdArchetypeBySlot(slotIndex)
 	recLoraFallback := buildFallbackRecommendedLora(sku)
 	bodyZone := inferJdSkuBodyZone(sku)
+	mvLogoFact := sanitizeJdSkuNoiseForPrompt(mv.LogoFact)
 	mvMeta := map[string]any{
 		"verified_views": mv.VerifiedViews,
 		"has_back":       mv.HasBack,
 		"has_side":       mv.HasSide,
 		"clean_anchor":   mv.LabelMode == "" || mv.LabelMode == "none",
+	}
+	if mvLogoFact != "" {
+		mvMeta["logo_fact"] = mvLogoFact
+	}
+	if mv.HasVisibleLogo != nil {
+		mvMeta["has_visible_logo"] = *mv.HasVisibleLogo
 	}
 
 	fallbackResult := func(reason string, sk *model.CenterSkill) jdOrchestratorResult {
@@ -465,7 +547,7 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 				PrimaryHex:  primaryHex,
 				ColorBucket: colorBucket,
 			},
-			Version:          "4.0.0",
+			Version:          "4.2.0",
 			Mode:             runMode,
 			EnvMode:          effEnvMode,
 			BodyZone:         bodyZone,
@@ -525,7 +607,6 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 		snapUpdatedAt = snap.UpdatedAt
 	}
 	readyFactsSummary := sanitizeJdSkuNoiseForPrompt(mv.Summary)
-	mvLogoFact := sanitizeJdSkuNoiseForPrompt(mv.LogoFact)
 	hasLogoEvidence := mv.HasVisibleLogo != nil || mvLogoFact != ""
 	skuFactsReady := strings.EqualFold(strings.TrimSpace(mv.Status), "ready") &&
 		!isGenericJdMultiviewSummary(mv.Summary, sku.SkuName) &&
@@ -566,11 +647,9 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 	var slotHasExistingPost bool
 	var out *rawPromptOrchestratorStdout
 	var err error
-	var skuLock *sync.Mutex
 	if !previewOnly {
-		skuLock = getSkuStage1SelectLock(sku.ID)
-		// 并发防重原子区（按 sku.ID 分片加锁）：读历史 -> Stage-1 Python 选角选景 -> 立即占位预约，避免 15~45s VLM 窗口被并发踩踏
-		skuLock.Lock()
+		// 全局轻量 Stage-1 选配预约互斥锁（仅锁历史读取 -> Python 选景选动作 -> 内存占位，不锁后续 VLM 与生图，根治跨 SKU 并发撞动作）
+		globalStage1SelectMu.Lock()
 		skuHistory, slotHasExistingPost = s.collectSkuRecipeHistoryWithStatus(sku, slotIndex)
 	} else {
 		skuHistory, slotHasExistingPost = s.collectSkuRecipeHistoryWithStatus(sku, slotIndex)
@@ -588,6 +667,10 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 	if bypassStage2VLM && readyFactsSummary != "" {
 		payload["product_visual_facts"] = readyFactsSummary
 	}
+	if len(mvRaw) > 0 {
+		payload["primary_hex"] = primaryHex
+		payload["color_bucket"] = colorBucket
+	}
 	if auditFB := s.buildSkuAuditFeedbackPayload(sku); auditFB != nil {
 		payload["audit_feedback"] = auditFB
 	}
@@ -597,9 +680,7 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 		if err == nil && out != nil {
 			reserveSkuRecipeSlotFromRaw(sku.ID, slotIndex, out)
 		}
-		if skuLock != nil {
-			skuLock.Unlock()
-		}
+		globalStage1SelectMu.Unlock()
 	}
 	if err != nil {
 		return fallbackResult(err.Error(), promptSkill)
@@ -629,7 +710,7 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 				PrimaryHex:  primaryHex,
 				ColorBucket: colorBucket,
 			},
-			Version:           firstNonEmptySkillText(strings.TrimSpace(out.Version), "4.0.0"),
+			Version:           firstNonEmptySkillText(strings.TrimSpace(out.Version), "4.2.0"),
 			Mode:              runMode,
 			EnvMode:           firstNonEmptySkillText(strings.TrimSpace(out.EnvMode), effEnvMode),
 			BodyZone:          firstNonEmptySkillText(strings.TrimSpace(out.BodyZone), bodyZone),
@@ -654,7 +735,7 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 	}
 	version := strings.TrimSpace(out.Version)
 	if version == "" {
-		version = "4.0.0"
+		version = "4.2.0"
 	}
 
 	// 读取编排器测色结果（若 Go 已采集 mvRaw 也可协同保持一致）
@@ -1147,14 +1228,26 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 				vlmSkipped = true
 				vlmSkipReason = stage2.SkipReason
 			} else {
-				// 使用 Stage-2 提取的视觉真值与空镜/去坐姿裁定，在本地重新跑一次确定性 v4.1 编排，
+				// 上游高清多视图已锁定 Logo/商品文字或纯素面真值时，禁止 Stage-2 缩略图看图结果反向覆盖；仅历史缺失记录才用 Stage-2 补全
+				upstreamLogoLocked := strings.EqualFold(strings.TrimSpace(mv.Status), "ready") && (mv.HasVisibleLogo != nil || mvLogoFact != "")
+				effHasLogo := stage2.HasVisibleLogo
+				effLogoDesc := stage2.LogoDesc
+				if upstreamLogoLocked {
+					if mv.HasVisibleLogo != nil {
+						effHasLogo = mv.HasVisibleLogo
+					}
+					if mvLogoFact != "" {
+						effLogoDesc = mvLogoFact
+					}
+				}
+				// 使用视觉真值与空镜/去坐姿裁定，在本地重新跑一次确定性 v4.1 编排，
 				// 确保完整注入实图事实与 Logo/素面锁同时 100% 锁定 @图1..@图N 顺序，兼容 single 与 4K grid。
 				runDeterministicReorchestrate(
 					prodFacts,
 					envFacts,
 					stage2.SelectedEnvUID,
-					stage2.HasVisibleLogo,
-					stage2.LogoDesc,
+					effHasLogo,
+					effLogoDesc,
 					stage2.ReplaceSeatedPoses,
 					stage2.HasShotGazeOverrides,
 					stage2.HasShotActionOverrides,
@@ -1167,56 +1260,88 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 	}
 	out.GridPrompt = legacyPictureTagRe.ReplaceAllString(out.GridPrompt, "@图$1")
 
-	refs := make([]string, 0, 4)
+	refs := make([]string, 0, 9)
 	if mvRef != "" {
 		refs = append(refs, mvRef)
 	}
 	if runMode == "grid" && !previewOnly {
+		uriCache := make(map[string]string, 8)
+		loadCachedRefURI := func(path string) (string, error) {
+			trimmed := strings.TrimSpace(path)
+			if trimmed == "" {
+				return "", os.ErrNotExist
+			}
+			if cached, ok := uriCache[trimmed]; ok && cached != "" {
+				return cached, nil
+			}
+			uri, uErr := encodeJdGridRefFileToDataURI(trimmed)
+			if uErr != nil || uri == "" {
+				return "", fmt.Errorf("编码参考图失败(%s): %v", trimmed, uErr)
+			}
+			uriCache[trimmed] = uri
+			return uri, nil
+		}
+		firstExistingFile := func(candidates ...string) string {
+			for _, cand := range candidates {
+				trimmed := strings.TrimSpace(cand)
+				if trimmed == "" {
+					continue
+				}
+				if st, sErr := os.Stat(trimmed); sErr == nil && !st.IsDir() {
+					return trimmed
+				}
+			}
+			return ""
+		}
+
 		if usedPose {
 			gridPosePaths := make([]string, 0, 4)
 			for i := 0; i < len(shotsPlan) && i < 4; i++ {
-				cand := strings.TrimSpace(shotsPlan[i].RecomposedPosePath)
-				if cand == "" {
-					cand = strings.TrimSpace(shotsPlan[i].PosePath)
+				var fallbackOutPath string
+				if i < len(out.PosePaths) {
+					fallbackOutPath = out.PosePaths[i]
 				}
-				if cand != "" {
-					gridPosePaths = append(gridPosePaths, cand)
+				chosen := firstExistingFile(shotsPlan[i].RecomposedPosePath, shotsPlan[i].PosePath, fallbackOutPath)
+				if chosen != "" {
+					gridPosePaths = append(gridPosePaths, chosen)
 				}
 			}
 			if len(gridPosePaths) < 4 {
-				gridPosePaths = out.PosePaths
+				return fallbackResult("独立动作/构图线稿不足4张，安全回退单图", promptSkill)
 			}
-			poseDataURI, pErr := composePosePathsTo2x2DataURI(gridPosePaths, 2400, 3200)
-			if pErr != nil || poseDataURI == "" {
-				return fallbackResult("合成 2×2 动作线稿失败，安全回退单图："+fmt.Sprint(pErr), promptSkill)
+			for _, pPath := range gridPosePaths {
+				pURI, pErr := loadCachedRefURI(pPath)
+				if pErr != nil {
+					return fallbackResult("读取动作/构图线稿失败，安全回退单图："+fmt.Sprint(pErr), promptSkill)
+				}
+				refs = append(refs, pURI)
 			}
-			refs = append(refs, poseDataURI)
 		}
 		if usedEnv {
 			gridEnvPaths := make([]string, 0, 4)
 			for i := 0; i < len(shotsPlan) && i < 4; i++ {
-				cand := strings.TrimSpace(shotsPlan[i].ZoomedEnvPath)
-				if cand == "" {
-					cand = strings.TrimSpace(shotsPlan[i].EnvPath)
-				}
-				if cand != "" {
-					if st, sErr := os.Stat(cand); sErr == nil && !st.IsDir() {
-						gridEnvPaths = append(gridEnvPaths, cand)
-					}
+				chosen := firstExistingFile(shotsPlan[i].ZoomedEnvPath, shotsPlan[i].EnvPath, out.EnvSheetPath)
+				if chosen != "" {
+					gridEnvPaths = append(gridEnvPaths, chosen)
 				}
 			}
-			var envDataURI string
-			var eErr error
-			if len(gridEnvPaths) == 4 {
-				envDataURI, eErr = composeEnvPathsTo2x2JPEGDataURI(gridEnvPaths, 2400, 3200)
+			for len(gridEnvPaths) < 4 {
+				chosen := firstExistingFile(out.EnvSheetPath)
+				if chosen == "" {
+					break
+				}
+				gridEnvPaths = append(gridEnvPaths, chosen)
 			}
-			if envDataURI == "" {
-				envDataURI, eErr = fileToImageDataURI(out.EnvSheetPath)
+			if len(gridEnvPaths) < 4 {
+				return fallbackResult("读取 4 视角空镜失败，安全回退单图", promptSkill)
 			}
-			if eErr != nil || envDataURI == "" {
-				return fallbackResult("读取空镜组图失败，安全回退单图："+fmt.Sprint(eErr), promptSkill)
+			for _, ePath := range gridEnvPaths[:4] {
+				eURI, eErr := loadCachedRefURI(ePath)
+				if eErr != nil {
+					return fallbackResult("读取空镜参考图失败，安全回退单图："+fmt.Sprint(eErr), promptSkill)
+				}
+				refs = append(refs, eURI)
 			}
-			refs = append(refs, envDataURI)
 		}
 	}
 
@@ -1242,15 +1367,17 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 		} else {
 			switch {
 			case strings.EqualFold(out.ProductMode, "object") && usedPose && usedEnv:
-				routeMode = "object-3ref"
+				routeMode = "object-9ref"
 			case usedPose && usedEnv:
-				routeMode = "wearable-3ref"
+				routeMode = "wearable-9ref"
+			case usedPose && !usedEnv && strings.EqualFold(out.ProductMode, "object"):
+				routeMode = "object-5ref"
 			case usedPose && !usedEnv:
-				routeMode = "wearable-2ref"
+				routeMode = "wearable-5ref"
 			case !usedPose && usedEnv && strings.EqualFold(out.ProductMode, "object"):
-				routeMode = "object-2ref"
+				routeMode = "object-5ref"
 			case !usedPose && usedEnv:
-				routeMode = "env-2ref"
+				routeMode = "env-5ref"
 			default:
 				if strings.TrimSpace(out.ProductMode) != "" {
 					routeMode = strings.TrimSpace(out.ProductMode) + "-1ref"
@@ -1279,25 +1406,19 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 				refsCount++
 			}
 		} else {
-			refsCount = 1
-			if usedPose {
-				refsCount++
-			}
-			if usedEnv {
-				refsCount++
-			}
-			refs = make([]string, 0, refsCount)
+			refs = make([]string, 0, 9)
 			if mvRef != "" {
 				refs = append(refs, mvRef)
 			} else {
 				refs = append(refs, "multiview")
 			}
 			if usedPose {
-				refs = append(refs, "pose_2x2")
+				refs = append(refs, "pose_tl", "pose_tr", "pose_bl", "pose_br")
 			}
 			if usedEnv {
-				refs = append(refs, "env_2x2")
+				refs = append(refs, "env_tl", "env_tr", "env_bl", "env_br")
 			}
+			refsCount = len(refs)
 		}
 	}
 
@@ -1425,7 +1546,7 @@ func (s *Server) BuildJdSkuPostPreviewPayload(ctx context.Context, sku model.JdS
 			}
 			return "OK"
 		}(),
-		"version":              firstNonEmptySkillText(res.Version, "4.0.0"),
+		"version":              firstNonEmptySkillText(res.Version, "4.2.0"),
 		"skuId":                sku.ID,
 		"multiviewUrl":         mv.URL,
 		"multiview_url":        mv.URL,

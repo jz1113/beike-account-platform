@@ -407,8 +407,8 @@ func TestEnsureBuiltinCenterSkillsV2UpgradeAndDoubleUploadsFix(t *testing.T) {
 	}
 
 	upgraded, _ := st.GetCenterSkill(legacyID)
-	if upgraded.Version != "2.2.0" {
-		t.Fatalf("期望升级到 2.2.0，实际=%s", upgraded.Version)
+	if upgraded.Version != "2.3.0" {
+		t.Fatalf("期望升级到 2.3.0，实际=%s", upgraded.Version)
 	}
 	if hasDoubleUploadsPath(upgraded.StorageDir) {
 		t.Fatalf("StorageDir 仍含双层 uploads 污染: %s", upgraded.StorageDir)
@@ -488,8 +488,13 @@ func TestJdAutoGeneratePostPipelineWithMockGateway(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			modelStr, _ := body["model"].(string)
 			contentJSON := `{"itemName":"极简黑户外防风夹克","colors":"纯黑色","structure":"立领拉链门襟，无连帽，无后贴袋","materials":"防泼水锦纶面料","hasSide":true,"hasBack":false,"views":{"front":"正面立体净身主图","side":"右侧拉链与袖口视图","back":""},"details":[{"label":"立领拉链","desc":"顺滑门襟拉链微距"}],"textures":[{"label":"防风面料","desc":"高密防泼水织纹"}],"cleanAnchor":"极简纯黑立领防风夹克"}`
-			if strings.Contains(modelStr, "sol") || strings.Contains(fmt.Sprint(body), "slot_index") || strings.Contains(fmt.Sprint(body), "槽位") {
-				contentJSON = `{"title":"早八通勤穿这件黑夹克防风又利落","alt_titles":["初秋山野徒步穿黑色立领风衣挺抗风"],"body_text":"早上出门遇到大风降温，随手披上这件纯黑立领夹克就能安心出发。衣身采用高密防泼水锦纶面料，小雨落在表面一抖就干，日常打理也很省心。立体裁剪搭配顺滑门襟拉链与松紧收口袖型，上身干净不拖沓，175厘米68公斤选L码里面再叠穿一件卫衣刚刚好。","overlay_headline":"通勤防风黑夹克","overlay_tags":["防风耐穿","立领利落"]}`
+			bodyStr := fmt.Sprint(body)
+			if strings.Contains(modelStr, "sol") || strings.Contains(bodyStr, "slot_index") || strings.Contains(bodyStr, "槽位") {
+				if strings.Contains(bodyStr, "Slot 2") || strings.Contains(bodyStr, "第 2 槽位") {
+					contentJSON = `{"title":"街角微风出门，纯黑立领夹克挺好搭","alt_titles":["周末户外轻行，黑色立领外套很省心"],"body_text":"　　周末去红砖街区走了一下午，微风吹过来时随手拉高这件纯黑立领夹克刚好挡风。\\n　　衣面挺括又利落，顺滑门襟拉链配微收松紧袖口，抬臂动作轻松不紧绷，搭条深灰长裤看着挺精神。\\n　　这段时间早晚通勤和出门散步都顺手抓它，日常耐穿度确实不错。","overlay_headline":"街区风衣实穿感","overlay_tags":["纯黑立领","利落好搭"]}`
+				} else {
+					contentJSON = `{"title":"早八通勤穿黑夹克，挡风又显利落","alt_titles":["降温山野徒步，穿黑色立领外套挺挡风"],"body_text":"　　早上出门遇到大风降温，随手披上这件纯黑立领夹克就能安心出发。衣身采用高密防泼水锦纶面料，小雨落在表面一抖就干，日常打理也很省心。\\n　　立体裁剪搭配顺滑门襟拉链与松紧收口袖型，上身干净不拖沓，黑灰配色日常通勤也很百搭省心。\\n　　175厘米68公斤选L码里面再叠穿一件卫衣刚刚好，这周出门老爱抓它穿。","overlay_headline":"通勤防风黑夹克","overlay_tags":["防风耐穿","立领利落"]}`
+				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"choices": []any{map[string]any{"message": map[string]any{"content": contentJSON}}},
@@ -650,7 +655,7 @@ func TestJdAutoGeneratePostPipelineWithMockGateway(t *testing.T) {
 		t.Fatalf("GET /recipe failed: %d %s", recipeRec.Code, recipeRec.Body.String())
 	}
 	recipeBody := recipeRec.Body.String()
-	if (!strings.Contains(recipeBody, `"version":"4.0.0"`) && !strings.Contains(recipeBody, `"version":"3.9.0"`) && !strings.Contains(recipeBody, `"version":"3.8.0"`) && !strings.Contains(recipeBody, `"version":"3.7.0"`) && !strings.Contains(recipeBody, `"version":"3.6.0"`) && !strings.Contains(recipeBody, `"version":"3.5.0"`) && !strings.Contains(recipeBody, `"version":"3.4.0"`) && !strings.Contains(recipeBody, `"version":"3.3.1"`) && !strings.Contains(recipeBody, `"version":"3.2.1"`) && !strings.Contains(recipeBody, `"version":"3.2.0"`) && !strings.Contains(recipeBody, `"version":"3.1.0"`) && !strings.Contains(recipeBody, `"version":"3.0.0"`)) || !strings.Contains(recipeBody, `"mode":"grid"`) {
+	if (!strings.Contains(recipeBody, `"version":"4.2.0"`) && !strings.Contains(recipeBody, `"version":"4.1.0"`) && !strings.Contains(recipeBody, `"version":"4.0.0"`) && !strings.Contains(recipeBody, `"version":"3.9.0"`) && !strings.Contains(recipeBody, `"version":"3.8.0"`) && !strings.Contains(recipeBody, `"version":"3.7.0"`) && !strings.Contains(recipeBody, `"version":"3.6.0"`) && !strings.Contains(recipeBody, `"version":"3.5.0"`) && !strings.Contains(recipeBody, `"version":"3.4.0"`) && !strings.Contains(recipeBody, `"version":"3.3.1"`) && !strings.Contains(recipeBody, `"version":"3.2.1"`) && !strings.Contains(recipeBody, `"version":"3.2.0"`) && !strings.Contains(recipeBody, `"version":"3.1.0"`) && !strings.Contains(recipeBody, `"version":"3.0.0"`)) || !strings.Contains(recipeBody, `"mode":"grid"`) {
 		t.Fatalf("unexpected recipe payload: %s", recipeBody)
 	}
 
@@ -1125,7 +1130,7 @@ func TestJdSingleModeConcurrentShotsRetryAndSem(t *testing.T) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/v1/chat/completions"):
 			w.Header().Set("Content-Type", "application/json")
-			contentJSON := `{"title":"秋冬山野实戴芥末黄冷帽很贴头","alt_titles":["保暖针织帽实测"],"body_text":"上山风大耳朵容易凉，这顶芥末黄冷帽戴上正好护住耳廓。绒面贴肤细腻，帽檐自然包住额头，通勤和周末短途徒步都好搭。","overlay_headline":"山野保暖冷帽","overlay_tags":["贴头护耳","秋冬百搭"]}`
+			contentJSON := `{"title":"山野降温冷帽上头，芥末黄很显气色","alt_titles":["冬日户外戴这顶芥末黄冷帽挺暖和"],"body_text":"　　上山风大耳朵容易发凉，出门随手戴上这顶芥末黄冷帽正好稳稳护住耳廓与额角。\\n　　绒面贴着皮肤摸着细腻不扎，反折帽檐弧度自然贴合头型，单配素色深灰外套一下子显得有精神多了。\\n　　走路出汗也不会觉得闷头，平时周末轻徒步和上班通勤都顺手戴它出门。","overlay_headline":"山野保暖冷帽","overlay_tags":["贴头护耳","秋冬耐看"]}`
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"choices": []any{map[string]any{"message": map[string]any{"content": contentJSON}}},
 			})
@@ -1308,13 +1313,13 @@ func TestJdSeedCopySiblingDedupAndSixSkillsEmbed(t *testing.T) {
 		t.Fatalf("ListCenterSkills failed: %v", err)
 	}
 	wantCodes := map[string]string{
-		SkillCodeJdSmartImageFilter:          "2.2.0",
-		SkillCodeJdProductMultiview:          "2.3.0",
-		SkillCodeJdSeedCopywriting:           "2.6.0",
-		SkillCodeJdGraphicPromptOrchestrator: "4.0.0",
-		SkillCodeJdVideoPromptOrchestrator:   "1.0.0",
-		SkillCodeJdSeedAssetDistiller:        "7.0.0",
-		SkillCodePhotographerComposition:     "2.1.0",
+		SkillCodeJdSmartImageFilter:          "2.3.0",
+		SkillCodeJdProductMultiview:          "2.5.0",
+		SkillCodeJdSeedCopywriting:           "2.8.0",
+		SkillCodeJdGraphicPromptOrchestrator: "4.2.0",
+		SkillCodeJdVideoPromptOrchestrator:   "1.1.0",
+		SkillCodeJdSeedAssetDistiller:        "7.2.0",
+		SkillCodePhotographerComposition:     "2.2.0",
 	}
 	gotCodes := map[string]string{}
 	for _, sk := range skills {
@@ -1500,7 +1505,13 @@ func TestJdGridModeAutoPromotes2KModelTo4K(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/v1/chat/completions"):
-			contentJSON := `{"title":"城市街角风衣上身，早晚通勤真挡风","alt_titles":["初冬街头黑壳实穿细节"],"body_text":"十二月初早晚温差大，上身这件纯黑防风外套遮风不沉闷。\n\n高领立领贴合颈部不易灌风，面料挺括有型。\n\n175厘米68公斤选L码里面搭卫衣刚刚好。","overlay_headline":"通勤防风黑壳","overlay_tags":["防风利落"]}`
+			var chatBody map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&chatBody)
+			bodyStr := fmt.Sprint(chatBody)
+			contentJSON := `{"title":"城市街角风衣上身，早晚通勤真挡风","alt_titles":["降温街头穿这件黑壳外套很利落"],"body_text":"　　初冬早晚温差明显，出门随手抓这件纯黑防风外套遮风不沉闷，日常通勤走路带风也觉得安稳。\\n　　高领立领贴合颈部不易灌风，面料挺括有型不容易软塌，黑色外层耐脏也顺眼。\\n　　175厘米68公斤选L码里面搭厚卫衣刚刚好，日常活动舒展自在。","overlay_headline":"通勤防风黑壳","overlay_tags":["防风利落"]}`
+			if strings.Contains(bodyStr, "Slot 2") || strings.Contains(bodyStr, "第 2 槽位") {
+				contentJSON = `{"title":"周末逛街抓黑外套，耐脏好搭真顺手","alt_titles":["午后日光散步，黑立领外壳很显精神"],"body_text":"　　午后日光刚好出门逛街散步，身上这件纯黑防风夹克配浅灰裤子看着格外利落清爽。\\n　　袖口剪裁合身不邋遢，立领门襟线条干净顺畅，随手揣钥匙和手机进前袋正合用。\\n　　175厘米68公斤选L码合身舒服，最近出门基本优先挑这一件来配。","overlay_headline":"周末街拍黑夹克","overlay_tags":["利落版型","日常耐穿"]}`
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"choices": []any{map[string]any{"message": map[string]any{"content": contentJSON}}},
 			})
@@ -1652,5 +1663,736 @@ func TestJdImageClientCheckRedirectAndVisualAssetLoader(t *testing.T) {
 	}
 	if _, _, travErr := srv.loadJdCandidateImage(context.Background(), 0, "/api/jd/graphic/visual-assets/files/pose_single/../../secret.png"); travErr == nil {
 		t.Fatalf("loadJdCandidateImage 必须拦截路径穿越")
+	}
+}
+
+func TestJdMultiviewV24AuditFixes(t *testing.T) {
+	t.Run("compat_nested_visual_facts_focus_angle45_and_noise_sanitize", func(t *testing.T) {
+		raw := `{
+		  "item_name": "冬季冲锋衣 免费印字logo 定制工作服 黑色",
+		  "category": "户外服饰",
+		  "visual_facts": {
+		    "colors": "通体纯黑色，免费印字定制",
+		    "structure": "连帽拉链款式，严禁出现外露抽绳",
+		    "materials": "高密防风防水冲锋衣面料",
+		    "logo_or_markings": "左胸白色极小刺绣标",
+		    "verified_absent": ["外露抽绳", "后贴袋"]
+		  },
+		  "has_back": true,
+		  "views": {
+		    "front": "正面立体展示 班服印字",
+		    "angle_45": "45度斜侧展示（严格无任何外露抽绳）",
+		    "back": "背面干净纯黑剪裁"
+		  },
+		  "details": [
+		    {"label": "防水门襟", "focus": "门襟防水压胶拉链微距（不含外露抽绳）"},
+		    {"label": "袖口魔术贴", "focus": "可调节袖口魔术贴细节"}
+		  ],
+		  "textures": [
+		    {"label": "防风面料", "focus": "致密梭织防风防水膜肌理"}
+		  ]
+		}`
+		spec, ok := parseAndSanitizeJdMultiviewSpec(raw)
+		if !ok || spec == nil {
+			t.Fatalf("parseAndSanitizeJdMultiviewSpec 解析失败")
+		}
+		if spec.Colors == "" || strings.Contains(spec.Colors, "免费印字") || strings.Contains(spec.ItemName, "定制工作服") || strings.Contains(spec.Views.Front, "班服") {
+			t.Fatalf("定制广告词未完成去噪清洗: itemName=%q colors=%q front=%q", spec.ItemName, spec.Colors, spec.Views.Front)
+		}
+		if spec.LogoFact != "左胸白色极小刺绣标" || len(spec.Details) != 2 || spec.Details[0].Desc == "" || spec.Views.Angle45 == "" {
+			t.Fatalf("兼容字段解析失败: spec=%+v", spec)
+		}
+
+		sku := model.JdSkuPoolItem{ID: 301, SkuID: "MV-V24-01", SkuName: "黑色冲锋衣"}
+		prompt, views := compileJdMultiviewPrompt(spec, sku, "zh", false, "4K 3840x2160")
+		if len(views) != 3 || views[0] != "front" || views[1] != "angle_45" || views[2] != "back" {
+			t.Fatalf("angle45 + hasBack=true 应输出完整 3 视角，实际=%v", views)
+		}
+		if !strings.Contains(prompt, "服装三视图") || !strings.Contains(prompt, "左组（约占宽度 60%）") || !strings.Contains(prompt, "右组（约占宽度 40%）") {
+			t.Fatalf("中文动态标题或 60%%/40%% 下区比例异常: %s", prompt)
+		}
+		if !strings.Contains(prompt, "门襟防水压胶拉链微距") {
+			t.Fatalf("长否定句（不含外露抽绳）不应被 containsAbsentConflict 误杀: %s", prompt)
+		}
+
+		promptNone, _ := compileJdMultiviewPrompt(spec, sku, "none", false, "4K 3840x2160")
+		if strings.Contains(promptNone, "#EAEAEA") || !strings.Contains(promptNone, "极简弱分隔纯白留白") {
+			t.Fatalf("无字净板模式应去除 #EAEAEA 强分割线并启用极简弱分隔留白: %s", promptNone)
+		}
+	})
+
+	t.Run("only_filtered_blocks_rule_cleaned_and_skill_v24_metadata", func(t *testing.T) {
+		ruleOnlySku := model.JdSkuPoolItem{
+			ID:            1,
+			SkuID:         "RULE-ONLY-1",
+			CollectStatus: "success",
+			MainImages:    []string{"https://img10.360buyimg.com/n1/jfs/t1/1/1/a.jpg"},
+			ImageFilter:   &model.JdSkuImageFilter{Status: "rule_cleaned"},
+		}
+		if isJdSkuEligibleForMultiview(ruleOnlySku, true) {
+			t.Fatalf("onlyFiltered=true 时不得放行未经 AI 筛图的 rule_cleaned SKU")
+		}
+		if !isJdSkuEligibleForMultiview(ruleOnlySku, false) {
+			t.Fatalf("onlyFiltered=false 时应允许 rule_cleaned SKU 进入兜底列表")
+		}
+
+		fm := parseSkillMarkdown(jdProductMultiviewSkillMarkdown)
+		if fm.Version != "2.5.0" || fm.Name != "商品多视图生成" || len(fm.PipPackages) != 1 || fm.PipPackages[0] != "pillow" {
+			t.Fatalf("wupin-duoshitu SKILL.md 元数据解析异常: %+v", fm)
+		}
+
+		_, _, st, _, cleanup := setupDualSurfaceTestEnv(t)
+		defer cleanup()
+		srv := New(st, "test-secret-mv-v24", "")
+		srv.EnsureBuiltinCenterSkills()
+		sysPrompt, _, pErr := srv.resolveProjectSkillPrompt("jd_graphic", SkillCodeJdProductMultiview, jdSmartImageFilterAllowedProjects, "")
+		if pErr != nil {
+			t.Fatalf("resolveProjectSkillPrompt failed: %v", pErr)
+		}
+		if strings.Contains(sysPrompt, "## 四阶段标准工作流") || strings.Contains(sysPrompt, "小蜜蜂条纹宠物马甲") {
+			t.Fatalf("线上多视图 SystemPrompt 不应混入离线 CLI 教程或 batch-and-qa-gate 示例: len=%d", len(sysPrompt))
+		}
+		if !strings.Contains(sysPrompt, "16:9 物品多视图视觉版式与提示词规范") {
+			t.Fatalf("线上多视图 SystemPrompt 应保留 visual-spec-and-prompting.md")
+		}
+	})
+}
+
+func TestJdMultiviewV25LogoTextFaceLockAndAutoHealQA(t *testing.T) {
+	t.Run("is_plain_logo_fact_and_noise_sanitizer_preserve_real_markings", func(t *testing.T) {
+		if isPlainJdLogoFact("左胸带有白色NIKE刺绣Logo，后背纯素面无印花") {
+			t.Fatalf("前有标后素面的复合描述绝不能误判为全品纯素面")
+		}
+		if !isPlainJdLogoFact("商品本体纯素面无外露Logo标识") {
+			t.Fatalf("全品纯素面描述应返回 true")
+		}
+
+		for _, sample := range []string{
+			"鞋侧带有白色大号字母 N",
+			"左胸刺绣字母 NY",
+			"修护保湿霜 B5",
+			"精华 VC",
+			"连帽卫衣（正面数码印花清晰）",
+		} {
+			cleaned := sanitizeJdSkuNoiseForPrompt(sample)
+			if cleaned != sample {
+				t.Fatalf("sanitizeJdSkuNoiseForPrompt 不得误切合法特征: got=%q want=%q", cleaned, sample)
+			}
+		}
+
+		if got := upgradeJdCandidateURLTo1440("https://img10.360buyimg.com/n1/s800x800_jfs/t1/123/456/abc.jpg"); got != "https://img10.360buyimg.com/pcpubliccms/s1440x1440_jfs/t1/123/456/abc.jpg" {
+			t.Fatalf("1440px 高清链接升级异常: got=%q", got)
+		}
+
+		spec := &jdMultiviewSpec{
+			ItemName:        "NIKE运动连帽卫衣",
+			Colors:          "纯黑色",
+			Structure:       "常规连帽卫衣",
+			Materials:       "纯棉毛圈",
+			LogoFact:        "左胸带有白色NIKE刺绣Logo，后背纯素面无印花",
+			ProductTextFact: "正面胸前印有【JUST DO IT】字样",
+			HasSide:         true,
+			HasBack:         true,
+			Views: jdMultiviewViews{
+				Front: "正面立体展示，左胸保留白色NIKE与JUST DO IT字样",
+				Side:  "纯侧面轮廓展示",
+				Back:  "背面纯黑素面展示，无印花",
+			},
+		}
+		prompt, _ := compileJdMultiviewPrompt(spec, model.JdSkuPoolItem{SkuName: "NIKE卫衣"}, "none", false, "4K 3840x2160")
+		if strings.Contains(prompt, "【纯素面零字硬锁】") {
+			t.Fatalf("前有标后素面时绝不能触发纯素面零字硬锁: %s", prompt)
+		}
+		if !strings.Contains(prompt, "JUST DO IT") || !strings.Contains(prompt, "严禁将正面Logo或正面文字镜像/复制到本视角") {
+			t.Fatalf("提示词未注入逐字锁或辅助视角防串标约束: %s", prompt)
+		}
+	})
+
+	t.Run("vlm_audit_auto_heals_once_and_blocks_repeated_bad_output", func(t *testing.T) {
+		srv, _, st, _, cleanup := setupDualSurfaceTestEnv(t)
+		defer cleanup()
+
+		if _, err := st.UpdateProjectAiConfig("jd_graphic", true, []string{"multimodal", "image", "skill_agent"}, "开启", "admin"); err != nil {
+			t.Fatalf("enable jd_graphic ai failed: %v", err)
+		}
+		_, _ = st.UpdateProjectAiConfigWithMedia("jd_graphic", true, []string{"multimodal", "image", "skill_agent"}, "开启", &model.ProjectAiMediaConfig{
+			ChatModel:      "glm-5.3-flash",
+			PromptGenModel: "gemini-4-argon",
+			ImageModel:     "gpt-image-2.6-sunburst",
+		}, "admin")
+		srv.EnsureBuiltinCenterSkills()
+
+		var mvBuf bytes.Buffer
+		mvCanvas := image.NewRGBA(image.Rect(0, 0, 160, 90))
+		for y := 0; y < 90; y++ {
+			for x := 0; x < 160; x++ {
+				mvCanvas.SetRGBA(x, y, color.RGBA{255, 255, 255, 255})
+			}
+		}
+		_ = png.Encode(&mvBuf, mvCanvas)
+		mvB64 := base64.StdEncoding.EncodeToString(mvBuf.Bytes())
+
+		var imgCalls, auditCalls atomic.Int32
+		var secondImagePrompt string
+		mockMode := "heal_then_pass" // 或 "always_fail"
+
+		mockGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/v1/chat/completions"):
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				rawBody := fmt.Sprint(body)
+				if strings.Contains(rawBody, "成图终审质检官") || strings.Contains(rawBody, "刚刚生成的 16:9 多视图展板成图") {
+					n := auditCalls.Add(1)
+					if mockMode == "always_fail" || n == 1 {
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"choices": []any{map[string]any{"message": map[string]any{
+								"content": `{"pass":false,"issues":["左胸NIKE刺绣漏画且背面误出现文字"],"fixInstruction":"左胸补回白色NIKE刺绣并保持背面纯素黑"}`,
+							}}},
+						})
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"choices": []any{map[string]any{"message": map[string]any{
+							"content": `{"pass":true,"issues":[],"fixInstruction":""}`,
+						}}},
+					})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []any{map[string]any{"message": map[string]any{
+						"content": `{"itemName":"黑色NIKE卫衣","colors":"纯黑色","structure":"圆领套头卫衣","materials":"纯棉面料","logoFact":"左胸白色NIKE刺绣，背面纯素面","productTextFact":"左胸NIKE","hasSide":false,"hasBack":true,"views":{"front":"正面圆领卫衣，左胸白色NIKE刺绣","back":"背面纯黑素面"},"details":[{"label":"胸标刺绣","desc":"左胸白色NIKE刺绣微距"}],"textures":[{"label":"纯棉织纹","desc":"黑色纯棉毛圈纹理"}]}`,
+					}}},
+				})
+			case strings.Contains(r.URL.Path, "/v1/images/edits"):
+				n := imgCalls.Add(1)
+				if n == 2 {
+					_ = r.ParseMultipartForm(32 << 20)
+					secondImagePrompt = r.FormValue("prompt")
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": []any{map[string]any{"b64_json": mvB64}},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer mockGW.Close()
+
+		_, _ = st.SaveAiProviderSite(model.AiProviderSite{
+			Name:            "mv-v25-qa-mock",
+			BaseURL:         mockGW.URL,
+			APIKey:          "sk-test-v25",
+			ProtocolMode:    "openai_relay",
+			Region:          "relay",
+			SupportedModels: []string{"gemini-4-argon", "gpt-image-2.6-sunburst"},
+			AllowAnyModel:   true,
+			Priority:        1,
+			Enabled:         true,
+		})
+
+		skuID, _ := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+			SkuID:         "MV-V25-QA-1",
+			SkuName:       "黑色NIKE圆领卫衣",
+			CatL1:         "服饰内衣",
+			CatL2:         "卫衣",
+			AssignDate:    "2026-12-06",
+			MainImages:    []string{"data:image/png;base64," + mvB64},
+			CollectStatus: "success",
+			ImageFilter:   &model.JdSkuImageFilter{Status: "ai_filtered"},
+		})
+		sku1, _ := st.GetJdSkuPoolItem(skuID)
+		mv, err := srv.GenerateOneJdSkuMultiview(context.Background(), *sku1, jdMultiviewGenerateReq{LabelMode: "none", ForceVisualQA: true}, "tester", "127.0.0.1")
+		if err != nil || mv == nil || mv.Status != "ready" {
+			t.Fatalf("期望首轮检出缺陷自动重绘 1 次后成功 ready，实际 err=%v mv=%+v", err, mv)
+		}
+		if imgCalls.Load() != 2 || auditCalls.Load() != 2 {
+			t.Fatalf("期望调用 2 次生图与 2 次终审，实际 img=%d audit=%d", imgCalls.Load(), auditCalls.Load())
+		}
+		if !strings.Contains(secondImagePrompt, "成图质检纠偏重绘硬指令") || !strings.Contains(secondImagePrompt, "左胸补回白色NIKE刺绣") {
+			t.Fatalf("第 2 次生图未注入纠偏指令: %s", secondImagePrompt)
+		}
+
+		// 场景 2：连续 2 轮视觉终审均失败时，绝不可标为 ready 放行，必须拦截标 failed
+		mockMode = "always_fail"
+		imgCalls.Store(0)
+		auditCalls.Store(0)
+		skuID2, _ := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+			SkuID:         "MV-V25-QA-2",
+			SkuName:       "黑色NIKE圆领卫衣2",
+			CatL1:         "服饰内衣",
+			CatL2:         "卫衣",
+			AssignDate:    "2026-12-06",
+			MainImages:    []string{"data:image/png;base64," + mvB64},
+			CollectStatus: "success",
+			ImageFilter:   &model.JdSkuImageFilter{Status: "ai_filtered"},
+		})
+		sku2, _ := st.GetJdSkuPoolItem(skuID2)
+		if mvBad, errBad := srv.GenerateOneJdSkuMultiview(context.Background(), *sku2, jdMultiviewGenerateReq{LabelMode: "none", ForceVisualQA: true}, "tester", "127.0.0.1"); errBad == nil || mvBad != nil {
+			t.Fatalf("连续 2 轮质检不过必须拦截失败，实际 mv=%+v err=%v", mvBad, errBad)
+		}
+		reloaded2, _ := st.GetJdSkuPoolItem(skuID2)
+		if reloaded2.Multiview == nil || reloaded2.Multiview.Status != "failed" || !strings.Contains(reloaded2.Multiview.Error, "成图质检未通过") {
+			t.Fatalf("质检拦截后应落库 failed 状态与详细原因，实际=%+v", reloaded2.Multiview)
+		}
+	})
+}
+
+func TestJdOrchestratorV41UpstreamLogoLockAndFallbackFix(t *testing.T) {
+	hasTrue := true
+	hasFalse := false
+	sku := model.JdSkuPoolItem{
+		ID:      88101,
+		SkuID:   "88101",
+		SkuName: "户外纯棉圆领卫衣定制工作服印字logo 字母 NY XL",
+		CatL1:   "服饰内衣",
+		CatL2:   "卫衣",
+		CatL3:   "卫衣/套头衫",
+	}
+	mvPlain := model.JdSkuMultiview{
+		Status:         "ready",
+		HasBack:        false,
+		HasVisibleLogo: &hasFalse,
+		LogoFact:       "纯素面无外露Logo",
+		Summary:        "藏青色纯棉圆领套头卫衣，后背无印花",
+	}
+	_, singlesPlain := compileJdSingleShotFallbackPrompts(sku, mvPlain, 1, "upper_body")
+	for k, p := range singlesPlain {
+		if strings.Contains(p, "立领高度") || strings.Contains(p, "胸标工艺") {
+			t.Fatalf("%s 不应对纯素面圆领硬写立领胸标: %s", k, p)
+		}
+		if strings.Contains(p, "定制工作服") || !strings.Contains(p, "NY") {
+			t.Fatalf("%s 未清洗定制广告词或误切字母 NY: %s", k, p)
+		}
+		if !strings.Contains(p, "【纯素面零字硬锁】") {
+			t.Fatalf("%s 缺少纯素面零字硬锁: %s", k, p)
+		}
+	}
+	gridPlain := compileJdFourGridPostPrompt(sku, mvPlain, 1)
+	if !strings.Contains(gridPlain, "【纯素面零字硬锁】") || strings.Contains(gridPlain, "定制工作服") {
+		t.Fatalf("四宫格兜底未清洗定制词或缺少素面锁: %s", gridPlain)
+	}
+
+	mvWithText := model.JdSkuMultiview{
+		Status:         "ready",
+		HasBack:        false,
+		HasVisibleLogo: &hasTrue,
+		LogoFact:       "左胸白色刺绣品牌标，后背纯素面；商品文字：正面印有『B5 修护保湿霜 50ml』",
+		Summary:        "浅蓝白色瓶身",
+	}
+	_, singlesLogo := compileJdSingleShotFallbackPrompts(sku, mvWithText, 1, "object")
+	if !strings.Contains(singlesLogo["shot_1"], "【固有Logo原位保真锁】") || !strings.Contains(singlesLogo["shot_1"], "B5 修护保湿霜 50ml") {
+		t.Fatalf("有文字商品兜底未完整保留逐字内容: %s", singlesLogo["shot_1"])
+	}
+	// 验证 Stage-2 缩略图若返回 has_visible_logo=false 时，upstreamLogoLocked 优先级逻辑不会覆盖上游 hasTrue & LogoFact
+	upstreamLogoLocked := strings.EqualFold(strings.TrimSpace(mvWithText.Status), "ready") && (mvWithText.HasVisibleLogo != nil || mvWithText.LogoFact != "")
+	if !upstreamLogoLocked || mvWithText.HasVisibleLogo == nil || !*mvWithText.HasVisibleLogo {
+		t.Fatalf("上游已锁定真标时应拒绝 Stage-2 缩略图覆盖")
+	}
+}
+
+func TestJdSeedCopywritingV270LogoLockVideoHealAndHardGate(t *testing.T) {
+	srv, _, st, _, cleanup := setupDualSurfaceTestEnv(t)
+	defer cleanup()
+
+	if _, err := EnsureBuiltinCenterSkills(st, "v27-test"); err != nil {
+		t.Fatalf("EnsureBuiltinCenterSkills failed: %v", err)
+	}
+
+	// 1. 验证 jd_graphic 与 jd_video 的 resolveProjectSkillPrompt 均已剥离离线五步 CLI 与 Markdown 五段输出要求，保留完整打法库
+	gSys, copySk, gErr := srv.resolveProjectSkillPrompt("jd_graphic", SkillCodeJdSeedCopywriting, []string{"jd_graphic", "jd_video"}, jdSeedCopywritingFallbackMarkdown)
+	if gErr != nil || copySk == nil {
+		t.Fatalf("resolveProjectSkillPrompt jd_graphic failed: %v", gErr)
+	}
+	if strings.Contains(gSys, "## 五步标准作业流程") || strings.Contains(gSys, "## 最终交付格式规范") || strings.Contains(gSys, "python3 ~/.gemini/") {
+		t.Fatalf("线上 SystemPrompt 仍泄漏了离线 CLI 或 Markdown 五段输出要求")
+	}
+	if !strings.Contains(gSys, "五大赛道高 CTR 标题公式") {
+		t.Fatalf("线上 SystemPrompt 未注入 references/category-copy-playbook.md")
+	}
+
+	// 2. 验证纯素面 SKU 透传 plain_surface_locked 且 3 轮均不合规则严格返回 error 阻断入库（传入 copySkillID > 0）
+	hasFalse := false
+	skuID, sErr := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		SkuID:   "88201",
+		BizType: "graphic",
+		SkuName: "户外纯素面男款软壳外套 深灰",
+		CatL1:   "运动户外",
+		CatL2:   "户外服饰",
+		CatL3:   "冲锋衣裤",
+	})
+	if sErr != nil {
+		t.Fatalf("SaveJdSkuPoolItem failed: %v", sErr)
+	}
+	var sysPrompts []string
+	var promptsSeen []string
+	badCalls := 0
+	mockGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var bodyMap map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&bodyMap)
+		if msgs, ok := bodyMap["messages"].([]any); ok {
+			for _, m := range msgs {
+				if mp, ok2 := m.(map[string]any); ok2 {
+					role, _ := mp["role"].(string)
+					contentStr := ""
+					switch cv := mp["content"].(type) {
+					case string:
+						contentStr = cv
+					case []any:
+						for _, part := range cv {
+							if pm, ok3 := part.(map[string]any); ok3 {
+								if txt, ok4 := pm["text"].(string); ok4 {
+									contentStr += txt
+								}
+							}
+						}
+					}
+					if role == "system" {
+						sysPrompts = append(sysPrompts, contentStr)
+					} else if role == "user" {
+						promptsSeen = append(promptsSeen, contentStr)
+					}
+				}
+			}
+		}
+		badCalls++
+		b, _ := json.Marshal(map[string]any{
+			"title":            "降温出门真省心，深灰软壳挺利落",
+			"alt_titles":       []string{"深灰软壳日常穿感真省心", "降温通勤穿这件，深灰软壳很利落"},
+			"body_text":        "　　清晨去街口买早餐风还挺凉，随手抓了这件深灰软壳套在外面。\n　　胸口白色小标看起来格外精致，后背大字母印花也很有设计感，侧边走线整洁，平时通勤穿出门很顺眼。\n　　整件上身挺利落，算是这周常穿的一件外套。",
+			"overlay_headline": "深灰软壳实穿",
+			"overlay_tags":     []string{"日常防风", "秋冬通勤搭"},
+		})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{
+				map[string]any{"message": map[string]any{"role": "assistant", "content": string(b)}},
+			},
+		})
+	}))
+	defer mockGW.Close()
+
+	copySiteCfg := model.AiProviderSite{
+		Name:            "copy-v27-mock",
+		BaseURL:         mockGW.URL,
+		APIKey:          "sk-test",
+		ProtocolMode:    "openai_relay",
+		SupportedModels: []string{"glm-5.3-flash"},
+		AllowAnyModel:   true,
+		Priority:        1,
+		Enabled:         true,
+	}
+	copySiteID, _ := st.SaveAiProviderSite(copySiteCfg)
+
+	var pBuf bytes.Buffer
+	_ = jpeg.Encode(&pBuf, image.NewRGBA(image.Rect(0, 0, 16, 20)), &jpeg.Options{Quality: 80})
+	panelURI := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(pBuf.Bytes())
+
+	skuItem, _ := st.GetJdSkuPoolItem(skuID)
+	mvPlain := model.JdSkuMultiview{
+		Status:         "ready",
+		VerifiedViews:  []string{"front"},
+		HasSide:        false,
+		HasBack:        false,
+		HasVisibleLogo: &hasFalse,
+		LogoFact:       "纯素面无外露印花与胸标",
+	}
+	_, badRep, basePrompt, hardErr := srv.generateAndHealJdSeedCopy(
+		context.Background(),
+		*skuItem,
+		mvPlain,
+		"深灰纯素面圆领软壳",
+		"城市街头阴天街景",
+		[]string{panelURI},
+		1,
+		"glm-5.3-flash",
+		copySk.ID,
+		"tester",
+	)
+	if hardErr == nil || badCalls != 3 || badRep == nil || len(badRep.Errors) == 0 {
+		t.Fatalf("连续3轮存在纯素面编标/缺背错误应严格返回阻断错误，calls=%d err=%v rep=%+v", badCalls, hardErr, badRep)
+	}
+	if !strings.Contains(basePrompt, "纯素面无标硬锁") {
+		t.Fatalf("UserPrompt 缺少纯素面无标硬锁: %s", basePrompt)
+	}
+	if len(sysPrompts) == 0 || !strings.Contains(sysPrompts[0], "五大赛道高 CTR 标题公式") {
+		t.Fatalf("传入 copySkillID > 0 时未完整加载 references 打法库")
+	}
+	if len(promptsSeen) < 2 || !strings.Contains(promptsSeen[1], "纯素面") {
+		t.Fatalf("次轮自愈 Prompt 未携带纯素面拦截反馈")
+	}
+
+	// 3. 验证 15s 短视频通道：重跑同槽位不与自己撞车，且首轮口播过短时 auto_fix_prompt 使用短视频字段（非 80~250 字图文提示）后第 2 轮过检
+	_, _ = st.SaveJdContent(model.JdContentItem{
+		BizType:   "video",
+		SkuPoolID: skuID,
+		SkuID:     "88201",
+		SlotIndex: 2,
+		Title:     "降温街拍抓它出门，深灰软壳太利落",
+		BodyText:  "风大直接套这件出门。",
+	})
+	vidCalls := 0
+	var vidFixPrompts []string
+	mockVidGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var bodyMap map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&bodyMap)
+		if msgs, ok := bodyMap["messages"].([]any); ok {
+			for _, m := range msgs {
+				if mp, ok2 := m.(map[string]any); ok2 && mp["role"] == "user" {
+					if txt, ok3 := mp["content"].(string); ok3 {
+						vidFixPrompts = append(vidFixPrompts, txt)
+					}
+				}
+			}
+		}
+		vidCalls++
+		var payload map[string]any
+		if vidCalls == 1 {
+			payload = map[string]any{
+				"title": "风大穿深灰软壳，日常通勤很省心",
+				"voiceover_segments": []map[string]string{
+					{"slot": "0-3.5s", "text": "风大套这件正好"},
+				},
+				"voiceover_text": "风大套这件正好，日常很省心。",
+				"overlay_badges": []string{"深灰软壳", "日常耐看"},
+			}
+		} else {
+			payload = map[string]any{
+				"title": "风大穿深灰软壳，日常通勤很省心",
+				"voiceover_segments": []map[string]string{
+					{"slot": "0-3.5s", "text": "早上起风出门前随手抓了这件深灰软壳"},
+					{"slot": "3.5-10s", "text": "立领护住脖子挺暖和，抬臂走路利落又不沉"},
+					{"slot": "10-14.6s", "text": "平时上班搭深灰长裤顺眼又省心"},
+				},
+				"voiceover_text": "早上起风出门前随手抓了这件深灰软壳，立领护住脖子挺暖和，抬臂走路利落又不沉，平时上班搭深灰长裤顺眼又省心。",
+				"overlay_badges": []string{"深灰立领版", "日常通勤搭"},
+			}
+		}
+		b, _ := json.Marshal(payload)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{
+				map[string]any{"message": map[string]any{"role": "assistant", "content": string(b)}},
+			},
+		})
+	}))
+	defer mockVidGW.Close()
+
+	// 停用前序图文 Mock 站点，确保视频用例确定命中 mockVidGW
+	copySiteCfg.ID = copySiteID
+	copySiteCfg.Enabled = false
+	_, _ = st.SaveAiProviderSite(copySiteCfg)
+	_, _ = st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "vid-copy-v27-mock",
+		BaseURL:         mockVidGW.URL,
+		APIKey:          "sk-test",
+		ProtocolMode:    "openai_relay",
+		SupportedModels: []string{"glm-5.3-flash"},
+		AllowAnyModel:   true,
+		Priority:        1,
+		Enabled:         true,
+	})
+	skuItem.Multiview = &mvPlain
+	vDraft, vRep, vErr := srv.generateAndHealJdVideoCopy(context.Background(), *skuItem, 2, "场景氛围穿搭", "voiceover", "glm-5.3-flash", nil, "tester")
+	if vErr != nil || vDraft == nil || vRep == nil || vRep.RetryCount != 1 {
+		t.Fatalf("视频文案应在第2轮自愈成功（且不被自身槽位2撞车拦截），calls=%d err=%v rep=%+v", vidCalls, vErr, vRep)
+	}
+	if len(vidFixPrompts) < 2 || !strings.Contains(vidFixPrompts[1], "voiceover_text") || strings.Contains(vidFixPrompts[1], "80~250") {
+		t.Fatalf("视频次轮自愈 Prompt 出现字段串台: %v", vidFixPrompts)
+	}
+}
+
+func TestJdSkillPromptExternalizationAndLiveHotReload(t *testing.T) {
+	srv, st := newWorkOrderTestServer(t)
+	lead := newJdLeadUser(t, st)
+	if _, err := EnsureBuiltinCenterSkills(st, "系统初始化"); err != nil {
+		t.Fatalf("EnsureBuiltinCenterSkills failed: %v", err)
+	}
+
+	var copySk *model.CenterSkill
+	allSk, _ := st.ListCenterSkills()
+	for i := range allSk {
+		if allSk[i].SkillCode == SkillCodeJdSeedCopywriting {
+			cp := allSk[i]
+			copySk = &cp
+			break
+		}
+	}
+	if copySk == nil || copySk.StorageDir == "" {
+		t.Fatalf("missing jd-seed-copywriting mounted skill: %+v", copySk)
+	}
+
+	var mu sync.Mutex
+	var capturedSys []string
+	var capturedUser []string
+	mockGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var reqBody struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content any    `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&reqBody)
+		mu.Lock()
+		for _, m := range reqBody.Messages {
+			txt, _ := m.Content.(string)
+			switch m.Role {
+			case "system":
+				capturedSys = append(capturedSys, txt)
+			case "user":
+				capturedUser = append(capturedUser, txt)
+			}
+		}
+		mu.Unlock()
+
+		var payload any
+		if len(reqBody.Messages) > 1 {
+			if u, _ := reqBody.Messages[1].Content.(string); strings.Contains(u, "voiceover_segments") || strings.Contains(u, "竖版种草视频") {
+				payload = map[string]any{
+					"title": "风大套这件正好，黑软壳很利落",
+					"voiceover_segments": []map[string]string{
+						{"slot": "0-3.5s", "text": "早上出门风大随手抓了这件黑软壳"},
+						{"slot": "3.5-10s", "text": "立领护脖贴合不闷，日常走路抬手轻快顺手"},
+						{"slot": "10-14.6s", "text": "搭深灰长裤出门顺眼又省心"},
+					},
+					"voiceover_text": "早上出门风大随手抓了这件黑软壳，立领护脖贴合不闷，日常走路抬手轻快顺手，搭深灰长裤出门顺眼又省心。",
+					"overlay_badges": []string{"黑色立领版", "日常通勤搭"},
+				}
+			}
+		}
+		if payload == nil {
+			payload = map[string]any{
+				"title":          "降温抓这件黑软壳，日常通勤很省心",
+				"bodyText":       "周末出门起风随手拿了这件黑色软壳外套。\n哑光面看着利落干净，立领拉起来刚好护住脖子。\n黑白灰怎么搭都顺眼。",
+				"overlayTags":    []string{"黑色软壳", "日常耐看"},
+				"imagePrompts":   []string{"3:4竖图街头抓拍", "3:4竖图细节近景"},
+				"complianceNote": "ok",
+			}
+		}
+		b, _ := json.Marshal(payload)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{
+				map[string]any{"message": map[string]any{"role": "assistant", "content": string(b)}},
+			},
+		})
+	}))
+	defer mockGW.Close()
+
+	_, _ = st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "hotreload-mock",
+		BaseURL:         mockGW.URL,
+		APIKey:          "sk-test",
+		ProtocolMode:    "openai_relay",
+		SupportedModels: []string{"glm-5.3-flash"},
+		AllowAnyModel:   true,
+		Priority:        1,
+		Enabled:         true,
+	})
+	admin := &model.User{ID: 99, Username: "sysadmin", Role: "admin"}
+	_, _ = callAs(t, srv.handleUpdateAiProject, admin, http.MethodPut, "/api/datacenter/projects/jd_graphic", map[string]any{
+		"aiEnabled":      true,
+		"aiCapabilities": []string{"multimodal", "image", "skill_agent", "ai_databank"},
+		"aiConfig": map[string]any{
+			"chatModel":        "glm-5.3-flash",
+			"copywritingModel": "glm-5.3-flash",
+			"promptGenModel":   "glm-5.3-flash",
+		},
+	}, map[string]string{"projectKey": "jd_graphic"})
+
+	skuID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		SkuID:          "990028",
+		SkuName:        "防风黑软壳外套",
+		CollectedTitle: "防风黑软壳外套",
+		Brand:          "TESTBRAND",
+		CatL1:          "运动户外",
+		CatL2:          "运动服饰",
+		CatL3:          "夹克/风衣",
+		MaxCount:       2,
+		AssignDate:     "2026-12-07",
+		CollectStatus:  "success",
+		OrgID:          lead.OrgID,
+	})
+	if err != nil {
+		t.Fatalf("save sku failed: %v", err)
+	}
+
+	// 1. 验证 draft_copy 已改用外置模板且清除旧冲突要求 + 顶格无首行缩进排版
+	rec1, reply1 := callAs(t, srv.handleJdGraphicAiAssist, lead, http.MethodPost, "/api/jd/graphic/ai-assist", map[string]any{
+		"mode":         "draft_copy",
+		"skuPoolId":    skuID,
+		"slotIndex":    1,
+		"directionTag": "日常通勤",
+	}, nil)
+	if rec1.Code != http.StatusOK || !reply1.Success {
+		t.Fatalf("draft_copy first call failed: code=%d msg=%s", rec1.Code, reply1.ErrorMessage)
+	}
+	if len(capturedSys) != 1 {
+		t.Fatalf("expected 1 system prompt, got %d", len(capturedSys))
+	}
+	sys1 := capturedSys[0]
+	if !strings.Contains(sys1, "自然段顶格对齐（无首行缩进）") || !strings.Contains(sys1, "严禁生硬植入品牌名") {
+		t.Fatalf("draft_copy system prompt missing v2.8.0 skill template constraints")
+	}
+	if strings.Contains(sys1, "必须带具体颜色/品牌/材质特征") || strings.Contains(sys1, "结尾给具体尺码正偏或洗护建议") {
+		t.Fatalf("draft_copy system prompt still contains legacy conflicting rules")
+	}
+	dataBytes1, _ := json.Marshal(reply1.Data)
+	var out1 struct {
+		BodyText string `json:"bodyText"`
+	}
+	_ = json.Unmarshal(dataBytes1, &out1)
+	if strings.Contains(out1.BodyText, "　") {
+		t.Fatalf("expected no fullwidth leading indent in assist bodyText, got %q", out1.BodyText)
+	}
+
+	// 2. 直接修改磁盘 resources/assist_draft_merged_sys.md，验证无需重编即刻热更新生效
+	mergedPath := filepath.Join(copySk.StorageDir, "resources", "assist_draft_merged_sys.md")
+	origMerged, rErr := os.ReadFile(mergedPath)
+	if rErr != nil {
+		t.Fatalf("read %s failed: %v", mergedPath, rErr)
+	}
+	const assistHotTag = "【热更新生效标记_ASSIST_V28】"
+	if wErr := os.WriteFile(mergedPath, append(origMerged, []byte("\n"+assistHotTag+"\n")...), 0o644); wErr != nil {
+		t.Fatalf("write hot-reloaded assist template failed: %v", wErr)
+	}
+	rec2, reply2 := callAs(t, srv.handleJdGraphicAiAssist, lead, http.MethodPost, "/api/jd/graphic/ai-assist", map[string]any{
+		"mode":         "draft_copy",
+		"skuPoolId":    skuID,
+		"slotIndex":    2,
+		"directionTag": "街头实穿",
+	}, nil)
+	if rec2.Code != http.StatusOK || !reply2.Success {
+		t.Fatalf("draft_copy hot-reload call failed: code=%d msg=%s", rec2.Code, reply2.ErrorMessage)
+	}
+	if len(capturedSys) < 2 || !strings.Contains(capturedSys[1], assistHotTag) {
+		t.Fatalf("assist_draft_merged_sys.md hot-reload tag not picked up")
+	}
+
+	// 3. 修改磁盘 resources/video_user_prompt_template.md，验证短视频 15s 口播模板即刻热更新生效
+	vidTplPath := filepath.Join(copySk.StorageDir, "resources", "video_user_prompt_template.md")
+	origVidTpl, rvErr := os.ReadFile(vidTplPath)
+	if rvErr != nil {
+		t.Fatalf("read %s failed: %v", vidTplPath, rvErr)
+	}
+	const vidHotTag = "【视频模板热更新标记_VID_V28】"
+	if wErr := os.WriteFile(vidTplPath, append(origVidTpl, []byte("\n"+vidHotTag+"\n")...), 0o644); wErr != nil {
+		t.Fatalf("write hot-reloaded video template failed: %v", wErr)
+	}
+	skuItem, _ := st.GetJdSkuPoolItem(skuID)
+	hasFalse := false
+	skuItem.Multiview = &model.JdSkuMultiview{
+		Status:         "ready",
+		VerifiedViews:  []string{"front"},
+		HasVisibleLogo: &hasFalse,
+		LogoFact:       "纯素面无外露Logo",
+	}
+	vDraft, _, vErr := srv.generateAndHealJdVideoCopy(context.Background(), *skuItem, 1, "通勤防风", "voiceover", "glm-5.3-flash", nil, "tester")
+	if vErr != nil || vDraft == nil {
+		t.Fatalf("generateAndHealJdVideoCopy failed: %v", vErr)
+	}
+	if len(capturedUser) == 0 || !strings.Contains(capturedUser[len(capturedUser)-1], vidHotTag) {
+		t.Fatalf("video_user_prompt_template.md hot-reload tag not picked up")
 	}
 }

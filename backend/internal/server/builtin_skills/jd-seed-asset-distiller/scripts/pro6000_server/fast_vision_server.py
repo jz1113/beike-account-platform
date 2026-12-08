@@ -15,6 +15,7 @@ RTX PRO 6000 (96GB) 方案 B 全常驻高速视觉清洗服务端 (fast_vision_s
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import functools
 import io
@@ -57,13 +58,138 @@ import numpy as np
 
 try:
     import torch  # type: ignore
-    torch.set_num_threads(4)
-    if torch.cuda.is_available():
-        torch.backends.cuda.matmul.allow_tf32 = True
-        torch.backends.cudnn.allow_tf32 = True
-        torch.backends.cudnn.benchmark = True
+    torch.set_num_threads(min(16, max(4, (os.cpu_count() or 8) // 4)))
 except ImportError:
     torch = None  # type: ignore
+
+try:
+    import torch_musa  # type: ignore  # noqa: F401
+except ImportError:
+    pass
+
+try:
+    import torch_npu  # type: ignore  # noqa: F401
+except ImportError:
+    pass
+
+
+def _detect_accel_backend() -> tuple[str, str, Any]:
+    if torch is None:
+        return "cpu", "cpu", None
+    musa_mod = getattr(torch, "musa", None)
+    if musa_mod is not None:
+        try:
+            if musa_mod.is_available():
+                return "musa", "musa", musa_mod
+        except Exception:
+            pass
+    npu_mod = getattr(torch, "npu", None)
+    if npu_mod is not None:
+        try:
+            if npu_mod.is_available():
+                return "npu", "npu", npu_mod
+        except Exception:
+            pass
+    try:
+        if torch.cuda.is_available():
+            return "cuda", "cuda", torch.cuda
+    except Exception:
+        pass
+    return "cpu", "cpu", None
+
+
+ACCEL_TYPE, ACCEL_DEVICE, ACCEL_MOD = _detect_accel_backend()
+if ACCEL_TYPE == "cuda" and torch is not None:
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
+    torch.backends.cudnn.benchmark = True
+
+# 屏蔽部分 MUSA/NPU 镜像中 ABI 失配的 flashinfer 残余扩展，避免 diffusers.quantizers.bfl.utils 误触发 ImportError
+if ACCEL_TYPE != "cuda":
+    try:
+        import flashinfer  # type: ignore  # noqa: F401
+    except Exception:
+        import sys as _sys
+        _sys.modules["flashinfer"] = None  # type: ignore
+
+
+def _accel_available() -> bool:
+    return ACCEL_MOD is not None and ACCEL_TYPE != "cpu"
+
+
+def _accel_device_name() -> str:
+    if not _accel_available():
+        return "cpu"
+    try:
+        return str(ACCEL_MOD.get_device_name(0))
+    except Exception:
+        return ACCEL_TYPE
+
+
+def _accel_total_vram_gib() -> float:
+    if not _accel_available():
+        return 0.0
+    try:
+        return float(ACCEL_MOD.get_device_properties(0).total_memory) / 1024**3
+    except Exception:
+        return 0.0
+
+
+def _accel_used_vram_mib() -> float:
+    if not _accel_available():
+        return 0.0
+    try:
+        return round(float(ACCEL_MOD.memory_allocated()) / 1024**2, 1)
+    except Exception:
+        return 0.0
+
+
+def _accel_total_vram_mib() -> float:
+    if not _accel_available():
+        return 0.0
+    try:
+        return round(float(ACCEL_MOD.get_device_properties(0).total_memory) / 1024**2, 1)
+    except Exception:
+        return 0.0
+
+
+def _accel_empty_cache() -> None:
+    if _accel_available() and hasattr(ACCEL_MOD, "empty_cache"):
+        try:
+            ACCEL_MOD.empty_cache()
+        except Exception:
+            pass
+
+
+def _accel_new_stream() -> Any:
+    if _accel_available() and hasattr(ACCEL_MOD, "Stream"):
+        try:
+            return ACCEL_MOD.Stream()
+        except Exception:
+            return None
+    return None
+
+
+def _accel_stream_ctx(stream: Any) -> Any:
+    if stream is not None and ACCEL_MOD is not None and hasattr(ACCEL_MOD, "stream"):
+        return ACCEL_MOD.stream(stream)
+    return contextlib.nullcontext()
+
+
+def _select_qwen_residency_policy(total_vram_gib: float, accel_type: str, env_nf4: str = "") -> tuple[bool, int]:
+    """返回 (use_qwen_nf4, default_dit_streams)。非 CUDA 后端不支持 bitsandbytes，48GB+ 直接全 BF16 常驻。"""
+    use_nf4 = (accel_type == "cuda") and ((0 < total_vram_gib < 45.0) or env_nf4.strip() == "1")
+    if 0 < total_vram_gib < 36.0:
+        return use_nf4, 1
+    if use_nf4:
+        return True, 2
+    if 0 < total_vram_gib < 60.0:
+        return False, 2
+    if total_vram_gib >= 89.0:
+        return False, 5
+    if 0 < total_vram_gib < 70.0:
+        return False, 3
+    return False, 4
 
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -106,7 +232,54 @@ except ImportError:
     RapidOCR = Any  # type: ignore
 
 try:
+    import torchvision  # type: ignore
     from torchvision import transforms
+    if ACCEL_TYPE != "cuda" and torch is not None:
+        try:
+            import torchvision.ops as _tv_ops  # type: ignore
+            import torchvision.ops.boxes as _tv_boxes  # type: ignore
+            import torchvision.ops.deform_conv as _tv_deform  # type: ignore
+
+            _orig_tv_nms = _tv_boxes.nms
+
+            def _accel_safe_nms(boxes: Any, scores: Any, iou_threshold: float) -> Any:
+                if hasattr(boxes, "device") and boxes.device.type != "cpu":
+                    return _orig_tv_nms(boxes.float().cpu(), scores.float().cpu(), float(iou_threshold)).to(boxes.device)
+                return _orig_tv_nms(boxes, scores, iou_threshold)
+
+            _orig_tv_dc2d = _tv_deform.deform_conv2d
+
+            def _accel_safe_deform_conv2d(
+                input: Any,
+                offset: Any,
+                weight: Any,
+                bias: Any = None,
+                stride: Any = (1, 1),
+                padding: Any = (0, 0),
+                dilation: Any = (1, 1),
+                mask: Any = None,
+            ) -> Any:
+                if hasattr(input, "device") and input.device.type != "cpu":
+                    dev, dt = input.device, input.dtype
+                    out = _orig_tv_dc2d(
+                        input.float().cpu(),
+                        offset.float().cpu(),
+                        weight.float().cpu(),
+                        bias.float().cpu() if bias is not None else None,
+                        stride=stride,
+                        padding=padding,
+                        dilation=dilation,
+                        mask=mask.float().cpu() if mask is not None else None,
+                    )
+                    return out.to(device=dev, dtype=dt)
+                return _orig_tv_dc2d(input, offset, weight, bias=bias, stride=stride, padding=padding, dilation=dilation, mask=mask)
+
+            _tv_boxes.nms = _accel_safe_nms
+            _tv_ops.nms = _accel_safe_nms
+            _tv_deform.deform_conv2d = _accel_safe_deform_conv2d
+            _tv_ops.deform_conv2d = _accel_safe_deform_conv2d
+        except Exception:
+            pass
 except ImportError:
     transforms = None  # type: ignore
 
@@ -141,6 +314,46 @@ elif Path(f"{_DEFAULT_ROOT}/models/Qwen-Image-2.1").is_dir():
     QWEN_IMAGE_MODEL_PATH = Path(f"{_DEFAULT_ROOT}/models/Qwen-Image-2.1")
 else:
     QWEN_IMAGE_MODEL_PATH = Path(f"{_DEFAULT_ROOT}/models/Qwen-Image-2.1-Turbo")
+
+FAST_VISION_SCENE_BACKEND = os.environ.get("FAST_VISION_SCENE_BACKEND", "auto").strip().lower()
+_RAW_SCENE_PATH = os.environ.get("FLUX2_KLEIN_MODEL_PATH", "").strip()
+if _RAW_SCENE_PATH:
+    FLUX2_KLEIN_MODEL_PATH = Path(_RAW_SCENE_PATH)
+elif Path(f"{_DEFAULT_ROOT}/models/FLUX.2-klein-9B").is_dir():
+    FLUX2_KLEIN_MODEL_PATH = Path(f"{_DEFAULT_ROOT}/models/FLUX.2-klein-9B")
+elif Path(f"{_DEFAULT_ROOT}/models/FLUX.2-klein-4B").is_dir():
+    FLUX2_KLEIN_MODEL_PATH = Path(f"{_DEFAULT_ROOT}/models/FLUX.2-klein-4B")
+else:
+    FLUX2_KLEIN_MODEL_PATH = Path(f"{_DEFAULT_ROOT}/models/FLUX.2-klein-9B")
+
+MULTI_ANGLE_LORA_PATH = Path(
+    os.environ.get("QWEN21_MULTI_ANGLE_LORA_PATH", f"{_DEFAULT_ROOT}/models/loras/qwen21_multiple_angles_v2.safetensors")
+)
+
+FLUX2_ENV_PROMPT_HANDHELD = (
+    "Seamlessly refine the inpainted central region of the image so the behind-the-hand background "
+    "(wall, fence, sky, floor, or blurred room) matches the exact lighting, blur depth, color, and perspective "
+    "of the surrounding photograph. Remove any remaining hand, fingers, product, or smudge; ZERO invented objects, ZERO text, ZERO white borders."
+)
+FLUX2_ENV_PROMPT_TABLETOP = (
+    "Seamlessly restore the clean tabletop or floor surface matching the exact lighting, camera perspective, "
+    "and existing table or ground texture of the photograph. Completely remove any foreground product, human hand, "
+    "shadows, branded packaging boxes, logos, and text; keep the background realistic with ZERO white borders."
+)
+FLUX2_ENV_PROMPT_INDOOR = (
+    "Seamlessly refine the inpainted indoor room background photograph matching the exact lighting, wall and floor materials, "
+    "color temperature, and straight architectural perspective. Completely remove any people, limbs, garments, shoes, bags, "
+    "projected shadows, and text watermarks; keep a pure empty indoor photograph with ZERO white borders."
+)
+FLUX2_ENV_PROMPT_OUTDOOR = (
+    "Seamlessly refine the inpainted outdoor architectural or street background photograph matching the exact lighting, "
+    "pavement, wall, rail, foliage textures, and straight continuous geometry. Completely remove any people, limbs, garments, "
+    "shoes, bags, cast shadows, and text watermarks; keep a pure empty outdoor photograph with ZERO white borders."
+)
+FLUX2_ENV_RETRY_SUFFIX = (
+    " Completely eliminate any remaining foreground person or product silhouette, "
+    "ghost shadow, smudge patch, or white border while keeping background geometry straight and continuous."
+)
 
 # COCO 80 类需要抹除的人物、随身道具与前景电子/桌面单品（保留 13 bench, 56 chair, 57 couch, 58 potted plant, 60 dining table）
 YOLO_REMOVE_CLASS_IDS = {
@@ -556,29 +769,51 @@ class Pro6000VisionEngine:
         self.dit_streams: int = max(1, int(os.environ.get("FAST_VISION_DIT_STREAMS", "2")))
         self.dit_sem = threading.Semaphore(self.dit_streams)
         self.vae_sem = threading.Semaphore(max(1, int(os.environ.get("FAST_VISION_VAE_CONCURRENCY", "2"))))
-        self.biref_lock = threading.Lock()
+        self.biref_lock = threading.RLock()
         self.yolo_lock = threading.Lock()
         self.lama_lock = threading.Lock()
         self.gpu_lock = self.dit_sem
-        self.ocr_lock = threading.Lock()
+        self.ocr_lock = threading.Semaphore(max(1, int(os.environ.get("FAST_VISION_OCR_CONCURRENCY", "2"))))
         self.tls_scheduler: _ThreadLocalScheduler | None = None
         self._vlm_q: queue.Queue[tuple[str, list[Image.Image], int, Future[str]]] = queue.Queue()
         self._vlm_worker_started = False
 
         self.yolo_seg: YOLO | None = None
         self.yolo_pose: YOLO | None = None
+        self.yolo_device: Any = torch.device(ACCEL_DEVICE, 0) if (torch is not None and _accel_available()) else "cpu"
         self.biref: Any = None
+        self.biref_device: str = ACCEL_DEVICE
+        self.biref_dtype: Any = torch.float16 if torch is not None else None
         self.ocr: RapidOCR | None = None
         self.lama: Any = None
+        self.lama_device: str = ACCEL_DEVICE
         self.h3_pipe: Any = None
         self.h3_mode: str = "bf16"
-        self.qwen_steps: int = 8
-        self.qwen_pose_steps: int = 6
+        self.qwen_steps: int = 5
+        self.qwen_pose_steps: int = 4
+        self.qwen_retry_steps: int = 8
         self.vlm_enabled: bool = False
 
+        self.scene_backend: str = ""
+        self.scene_pipe: Any = None
+        self.scene_tls_scheduler: _ThreadLocalScheduler | None = None
+        self.flux2_steps: int = int(os.environ.get("FLUX2_KLEIN_STEPS", "4"))
+        self.flux2_retry_steps: int = int(os.environ.get("FLUX2_KLEIN_RETRY_STEPS", "6"))
+        self.scene_dit_streams: int = max(1, int(os.environ.get("FAST_VISION_SCENE_STREAMS", "3")))
+        self.scene_dit_sem = threading.Semaphore(self.scene_dit_streams)
+        self.scene_te_lock = threading.RLock()
+        self.scene_prompt_cache: dict[str, Any] = {}
+        self.scene_co_resident: bool = False
+        self._phase_cond = threading.Condition(threading.Lock())
+        self._active_gpu_phase: str = "pose"
+        self._active_phase_readers: int = 0
+        self._phase_switching: bool = False
+        self._low_vram_call_seq: int = 0
+
+        self.biref_res: int = max(512, int(os.environ.get("FAST_VISION_BIREF_RES", "768" if ACCEL_TYPE != "cuda" else "1024")))
         self.biref_tf = (
             transforms.Compose([
-                transforms.Resize((1024, 1024)),
+                transforms.Resize((self.biref_res, self.biref_res)),
                 transforms.ToTensor(),
                 transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
             ])
@@ -607,31 +842,79 @@ class Pro6000VisionEngine:
         import gc
 
         t0 = time.time()
-        total_vram_gib = (
-            torch.cuda.get_device_properties(0).total_memory / 1024**3
-            if torch is not None and torch.cuda.is_available()
-            else 0.0
-        )
-        if torch is not None and torch.cuda.is_available():
+        total_vram_gib = _accel_total_vram_gib()
+        if ACCEL_TYPE == "cuda" and torch is not None:
             torch.backends.cuda.matmul.allow_tf32 = True
             torch.backends.cudnn.allow_tf32 = True
-            if "FAST_VISION_VAE_CONCURRENCY" not in os.environ and total_vram_gib >= 45.0:
-                self.vae_sem = threading.Semaphore(4)
+        if _accel_available() and "FAST_VISION_VAE_CONCURRENCY" not in os.environ and total_vram_gib >= 45.0:
+            self.vae_sem = threading.Semaphore(4)
+        print(f"[INIT] Accelerator={ACCEL_TYPE} ({_accel_device_name()}, vram={total_vram_gib:.1f}GiB)", flush=True)
+
         print("[INIT] Loading YOLO11x-seg & YOLO11x-pose...", flush=True)
         self.yolo_seg = YOLO(str(MODELS_DIR / "yolo11" / "yolo11x-seg.pt"))
         self.yolo_pose = YOLO(str(MODELS_DIR / "yolo11" / "yolo11x-pose.pt"))
+        probe_yolo_dev: Any = torch.device(ACCEL_DEVICE, 0) if (torch is not None and _accel_available()) else "cpu"
+        try:
+            _probe_img = np.zeros((320, 320, 3), dtype=np.uint8)
+            _ = self.yolo_seg.predict(_probe_img, imgsz=320, device=probe_yolo_dev, verbose=False)
+            _ = self.yolo_pose.predict(_probe_img, imgsz=320, device=probe_yolo_dev, verbose=False)
+            self.yolo_device = probe_yolo_dev
+        except Exception as yolo_exc:
+            print(f"[WARN] YOLO on {probe_yolo_dev} unavailable ({yolo_exc}), falling back to CPU...", flush=True)
+            self.yolo_device = "cpu"
+        print(f"[INIT] YOLO device={self.yolo_device}", flush=True)
 
-        print("[INIT] Loading BiRefNet (float16)...", flush=True)
-        self.biref = AutoModelForImageSegmentation.from_pretrained(
+        print("[INIT] Loading BiRefNet...", flush=True)
+        biref_base = AutoModelForImageSegmentation.from_pretrained(
             str(MODELS_DIR / "BiRefNet"), trust_remote_code=True, local_files_only=_LOCAL_FILES_ONLY
-        ).to("cuda", dtype=torch.float16).eval()
+        )
+        biref_ready = False
+        for try_dev, try_dt in (
+            (ACCEL_DEVICE, torch.float16),
+            (ACCEL_DEVICE, torch.bfloat16),
+            (ACCEL_DEVICE, torch.float32),
+            ("cpu", torch.float32),
+        ):
+            if try_dev != "cpu" and not _accel_available():
+                continue
+            try:
+                cand = biref_base.to(try_dev, dtype=try_dt).eval()
+                with torch.inference_mode():
+                    _ = cand(torch.zeros(1, 3, 512, 512, device=try_dev, dtype=try_dt))[-1]
+                self.biref = cand
+                self.biref_device = try_dev
+                self.biref_dtype = try_dt
+                biref_ready = True
+                break
+            except Exception as br_exc:
+                print(f"[WARN] BiRefNet on {try_dev}/{try_dt} failed ({br_exc})", flush=True)
+        if not biref_ready:
+            raise RuntimeError("BiRefNet failed on all candidate devices/dtypes")
+        print(f"[INIT] BiRefNet device={self.biref_device}, dtype={self.biref_dtype}", flush=True)
 
         print("[INIT] Loading RapidOCR...", flush=True)
         self.ocr = RapidOCR()
 
         print("[INIT] Loading LaMa (big-lama.pt)...", flush=True)
-        self.lama = torch.jit.load(str(MODELS_DIR / "big-lama.pt"), map_location="cuda")
-        self.lama.eval()
+        lama_ready = False
+        for try_dev in ([ACCEL_DEVICE, "cpu"] if _accel_available() else ["cpu"]):
+            try:
+                cand_lama = torch.jit.load(str(MODELS_DIR / "big-lama.pt"), map_location=try_dev)
+                cand_lama.eval()
+                with torch.inference_mode():
+                    _ = cand_lama(
+                        torch.zeros(1, 3, 256, 256, device=try_dev),
+                        torch.zeros(1, 1, 256, 256, device=try_dev),
+                    )
+                self.lama = cand_lama
+                self.lama_device = try_dev
+                lama_ready = True
+                break
+            except Exception as lama_exc:
+                print(f"[WARN] LaMa on {try_dev} failed ({lama_exc}), trying fallback...", flush=True)
+        if not lama_ready:
+            raise RuntimeError("LaMa failed to load on accelerator and CPU")
+        print(f"[INIT] LaMa device={self.lama_device}", flush=True)
 
         use_qwen21 = (
             FAST_VISION_MODEL_BACKEND == "qwen_image_21"
@@ -653,22 +936,23 @@ class Pro6000VisionEngine:
                 raise FileNotFoundError(f"未找到 Qwen-Image-2.1 权重目录: {QWEN_IMAGE_MODEL_PATH}")
             is_turbo = "turbo" in QWEN_IMAGE_MODEL_PATH.name.lower()
             self.backend = "qwen_image_21"
-            self.qwen_steps = int(os.environ.get("QWEN_IMAGE_STEPS", "8" if is_turbo else "28"))
-            self.qwen_pose_steps = int(os.environ.get("QWEN_IMAGE_POSE_STEPS", "6" if is_turbo else "24"))
-            use_qwen_nf4 = (0 < total_vram_gib < 48.0) or os.environ.get("FAST_VISION_QWEN_NF4", "").strip() == "1"
+            self.qwen_steps = int(os.environ.get("QWEN_IMAGE_STEPS", "5" if is_turbo else "28"))
+            self.qwen_pose_steps = int(os.environ.get("QWEN_IMAGE_POSE_STEPS", "4" if is_turbo else "24"))
+            self.qwen_retry_steps = int(os.environ.get("QWEN_IMAGE_RETRY_STEPS", "8" if is_turbo else "28"))
+            use_qwen_nf4, default_streams = _select_qwen_residency_policy(
+                total_vram_gib,
+                ACCEL_TYPE,
+                os.environ.get("FAST_VISION_QWEN_NF4", ""),
+            )
+            is_low_vram_24g = 0 < total_vram_gib < 26.5
             if "FAST_VISION_DIT_STREAMS" not in os.environ:
-                if use_qwen_nf4:
-                    self.dit_streams = 2
-                elif total_vram_gib >= 90.0:
-                    self.dit_streams = 5
-                else:
-                    self.dit_streams = 4
+                self.dit_streams = default_streams
                 self.dit_sem = threading.Semaphore(self.dit_streams)
                 self.gpu_lock = self.dit_sem
 
             mode_tag = "NF4-TE+BF16" if use_qwen_nf4 else "BF16"
             print(
-                f"[INIT] Loading Qwen-Image-2.1 ({QWEN_IMAGE_MODEL_PATH.name}, {mode_tag}, steps={self.qwen_steps}/pose={self.qwen_pose_steps}, streams={self.dit_streams}, vram={total_vram_gib:.1f}GiB)...",
+                f"[INIT] Loading Qwen-Image-2.1 ({QWEN_IMAGE_MODEL_PATH.name}, {ACCEL_TYPE}/{mode_tag}, steps={self.qwen_steps}/pose={self.qwen_pose_steps}, streams={self.dit_streams}, vram={total_vram_gib:.1f}GiB)...",
                 flush=True,
             )
             if use_qwen_nf4:
@@ -693,20 +977,34 @@ class Pro6000VisionEngine:
                     torch_dtype=torch.bfloat16,
                     local_files_only=_LOCAL_FILES_ONLY,
                 )
-                for comp_name in ("transformer", "vae"):
-                    comp = getattr(pipe, comp_name, None)
-                    if comp is not None and hasattr(comp, "to"):
-                        comp.to("cuda")
+                try:
+                    for comp_name in ("transformer", "vae"):
+                        comp = getattr(pipe, comp_name, None)
+                        if comp is not None and hasattr(comp, "to"):
+                            comp.to(ACCEL_DEVICE)
+                except Exception as oom_exc:
+                    if "out of memory" not in str(oom_exc).lower():
+                        raise
+                    print(f"[WARN] Low-VRAM NF4 resident OOM ({oom_exc}), enabling model_cpu_offload fallback...", flush=True)
+                    _accel_empty_cache()
+                    pipe.enable_model_cpu_offload()
             else:
                 pipe = QwenImage21Pipeline.from_pretrained(
                     str(QWEN_IMAGE_MODEL_PATH),
                     torch_dtype=torch.bfloat16,
                     local_files_only=_LOCAL_FILES_ONLY,
-                ).to("cuda")
+                ).to(ACCEL_DEVICE)
             if getattr(pipe, "vae", None) is not None:
-                use_vae_tiling = (total_vram_gib > 0 and total_vram_gib < 40.0) or os.environ.get("FAST_VISION_VAE_TILING", "").strip() == "1"
+                use_vae_tiling = (
+                    (0 < total_vram_gib < 36.0)
+                    or os.environ.get("FAST_VISION_VAE_TILING", "").strip() == "1"
+                )
                 if use_vae_tiling and hasattr(pipe.vae, "enable_tiling"):
                     pipe.vae.enable_tiling()
+                elif hasattr(pipe.vae, "disable_tiling"):
+                    pipe.vae.disable_tiling()
+                if is_low_vram_24g and hasattr(pipe.vae, "enable_slicing"):
+                    pipe.vae.enable_slicing()
                 qwen_vae_lock = threading.RLock()
                 orig_vae_encode = pipe.vae.encode
                 orig_vae_decode = pipe.vae.decode
@@ -714,12 +1012,26 @@ class Pro6000VisionEngine:
                 @functools.wraps(orig_vae_encode)
                 def _locked_vae_encode(*args: Any, **kwargs: Any) -> Any:
                     with qwen_vae_lock:
-                        return orig_vae_encode(*args, **kwargs)
+                        try:
+                            return orig_vae_encode(*args, **kwargs)
+                        except RuntimeError as v_exc:
+                            if "out of memory" in str(v_exc).lower() and hasattr(pipe.vae, "enable_tiling"):
+                                _accel_empty_cache()
+                                pipe.vae.enable_tiling()
+                                return orig_vae_encode(*args, **kwargs)
+                            raise
 
                 @functools.wraps(orig_vae_decode)
                 def _locked_vae_decode(*args: Any, **kwargs: Any) -> Any:
                     with qwen_vae_lock:
-                        return orig_vae_decode(*args, **kwargs)
+                        try:
+                            return orig_vae_decode(*args, **kwargs)
+                        except RuntimeError as v_exc:
+                            if "out of memory" in str(v_exc).lower() and hasattr(pipe.vae, "enable_tiling"):
+                                _accel_empty_cache()
+                                pipe.vae.enable_tiling()
+                                return orig_vae_decode(*args, **kwargs)
+                            raise
 
                 pipe.vae.encode = _locked_vae_encode
                 pipe.vae.decode = _locked_vae_decode
@@ -772,15 +1084,17 @@ class Pro6000VisionEngine:
                     dtype=torch.bfloat16,
                 )
                 pipe.update_components(text_encoder=text_encoder)
-                pipe.vae.to("cuda")
-                pipe.transformer.to("cuda")
+                pipe.vae.to(ACCEL_DEVICE)
+                pipe.transformer.to(ACCEL_DEVICE)
                 self.h3_mode = "te_nf4_tr_bf16"
-            except torch.OutOfMemoryError as exc:
+            except Exception as exc:
+                if "out of memory" not in str(exc).lower():
+                    raise
                 print(f"[WARN] BF16 transformer OOM ({exc}), falling back to NF4 transformer...", flush=True)
                 if hasattr(pipe, "transformer"):
                     del pipe.transformer
                 gc.collect()
-                torch.cuda.empty_cache()
+                _accel_empty_cache()
                 pipe.load_components(
                     names=["image_processor", "tokenizer", "processor", "vae", "scheduler"],
                     dtype=torch.bfloat16,
@@ -801,7 +1115,7 @@ class Pro6000VisionEngine:
                     local_files_only=True,
                 )
                 pipe.update_components(text_encoder=text_encoder, transformer=tr)
-                pipe.vae.to("cuda")
+                pipe.vae.to(ACCEL_DEVICE)
                 self.h3_mode = "te_nf4_tr_nf4"
 
         if hasattr(pipe, "set_progress_bar_config"):
@@ -815,18 +1129,172 @@ class Pro6000VisionEngine:
             t_vlm = threading.Thread(target=self._vlm_batch_worker, daemon=True, name="vlm-microbatch")
             t_vlm.start()
 
+        # 可选加载专职场景擦除高速模型 FLUX.2-klein-9B / 4B（原生 4 步，TextEncoder 预编码后常驻 CPU 零占显存）
+        want_flux2_scene = (
+            FAST_VISION_SCENE_BACKEND in ("flux2_klein", "flux2_klein_4b", "flux2_klein_9b")
+            or (
+                FAST_VISION_SCENE_BACKEND == "auto"
+                and (FLUX2_KLEIN_MODEL_PATH / "model_index.json").is_file()
+            )
+        )
+        if want_flux2_scene:
+            if not (FLUX2_KLEIN_MODEL_PATH / "model_index.json").is_file():
+                raise FileNotFoundError(f"未找到 FLUX.2-klein 权重目录: {FLUX2_KLEIN_MODEL_PATH}")
+            import gc
+            from diffusers import Flux2KleinPipeline
+
+            is_flux2_9b = "9b" in FLUX2_KLEIN_MODEL_PATH.name.lower()
+            scene_tag_name = "FLUX.2-klein-9B" if is_flux2_9b else "FLUX.2-klein-4B"
+            print(f"[INIT] Loading {scene_tag_name} scene engine from {FLUX2_KLEIN_MODEL_PATH} ...", flush=True)
+
+            # 在初始化期把 8 条固定空镜指令预编码并持久化到磁盘；已命中缓存时直接免加载 15.3G TE 权重，加速 4/8 卡并机启动
+            base_presets = (
+                FLUX2_ENV_PROMPT_HANDHELD,
+                FLUX2_ENV_PROMPT_TABLETOP,
+                FLUX2_ENV_PROMPT_INDOOR,
+                FLUX2_ENV_PROMPT_OUTDOOR,
+            )
+            preset_prompts = base_presets + tuple(f"{p}{FLUX2_ENV_RETRY_SUFFIX}" for p in base_presets)
+            embed_cache_file = FLUX2_KLEIN_MODEL_PATH / ".preset_prompt_embeds_v2.pt"
+            loaded_from_disk = False
+            if embed_cache_file.is_file():
+                try:
+                    disk_cache = torch.load(str(embed_cache_file), map_location="cpu", weights_only=True)
+                    if isinstance(disk_cache, dict) and all(
+                        pt in disk_cache and isinstance(disk_cache[pt], torch.Tensor)
+                        for pt in preset_prompts
+                    ):
+                        for pt in preset_prompts:
+                            self.scene_prompt_cache[pt] = disk_cache[pt].detach().to("cpu", dtype=torch.bfloat16)
+                        loaded_from_disk = True
+                except Exception as cache_exc:
+                    print(f"[WARN] Failed loading FLUX2 prompt cache ({cache_exc}), recomputing...", flush=True)
+
+            spipe = None
+            keep_scene_te = os.environ.get("FAST_VISION_KEEP_SCENE_TE", "0").strip() == "1"
+            if loaded_from_disk and (not keep_scene_te):
+                try:
+                    spipe = Flux2KleinPipeline.from_pretrained(
+                        str(FLUX2_KLEIN_MODEL_PATH),
+                        text_encoder=None,
+                        torch_dtype=torch.bfloat16,
+                        local_files_only=_LOCAL_FILES_ONLY,
+                    )
+                except Exception:
+                    spipe = None
+            if spipe is None:
+                spipe = Flux2KleinPipeline.from_pretrained(
+                    str(FLUX2_KLEIN_MODEL_PATH),
+                    torch_dtype=torch.bfloat16,
+                    local_files_only=_LOCAL_FILES_ONLY,
+                )
+            if hasattr(spipe, "set_progress_bar_config"):
+                spipe.set_progress_bar_config(disable=True)
+
+            if not loaded_from_disk and getattr(spipe, "text_encoder", None) is not None:
+                with torch.inference_mode():
+                    spipe.text_encoder.eval()
+                    spipe.text_encoder.to("cpu")
+                    for pt in preset_prompts:
+                        p_emb = spipe._get_qwen3_prompt_embeds(
+                            text_encoder=spipe.text_encoder,
+                            tokenizer=spipe.tokenizer,
+                            prompt=[pt],
+                            device="cpu",
+                            max_sequence_length=512,
+                            hidden_states_layers=(9, 18, 27),
+                        )
+                        self.scene_prompt_cache[pt] = p_emb.detach().to("cpu", dtype=torch.bfloat16)
+                try:
+                    tmp_cache = FLUX2_KLEIN_MODEL_PATH / f".preset_prompt_embeds_v2.pt.tmp.{os.getpid()}"
+                    torch.save(dict(self.scene_prompt_cache), str(tmp_cache))
+                    os.replace(str(tmp_cache), str(embed_cache_file))
+                except OSError:
+                    pass
+
+            if (not keep_scene_te) and getattr(spipe, "text_encoder", None) is not None:
+                spipe.text_encoder = None
+                gc.collect()
+
+            if getattr(spipe, "vae", None) is not None:
+                if (0 < total_vram_gib < 36.0) and hasattr(spipe.vae, "enable_tiling"):
+                    spipe.vae.enable_tiling()
+                elif hasattr(spipe.vae, "disable_tiling"):
+                    spipe.vae.disable_tiling()
+                scene_vae_lock = threading.RLock()
+                orig_svae_enc = spipe.vae.encode
+                orig_svae_dec = spipe.vae.decode
+
+                @functools.wraps(orig_svae_enc)
+                def _locked_svae_enc(*args: Any, **kwargs: Any) -> Any:
+                    with scene_vae_lock:
+                        try:
+                            return orig_svae_enc(*args, **kwargs)
+                        except RuntimeError as v_exc:
+                            if "out of memory" in str(v_exc).lower() and hasattr(spipe.vae, "enable_tiling"):
+                                _accel_empty_cache()
+                                spipe.vae.enable_tiling()
+                                return orig_svae_enc(*args, **kwargs)
+                            raise
+
+                @functools.wraps(orig_svae_dec)
+                def _locked_svae_dec(*args: Any, **kwargs: Any) -> Any:
+                    with scene_vae_lock:
+                        try:
+                            return orig_svae_dec(*args, **kwargs)
+                        except RuntimeError as v_exc:
+                            if "out of memory" in str(v_exc).lower() and hasattr(spipe.vae, "enable_tiling"):
+                                _accel_empty_cache()
+                                spipe.vae.enable_tiling()
+                                return orig_svae_dec(*args, **kwargs)
+                            raise
+
+                spipe.vae.encode = _locked_svae_enc
+                spipe.vae.decode = _locked_svae_dec
+
+            self.scene_tls_scheduler = _ThreadLocalScheduler(spipe.scheduler)
+            spipe.scheduler = self.scene_tls_scheduler
+            co_res_min_vram = 72.0 if is_flux2_9b else 62.0
+            self.scene_co_resident = (
+                _accel_available()
+                and total_vram_gib >= co_res_min_vram
+                and os.environ.get("FAST_VISION_SCENE_PHASE_SWAP", "").strip() != "1"
+            )
+            if "FAST_VISION_SCENE_STREAMS" not in os.environ:
+                if is_flux2_9b:
+                    self.scene_dit_streams = 1 if (0 < total_vram_gib < 36.0) else (2 if total_vram_gib < 44.0 else (3 if total_vram_gib < 72.0 else 4))
+                else:
+                    self.scene_dit_streams = 2 if (0 < total_vram_gib < 28.0) else (3 if total_vram_gib < 42.0 else 4)
+                self.scene_dit_sem = threading.Semaphore(self.scene_dit_streams)
+            if self.scene_co_resident and _accel_available():
+                spipe.transformer.to(ACCEL_DEVICE, dtype=torch.bfloat16)
+                spipe.vae.to(ACCEL_DEVICE, dtype=torch.bfloat16)
+            self.scene_pipe = spipe
+            self.scene_backend = "flux2_klein_9b" if is_flux2_9b else "flux2_klein_4b"
+            print(
+                f"[INIT] {scene_tag_name} ready (co_resident={self.scene_co_resident}, scene_streams={self.scene_dit_streams}, cached_prompts={len(self.scene_prompt_cache)}).",
+                flush=True,
+            )
+
         # Warmup BiRefNet + LaMa
         with torch.inference_mode():
-            _ = self.biref(torch.zeros(1, 3, 1024, 1024, device="cuda", dtype=torch.float16))[-1]
-            _ = self.lama(torch.zeros(1, 3, 1024, 768, device="cuda"), torch.zeros(1, 1, 1024, 768, device="cuda"))
+            _ = self.biref(torch.zeros(1, 3, self.biref_res, self.biref_res, device=self.biref_device, dtype=self.biref_dtype))[-1]
+            _ = self.lama(
+                torch.zeros(1, 3, 1024, 768, device=self.lama_device),
+                torch.zeros(1, 1, 1024, 768, device=self.lama_device),
+            )
 
-        vram_gib = torch.cuda.memory_allocated() / 1024**3
-        print(f"[READY] PRO 6000 resident engine ({self.h3_mode}) ready in {time.time() - t0:.1f}s! VRAM={vram_gib:.2f} GiB, vlm={self.vlm_enabled}", flush=True)
+        vram_gib = _accel_used_vram_mib() / 1024.0
+        print(f"[READY] Resident engine ({ACCEL_TYPE}/{self.h3_mode}, scene={self.scene_backend or self.backend}) ready in {time.time() - t0:.1f}s! VRAM={vram_gib:.2f} GiB, vlm={self.vlm_enabled}", flush=True)
 
     def _run_birefnet(self, pil_rgb: Image.Image, target_wh: tuple[int, int]) -> np.ndarray:
-        inp = self.biref_tf(pil_rgb).unsqueeze(0).to("cuda", dtype=torch.float16)
-        with torch.no_grad():
+        low_vram = 0 < _accel_total_vram_gib() < 36.0
+        sem_pose = self.dit_sem if low_vram else contextlib.nullcontext()
+        sem_scene = self.scene_dit_sem if low_vram else contextlib.nullcontext()
+        with self.biref_lock, sem_pose, sem_scene, torch.inference_mode():
+            inp = self.biref_tf(pil_rgb).unsqueeze(0).to(self.biref_device, dtype=self.biref_dtype)
             preds = self.biref(inp)[-1].sigmoid().float().cpu()[0, 0].numpy()
+            del inp
         return cv2.resize(preds, target_wh, interpolation=cv2.INTER_LINEAR)
 
     def _adapt_edit_prompt(self, prompt: str) -> str:
@@ -846,6 +1314,142 @@ class Pro6000VisionEngine:
             return img.convert("RGB")
         return img
 
+    @contextlib.contextmanager
+    def _gpu_phase_guard(self, target_phase: str) -> Any:
+        """在 32~48GB 卡上，仅当阶段切换（pose <-> scene）时整块迁移 DiT/VAE 驻留，同阶段内全并发零搬移。"""
+        if self.scene_pipe is None or self.scene_co_resident or not _accel_available():
+            yield
+            return
+        with self._phase_cond:
+            while self._phase_switching or (self._active_gpu_phase != target_phase and self._active_phase_readers > 0):
+                self._phase_cond.wait()
+            if self._active_gpu_phase != target_phase:
+                self._phase_switching = True
+                try:
+                    is_low_vram_9b = (0 < _accel_total_vram_gib() < 29.0) and ("9b" in (self.scene_backend or ""))
+                    if target_phase == "scene":
+                        if getattr(self.h3_pipe, "transformer", None) is not None:
+                            self.h3_pipe.transformer.to("cpu")
+                        if getattr(self.h3_pipe, "vae", None) is not None:
+                            self.h3_pipe.vae.to("cpu")
+                        if is_low_vram_9b and getattr(self.h3_pipe, "text_encoder", None) is not None:
+                            self.h3_pipe.text_encoder.to("cpu")
+                        _accel_empty_cache()
+                        self.scene_pipe.transformer.to(ACCEL_DEVICE, dtype=torch.bfloat16)
+                        if getattr(self.scene_pipe, "vae", None) is not None:
+                            self.scene_pipe.vae.to(ACCEL_DEVICE, dtype=torch.bfloat16)
+                    else:
+                        if getattr(self.scene_pipe, "transformer", None) is not None:
+                            self.scene_pipe.transformer.to("cpu")
+                        if getattr(self.scene_pipe, "vae", None) is not None:
+                            self.scene_pipe.vae.to("cpu")
+                        _accel_empty_cache()
+                        if is_low_vram_9b and getattr(self.h3_pipe, "text_encoder", None) is not None:
+                            self.h3_pipe.text_encoder.to(ACCEL_DEVICE)
+                        if getattr(self.h3_pipe, "vae", None) is not None:
+                            self.h3_pipe.vae.to(ACCEL_DEVICE)
+                        if getattr(self.h3_pipe, "transformer", None) is not None:
+                            self.h3_pipe.transformer.to(ACCEL_DEVICE, dtype=torch.bfloat16)
+                    self._active_gpu_phase = target_phase
+                finally:
+                    self._phase_switching = False
+                    self._phase_cond.notify_all()
+            self._active_phase_readers += 1
+        try:
+            yield
+        finally:
+            with self._phase_cond:
+                self._active_phase_readers = max(0, self._active_phase_readers - 1)
+                self._phase_cond.notify_all()
+
+    def _get_flux2_prompt_embeds(self, prompt_txt: str) -> Any:
+        assert self.scene_pipe is not None
+        cached = self.scene_prompt_cache.get(prompt_txt)
+        if cached is not None:
+            return cached.to(ACCEL_DEVICE if _accel_available() else "cpu", dtype=torch.bfloat16)
+        with self.scene_te_lock, torch.inference_mode():
+            cached = self.scene_prompt_cache.get(prompt_txt)
+            if cached is None:
+                if getattr(self.scene_pipe, "text_encoder", None) is None:
+                    fallback_key = FLUX2_ENV_PROMPT_OUTDOOR if FLUX2_ENV_PROMPT_OUTDOOR in self.scene_prompt_cache else next(iter(self.scene_prompt_cache))
+                    cached = self.scene_prompt_cache[fallback_key]
+                else:
+                    p_emb = self.scene_pipe._get_qwen3_prompt_embeds(
+                        text_encoder=self.scene_pipe.text_encoder,
+                        tokenizer=self.scene_pipe.tokenizer,
+                        prompt=[prompt_txt],
+                        device="cpu",
+                        max_sequence_length=512,
+                        hidden_states_layers=(9, 18, 27),
+                    )
+                    cached = p_emb.detach().to("cpu", dtype=torch.bfloat16)
+                    if len(self.scene_prompt_cache) < 64:
+                        self.scene_prompt_cache[prompt_txt] = cached
+        return cached.to(ACCEL_DEVICE if _accel_available() else "cpu", dtype=torch.bfloat16)
+
+    def _run_scene_flux2_stream(
+        self,
+        prompt_txt: str,
+        image: Image.Image,
+        width: int,
+        height: int,
+        steps: int,
+        generator: Any,
+    ) -> Image.Image:
+        assert self.scene_pipe is not None
+        import gc
+        w16 = max(256, int(round(width / 16)) * 16)
+        h16 = max(256, int(round(height / 16)) * 16)
+        ref_im = image.convert("RGB")
+        if ref_im.size != (w16, h16):
+            ref_im = ref_im.resize((w16, h16), Image.Resampling.LANCZOS)
+        p_emb = self._get_flux2_prompt_embeds(prompt_txt)
+        low_vram = 0 < _accel_total_vram_gib() < 36.0
+        for oom_try in range(2):
+            stream = _accel_new_stream() if self.scene_dit_streams > 1 else None
+            oom_hit = False
+            try:
+                with self._gpu_phase_guard("scene"), self.scene_dit_sem, torch.inference_mode():
+                    if self.scene_tls_scheduler is not None:
+                        self.scene_tls_scheduler.reset_thread()
+                    call_kw = {
+                        "image": [ref_im],
+                        "prompt": None,
+                        "prompt_embeds": p_emb,
+                        "width": w16,
+                        "height": h16,
+                        "num_inference_steps": max(2, int(steps)),
+                        "guidance_scale": 1.0,
+                        "generator": generator,
+                        "output_type": "pil",
+                    }
+                    if stream is not None:
+                        with _accel_stream_ctx(stream):
+                            res = self.scene_pipe(**call_kw)
+                        stream.synchronize()
+                    else:
+                        res = self.scene_pipe(**call_kw)
+                    out_img = res.images[0] if hasattr(res, "images") else res[0]
+                    del res
+                if low_vram:
+                    self._low_vram_call_seq += 1
+                    if self._low_vram_call_seq % 12 == 0:
+                        _accel_empty_cache()
+                return out_img.convert("RGB")
+            except RuntimeError as exc:
+                if oom_try == 0 and "out of memory" in str(exc).lower():
+                    oom_hit = True
+                else:
+                    raise
+            if oom_hit:
+                # 必须在 except 块之外清理缓存，确保 exc.__traceback__ 强引用的 GPU 激活张量已彻底释放
+                print(f"[FLUX2_SCENE_OOM_RETRY] Clearing {ACCEL_TYPE} cache and retrying...", flush=True)
+                gc.collect()
+                _accel_empty_cache()
+                time.sleep(0.8)
+                continue
+        raise RuntimeError("flux2_klein_4b scene inference exhausted OOM retries.")
+
     def _run_dit_stream(self, flatten_white: bool = True, **kwargs: Any) -> Image.Image:
         assert self.h3_pipe is not None
         import gc
@@ -860,31 +1464,41 @@ class Pro6000VisionEngine:
             call_kwargs.setdefault("output_type", "pil")
             call_kwargs.setdefault("use_kv_cache", True)
 
+        low_vram = 0 < _accel_total_vram_gib() < 36.0
         for oom_try in range(2):
-            stream = torch.cuda.Stream() if torch.cuda.is_available() else None
+            stream = _accel_new_stream() if self.dit_streams > 1 else None
+            oom_hit = False
             try:
-                with self.dit_sem, torch.inference_mode():
+                with self._gpu_phase_guard("pose"), self.dit_sem, torch.inference_mode():
                     if self.tls_scheduler is not None:
                         self.tls_scheduler.reset_thread()
                     if stream is not None:
-                        with torch.cuda.stream(stream):
+                        with _accel_stream_ctx(stream):
                             res = self.h3_pipe(**call_kwargs)
                         stream.synchronize()
                     else:
                         res = self.h3_pipe(**call_kwargs)
                     out_img = res.images[0] if hasattr(res, "images") else res[0]
+                    del res
+                if low_vram:
+                    self._low_vram_call_seq += 1
+                    if self._low_vram_call_seq % 12 == 0:
+                        _accel_empty_cache()
                 if flatten_white:
                     return self._flatten_rgba_white(out_img)
                 return out_img.convert("RGB")
             except RuntimeError as exc:
                 if oom_try == 0 and "out of memory" in str(exc).lower():
-                    print(f"[{self.backend.upper()}_OOM_RETRY] Clearing CUDA cache and retrying after brief backoff...", flush=True)
-                    gc.collect()
-                    if torch.cuda.is_available():
-                        torch.cuda.empty_cache()
-                    time.sleep(1.2)
-                    continue
-                raise
+                    oom_hit = True
+                else:
+                    raise
+            if oom_hit:
+                # 必须在 except 块之外清理缓存，确保 exc.__traceback__ 强引用的 GPU 激活张量已彻底释放
+                print(f"[{self.backend.upper()}_OOM_RETRY] Clearing {ACCEL_TYPE} cache and retrying after brief backoff...", flush=True)
+                gc.collect()
+                _accel_empty_cache()
+                time.sleep(1.2)
+                continue
         raise RuntimeError(f"{self.backend} inference exhausted OOM retries.")
 
     def _run_h3_stream(self, **kwargs: Any) -> Image.Image:
@@ -898,7 +1512,7 @@ class Pro6000VisionEngine:
             rgb_640 = np.asarray(pil_rgb.convert("RGB").resize((480, 640), Image.Resampling.BILINEAR), dtype=np.uint8)
             with self.yolo_lock:
                 if self.yolo_pose is not None:
-                    pres = self.yolo_pose.predict(rgb_640, imgsz=480, conf=0.25, verbose=False)[0]
+                    pres = self.yolo_pose.predict(rgb_640, imgsz=480, conf=0.25, device=self.yolo_device, verbose=False)[0]
                     if pres.keypoints is not None and getattr(pres.keypoints, "conf", None) is not None:
                         kconf = pres.keypoints.conf.detach().cpu().numpy()
                         if kconf.ndim == 2 and kconf.shape[1] >= 11:
@@ -907,7 +1521,7 @@ class Pro6000VisionEngine:
                             if wrist_max > 0.35:
                                 return "handheld"
                 if self.yolo_seg is not None:
-                    sres = self.yolo_seg.predict(rgb_640, imgsz=480, conf=0.25, verbose=False)[0]
+                    sres = self.yolo_seg.predict(rgb_640, imgsz=480, conf=0.25, device=self.yolo_device, verbose=False)[0]
                     if sres.masks is not None and sres.boxes is not None:
                         cids = sres.boxes.cls.detach().cpu().numpy().astype(int).tolist()
                         mdata = sres.masks.data.detach().cpu().numpy()
@@ -956,7 +1570,11 @@ class Pro6000VisionEngine:
         skip_vlm: bool = False,
     ) -> bytes:
         assert self.h3_pipe is not None
-        gen_w, gen_h = ((768, 1024) if (width <= 768 and height <= 1024) else (1024, 1360)) if self.backend == "qwen_image_21" else (1024, 1376)
+        gen_w, gen_h = (
+            ((1024, 1344) if (768 < width <= 1152 and 1024 < height <= 1536) else (768, 1024))
+            if self.backend == "qwen_image_21"
+            else (1024, 1376)
+        )
         ref_in = pil_rgb.convert("RGB").resize((gen_w, gen_h), Image.Resampling.LANCZOS)
         if skip_vlm:
             sl_kind = self._classify_stilllife_fast_cv(ref_in, shot_scale)
@@ -1030,7 +1648,7 @@ class Pro6000VisionEngine:
             gen = torch.Generator().manual_seed(int(seed) + attempt)
             stream_kwargs: dict[str, Any] = {}
             if self.backend == "qwen_image_21":
-                stream_kwargs["num_inference_steps"] = self.qwen_steps
+                stream_kwargs["num_inference_steps"] = self.qwen_pose_steps if attempt == 0 else self.qwen_retry_steps
             out = self._run_h3_stream(
                 prompt=cur_prompt,
                 image=ref_in,
@@ -1049,7 +1667,7 @@ class Pro6000VisionEngine:
                 print(f"[OBJ_LINEART_RETRY] kind={sl_kind} attempt={attempt} failed: {reason}", flush=True)
                 cur_prompt = f"{base_prompt} 关键修正({reason})：保持纯白底#FFFFFF与细腻均匀#181818黑线，零灰底阴影。"
                 continue
-            if self.vlm_enabled and (not skip_logo_vlm):
+            if self.vlm_enabled and (not skip_logo_vlm) and (not skip_vlm):
                 try:
                     with Image.open(io.BytesIO(cand_bytes)) as lim:
                         raw_lqc = self.run_vlm_chat(logo_qc_prompt, [lim.convert("RGB")], max_new_tokens=96).strip()
@@ -1244,32 +1862,43 @@ class Pro6000VisionEngine:
         assert self.h3_pipe is not None
         # Qwen-Image-2.1 原生支持 768x1024 直出（提速 ~45%）；MiniMax-H3 保持 1024x1376 1:1 RoPE 网格
         if self.backend == "qwen_image_21":
-            gen_w, gen_h = (768, 1024) if (width <= 768 and height <= 1024) else (1024, 1360)
+            gen_w, gen_h = (1024, 1344) if (768 < width <= 1152 and 1024 < height <= 1536) else (768, 1024)
         else:
             gen_w, gen_h = 1024, 1376
         ref_in = pil_rgb.convert("RGB").resize((gen_w, gen_h), Image.Resampling.LANCZOS)
         ref_arr_chk = np.asarray(ref_in, dtype=np.float32)
         gray_ref = ref_arr_chk.mean(axis=2)
         is_already_lineart = float((gray_ref > 245.0).mean()) > 0.85
-        # 复用常驻 BiRefNet 对浅色衣裤与亮沙地/天空低反差边界做柔和轮廓增强，从源头防受光侧缺线（白底线稿自修复模式跳过）
-        if getattr(self, "biref", None) is not None and (not is_headless) and (not is_already_lineart):
+
+        def _apply_biref_edge_boost(im_in: Image.Image) -> Image.Image:
+            if getattr(self, "biref", None) is None or is_headless or is_already_lineart:
+                return im_in
             try:
+                arr_loc = np.asarray(im_in, dtype=np.float32).copy()
+                gray_loc = arr_loc.mean(axis=2)
                 with self.biref_lock:
-                    bprob = self._run_birefnet(ref_in, (gen_w, gen_h))
+                    bprob = self._run_birefnet(im_in, (gen_w, gen_h))
                 fg_u8 = (bprob >= 0.50).astype(np.uint8) * 255
                 edge_band = cv2.morphologyEx(fg_u8, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)) > 0
                 if int(edge_band.sum()) > 100:
-                    local_max = cv2.dilate(gray_ref, np.ones((9, 9), np.uint8))
-                    local_min = cv2.erode(gray_ref, np.ones((9, 9), np.uint8))
+                    local_max = cv2.dilate(gray_loc, np.ones((9, 9), np.uint8))
+                    local_min = cv2.erode(gray_loc, np.ones((9, 9), np.uint8))
                     low_contrast = (local_max - local_min) < 22.0
                     reinforce = edge_band & low_contrast
                     if bool(reinforce.any()):
-                        ref_arr_chk[reinforce] *= 0.76
-                        ref_in = Image.fromarray(np.clip(ref_arr_chk, 0, 255).astype(np.uint8), mode="RGB")
+                        arr_loc[reinforce] *= 0.76
+                        return Image.fromarray(np.clip(arr_loc, 0, 255).astype(np.uint8), mode="RGB")
             except Exception:
                 pass
+            return im_in
+
+        # Qwen-Image-2.1 Turbo 首轮直接送 GPU（省去 5~7s 前置 BiRefNet CPU-hop 空转）；若像素门禁未过再对 ref_in 增强边界并以满步兜底
+        eager_biref = (self.backend != "qwen_image_21") or (os.environ.get("FAST_VISION_POSE_EAGER_BIREF", "0").strip() == "1")
+        if eager_biref:
+            ref_in = _apply_biref_edge_boost(ref_in)
         base_prompt = self._build_pose_prompt(prompt, gender, shot_scale, is_headless)
-        if self.vlm_enabled and (not is_headless) and (not skip_vlm):
+        want_pose_vlm = os.environ.get("FAST_VISION_POSE_VLM_HINT", "1" if self.backend != "qwen_image_21" else "0").strip() == "1"
+        if self.vlm_enabled and want_pose_vlm and (not is_headless) and (not skip_vlm):
             try:
                 small_ref = ref_in.resize((384, 512), Image.Resampling.BILINEAR)
                 pose_hint = self.run_vlm_chat(
@@ -1287,10 +1916,13 @@ class Pro6000VisionEngine:
         last_bytes = b""
         last_reason = "unknown"
         for attempt in range(2):
+            if attempt > 0 and not eager_biref:
+                ref_in = _apply_biref_edge_boost(ref_in)
+                eager_biref = True
             gen = torch.Generator().manual_seed(int(seed) + attempt)
             stream_kwargs: dict[str, Any] = {}
             if self.backend == "qwen_image_21":
-                stream_kwargs["num_inference_steps"] = self.qwen_pose_steps if attempt == 0 else self.qwen_steps
+                stream_kwargs["num_inference_steps"] = self.qwen_pose_steps if attempt == 0 else self.qwen_retry_steps
             out = self._run_h3_stream(
                 prompt=cur_prompt,
                 image=ref_in,
@@ -1332,14 +1964,14 @@ class Pro6000VisionEngine:
         rgb_768 = np.asarray(rgb_orig.resize((iw, ih), Image.Resampling.LANCZOS), dtype=np.uint8)
         rgb_2k = np.asarray(rgb_orig.resize((1536, 2048), Image.Resampling.LANCZOS), dtype=np.uint8)
 
-        # 1. OCR 文字/贴纸掩码
+        # 1. OCR 文字/贴纸掩码（384x512 快速检测 + 并发信号量）
         ocr_mask = np.zeros((ih, iw), dtype=np.uint8)
         try:
-            small_ocr = cv2.resize(rgb_768, (512, 680), interpolation=cv2.INTER_AREA)
+            small_ocr = cv2.resize(rgb_768, (384, 512), interpolation=cv2.INTER_AREA)
             with self.ocr_lock:
                 ocr_res, _ = self.ocr(small_ocr, use_det=True, use_cls=False, use_rec=False)
             if ocr_res:
-                sx, sy = iw / 512.0, ih / 680.0
+                sx, sy = iw / 384.0, ih / 512.0
                 for poly_raw in ocr_res:
                     pts = np.asarray(poly_raw, dtype=np.float32)
                     pts[:, 0] *= sx
@@ -1350,11 +1982,9 @@ class Pro6000VisionEngine:
         except Exception:
             pass
 
-        # 2. YOLO11x-seg + BiRefNet（各自独立加锁解耦并发）
+        # 2. YOLO11x-seg 主分割；普通人像场景若 YOLO 已给出清晰完整掩码则直通复用，跳过耗时的 BiRefNet
         with self.yolo_lock:
-            yres = self.yolo_seg.predict(rgb_768, imgsz=640, conf=0.22, verbose=False)[0]
-        with self.biref_lock:
-            bprob = self._run_birefnet(Image.fromarray(rgb_768), (iw, ih))
+            yres = self.yolo_seg.predict(rgb_768, imgsz=640, conf=0.22, device=self.yolo_device, verbose=False)[0]
 
         yolo_mask = np.zeros((ih, iw), dtype=np.uint8)
         if yres.masks is not None and yres.boxes is not None:
@@ -1366,37 +1996,48 @@ class Pro6000VisionEngine:
                     yolo_mask = np.maximum(yolo_mask, m)
 
         yolo_ratio = float(np.mean(yolo_mask > 0))
-        biref_05 = (bprob >= 0.45).astype(np.uint8) * 255
-        biref_ratio = float(np.mean(biref_05 > 0))
-
-        # 桌面静物优先锁定与中央区域或 YOLO 前景交叠的显著主商品连通块，避免把背景桌垫/桌面也纳入抹除
         sm_tok = (stilllife_mode or "").strip().lower()
-        if sm_tok == "tabletop_props":
-            num_labels, labels = cv2.connectedComponents((biref_05 > 0).astype(np.uint8))
-            keep_mask = np.zeros((ih, iw), dtype=np.uint8)
-            cy0, cy1, cx0, cx1 = int(ih * 0.22), int(ih * 0.85), int(iw * 0.16), int(iw * 0.84)
-            center_box = np.zeros((ih, iw), dtype=bool)
-            center_box[cy0:cy1, cx0:cx1] = True
-            for lb in range(1, num_labels):
-                comp = labels == lb
-                area_r = float(np.mean(comp))
-                if area_r < 0.004 or area_r > 0.82:
-                    continue
-                if np.any(comp & (yolo_mask > 0)) or (np.mean(comp & center_box) > area_r * 0.35):
-                    keep_mask[comp] = 255
-            biref_mask = keep_mask if np.any(keep_mask > 0) else (bprob >= 0.55).astype(np.uint8) * 255
-        elif biref_ratio > 0.68 and yolo_ratio > 0.04:
-            num_labels, labels = cv2.connectedComponents((biref_05 > 0).astype(np.uint8))
-            keep_mask = np.zeros((ih, iw), dtype=np.uint8)
-            for lb in range(1, num_labels):
-                comp = labels == lb
-                if np.any(comp & (yolo_mask > 0)):
-                    keep_mask[comp] = 255
-            biref_mask = keep_mask
-        elif yolo_ratio < 0.01 and biref_ratio > 0.72:
-            biref_mask = (bprob >= 0.75).astype(np.uint8) * 255
+        fast_yolo_only = (
+            (not sm_tok)
+            and (ACCEL_TYPE != "cuda" or os.environ.get("FAST_VISION_FAST_MASK", "0").strip() == "1")
+            and (0.045 <= yolo_ratio <= 0.65)
+        )
+        if fast_yolo_only:
+            bprob = np.zeros((ih, iw), dtype=np.float32)
+            biref_mask = np.zeros((ih, iw), dtype=np.uint8)
         else:
-            biref_mask = biref_05
+            with self.biref_lock:
+                bprob = self._run_birefnet(Image.fromarray(rgb_768), (iw, ih))
+            biref_05 = (bprob >= 0.45).astype(np.uint8) * 255
+            biref_ratio = float(np.mean(biref_05 > 0))
+
+            # 桌面静物优先锁定与中央区域或 YOLO 前景交叠的显著主商品连通块，避免把背景桌垫/桌面也纳入抹除
+            if sm_tok == "tabletop_props":
+                num_labels, labels = cv2.connectedComponents((biref_05 > 0).astype(np.uint8))
+                keep_mask = np.zeros((ih, iw), dtype=np.uint8)
+                cy0, cy1, cx0, cx1 = int(ih * 0.22), int(ih * 0.85), int(iw * 0.16), int(iw * 0.84)
+                center_box = np.zeros((ih, iw), dtype=bool)
+                center_box[cy0:cy1, cx0:cx1] = True
+                for lb in range(1, num_labels):
+                    comp = labels == lb
+                    area_r = float(np.mean(comp))
+                    if area_r < 0.004 or area_r > 0.82:
+                        continue
+                    if np.any(comp & (yolo_mask > 0)) or (np.mean(comp & center_box) > area_r * 0.35):
+                        keep_mask[comp] = 255
+                biref_mask = keep_mask if np.any(keep_mask > 0) else (bprob >= 0.55).astype(np.uint8) * 255
+            elif biref_ratio > 0.68 and yolo_ratio > 0.04:
+                num_labels, labels = cv2.connectedComponents((biref_05 > 0).astype(np.uint8))
+                keep_mask = np.zeros((ih, iw), dtype=np.uint8)
+                for lb in range(1, num_labels):
+                    comp = labels == lb
+                    if np.any(comp & (yolo_mask > 0)):
+                        keep_mask[comp] = 255
+                biref_mask = keep_mask
+            elif yolo_ratio < 0.01 and biref_ratio > 0.72:
+                biref_mask = (bprob >= 0.75).astype(np.uint8) * 255
+            else:
+                biref_mask = biref_05
 
         subj_mask = np.maximum(yolo_mask, biref_mask)
 
@@ -1451,7 +2092,7 @@ class Pro6000VisionEngine:
                 with Image.open(io.BytesIO(cand_bytes_or_img)) as im_c:
                     rgb_chk = np.asarray(im_c.convert("RGB").resize((768, 1024), Image.Resampling.BILINEAR), dtype=np.uint8)
             with self.yolo_lock:
-                yres = self.yolo_seg.predict(rgb_chk, imgsz=640, conf=0.25, verbose=False)[0]
+                yres = self.yolo_seg.predict(rgb_chk, imgsz=640, conf=0.25, device=self.yolo_device, verbose=False)[0]
             if yres.boxes is not None and len(yres.boxes) > 0:
                 cls_ids = yres.boxes.cls.detach().cpu().numpy().astype(int).tolist()
                 confs = yres.boxes.conf.detach().cpu().numpy().tolist()
@@ -1492,6 +2133,7 @@ class Pro6000VisionEngine:
         height: int,
         stilllife_mode: str = "",
         skip_vlm: bool = False,
+        allow_large_fg: bool = False,
     ) -> bytes:
         assert self.h3_pipe is not None
 
@@ -1519,7 +2161,10 @@ class Pro6000VisionEngine:
         rgb_768, rgb_2k, mask_768, crowd_ratio = self._build_env_mask_and_prep(pil_rgb, stilllife_mode=sm_req)
         mask_ratio = float(np.mean(mask_768 > 127))
 
-        if sm_req in ("tabletop_props", "handheld") and (mask_ratio > 0.76 or crowd_ratio > 0.78):
+        eff_large_fg = bool(allow_large_fg) or (os.environ.get("FAST_VISION_ALLOW_LARGE_FG", "0").strip() == "1")
+        max_st_mask = 0.90 if eff_large_fg else 0.76
+        max_st_crowd = 0.92 if eff_large_fg else 0.78
+        if sm_req in ("tabletop_props", "handheld") and (mask_ratio > max_st_mask or crowd_ratio > max_st_crowd):
             if os.environ.get("FAST_VISION_STRICT_406", "1").strip() != "0":
                 raise UnrecoverableAssetError(f"precheck_overcrowded_stilllife_bg(mask={mask_ratio:.2f},crowd={crowd_ratio:.2f})")
 
@@ -1549,12 +2194,25 @@ class Pro6000VisionEngine:
         lama_im_comp: Image.Image | None = None
         lama_bytes = b""
         lama_valid = False
-        lama_max_ratio = float(os.environ.get("FAST_VISION_LAMA_MAX_RATIO", "0.16"))
+        lama_max_ratio = float(os.environ.get("FAST_VISION_LAMA_MAX_RATIO", "0.20"))
         if mask_ratio >= 0.002:
-            img_t = torch.from_numpy(rgb_768.astype(np.float32) / 255.0).permute(2, 0, 1).unsqueeze(0).to("cuda")
-            mk_t = torch.from_numpy((mask_768 > 127).astype(np.float32)).unsqueeze(0).unsqueeze(0).to("cuda")
+            img_np_base = rgb_768.astype(np.float32) / 255.0
+            mk_np_base = (mask_768 > 127).astype(np.float32)
             with self.lama_lock, torch.inference_mode():
-                out_t = self.lama(img_t, mk_t)
+                try:
+                    img_t = torch.from_numpy(img_np_base).permute(2, 0, 1).unsqueeze(0).to(self.lama_device)
+                    mk_t = torch.from_numpy(mk_np_base).unsqueeze(0).unsqueeze(0).to(self.lama_device)
+                    out_t = self.lama(img_t, mk_t)
+                except Exception as lama_run_exc:
+                    if self.lama_device != "cpu":
+                        print(f"[WARN] LaMa runtime error on {self.lama_device} ({lama_run_exc}), migrating big-lama.pt to CPU...", flush=True)
+                        self.lama = torch.jit.load(str(MODELS_DIR / "big-lama.pt"), map_location="cpu").eval()
+                        self.lama_device = "cpu"
+                        img_t = torch.from_numpy(img_np_base).permute(2, 0, 1).unsqueeze(0)
+                        mk_t = torch.from_numpy(mk_np_base).unsqueeze(0).unsqueeze(0)
+                        out_t = self.lama(img_t, mk_t)
+                    else:
+                        raise
             lama_np_768 = np.clip(out_t[0].permute(1, 2, 0).detach().cpu().numpy() * 255.0, 0, 255).astype(np.uint8)
             lama_im_comp = _composite_back_im(lama_np_768, mask_768, dilate_k=1)
             ok_pure, reason = check_env_sheet_purity(lama_im_comp, expect_indoor=expect_indoor, lighting_tag=lighting_tag)
@@ -1567,9 +2225,10 @@ class Pro6000VisionEngine:
             if not lama_valid:
                 print(f"[ENV_LAMA_FALLBACK] ratio={mask_ratio:.3f} reason={reason} -> refining with {self.backend}", flush=True)
 
-        # 第二步：按是否局部回贴 2K 原图自适应推理分辨率（Qwen-Image-2.1 局部补洞走 768x1024 提速 >2x，保留未遮挡区域 2K 原画质）
+        # 第二步：按是否局部回贴 2K 原图自适应推理分辨率（Qwen-Image-2.1 / FLUX.2-klein-4B 局部补洞走 768x1024 提速 >2x，保留未遮挡区域 2K 原画质）
+        use_flux2_scene = self.scene_pipe is not None
         can_composite = ((not sm_req) and 0.005 <= mask_ratio <= 0.65) or (sm_req == "handheld" and 0.005 <= mask_ratio <= 0.55)
-        if self.backend == "qwen_image_21":
+        if use_flux2_scene or self.backend == "qwen_image_21":
             if can_composite:
                 gen_w, gen_h = 768, 1024
             else:
@@ -1579,6 +2238,8 @@ class Pro6000VisionEngine:
                     gen_w, gen_h = int(fw_s), int(fh_s)
                 except Exception:
                     gen_w, gen_h = 960, 1280
+                gen_w = max(256, int(round(gen_w / 16)) * 16)
+                gen_h = max(256, int(round(gen_h / 16)) * 16)
         else:
             gen_w, gen_h = 1152, 1536
 
@@ -1588,7 +2249,16 @@ class Pro6000VisionEngine:
             ref_in = Image.fromarray(rgb_2k, mode="RGB").resize((gen_w, gen_h), Image.Resampling.LANCZOS)
 
         raw_p = re.sub(r"\[STILLLIFE_(?:TABLETOP|HANDHELD)\]", "", (prompt or "")).strip()
-        if self.backend == "qwen_image_21":
+        if use_flux2_scene:
+            if sm_req == "handheld":
+                base_env_prompt = FLUX2_ENV_PROMPT_HANDHELD
+            elif sm_req == "tabletop_props":
+                base_env_prompt = FLUX2_ENV_PROMPT_TABLETOP
+            elif expect_indoor is True:
+                base_env_prompt = FLUX2_ENV_PROMPT_INDOOR
+            else:
+                base_env_prompt = FLUX2_ENV_PROMPT_OUTDOOR
+        elif self.backend == "qwen_image_21":
             if sm_req == "handheld":
                 base_env_prompt = (
                     "自然修复图1中央修补区域的背景环境与景深虚化纹理，使其与周围墙面、地面或天空光影色彩完全融为一体。"
@@ -1662,16 +2332,35 @@ class Pro6000VisionEngine:
         last_reason = "unknown"
         for attempt in range(2):
             gen = torch.Generator().manual_seed(int(seed) + attempt)
-            out_h3 = self._run_h3_stream(
-                flatten_white=False,
-                prompt=cur_env_prompt,
-                image=ref_in,
-                width=gen_w,
-                height=gen_h,
-                min_generation_area=min(gen_w, 1024),
-                generator=gen,
-                output="images",
-            )
+            if use_flux2_scene:
+                f2_steps = self.flux2_steps if attempt == 0 else self.flux2_retry_steps
+                out_h3 = self._run_scene_flux2_stream(
+                    prompt_txt=cur_env_prompt,
+                    image=ref_in,
+                    width=gen_w,
+                    height=gen_h,
+                    steps=f2_steps,
+                    generator=gen,
+                )
+            else:
+                env_stream_kwargs: dict[str, Any] = {}
+                if self.backend == "qwen_image_21":
+                    env_stream_kwargs["num_inference_steps"] = (
+                        (self.qwen_pose_steps if can_composite else self.qwen_steps)
+                        if attempt == 0
+                        else self.qwen_retry_steps
+                    )
+                out_h3 = self._run_h3_stream(
+                    flatten_white=False,
+                    prompt=cur_env_prompt,
+                    image=ref_in,
+                    width=gen_w,
+                    height=gen_h,
+                    min_generation_area=min(gen_w, 1024),
+                    generator=gen,
+                    output="images",
+                    **env_stream_kwargs,
+                )
             out_rgb_src = np.asarray(out_h3.convert("RGB"), dtype=np.uint8)
             cand_im: Image.Image | None = None
             ok = False
@@ -1696,7 +2385,10 @@ class Pro6000VisionEngine:
             if not ok:
                 last_reason = reason
                 print(f"[ENV_H3_RETRY] attempt={attempt} gate failed: {reason}", flush=True)
-                cur_env_prompt = f"{base_env_prompt} 关键修正({reason})：彻底消除残留前景人物/商品轮廓、涂抹白斑与白边。"
+                if use_flux2_scene:
+                    cur_env_prompt = f"{base_env_prompt}{FLUX2_ENV_RETRY_SUFFIX}"
+                else:
+                    cur_env_prompt = f"{base_env_prompt} 关键修正({reason})：彻底消除残留前景人物/商品轮廓、涂抹白斑与白边。"
                 continue
             cand_bytes = _encode_env_jpeg(cand_im)
             if self.vlm_enabled and (not skip_vlm) and attempt < 1:
@@ -1704,7 +2396,10 @@ class Pro6000VisionEngine:
                 if not v_ok:
                     last_reason = f"vlm:{v_fix or 'qc_fail'}"
                     print(f"[ENV_H3_RETRY] attempt={attempt} vlm_qc failed: {v_fix}", flush=True)
-                    cur_env_prompt = f"{base_env_prompt} 结构修正：{v_fix or '彻底擦除主体并保持建筑地面连续自然'}。"
+                    if use_flux2_scene:
+                        cur_env_prompt = f"{base_env_prompt}{FLUX2_ENV_RETRY_SUFFIX}"
+                    else:
+                        cur_env_prompt = f"{base_env_prompt} 结构修正：{v_fix or '彻底擦除主体并保持建筑地面连续自然'}。"
                     continue
             return cand_bytes
         if lama_valid and lama_im_comp is not None:
@@ -1721,19 +2416,24 @@ class Pro6000VisionEngine:
         content: list[dict[str, Any]] = [{"type": "image", "image": im} for im in small_imgs]
         content.append({"type": "text", "text": prompt})
         messages = [{"role": "user", "content": content}]
-        with self.te_lock, torch.inference_mode():
+        phase_ctx = self._gpu_phase_guard("pose") if (0 < _accel_total_vram_gib() < 36.0) else contextlib.nullcontext()
+        with phase_ctx, self.te_lock, torch.inference_mode():
             inputs = proc.apply_chat_template(
                 messages, tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors="pt"
-            ).to("cuda")
+            ).to(ACCEL_DEVICE)
             generated_ids = te.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
-        trimmed = [out_ids[len(in_ids):] for in_ids, out_ids in zip(inputs.input_ids, generated_ids)]
-        return proc.batch_decode(trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False)[0].strip()
+            trimmed = [out_ids[len(in_ids):] for in_ids, out_ids in zip(inputs.input_ids, generated_ids)]
+            txt = proc.batch_decode(trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False)[0].strip()
+            del inputs, generated_ids
+        return txt
 
     def _vlm_batch_worker(self) -> None:
+        import gc
         pending: list[tuple[str, list[Image.Image], int, Future[str]]] = []
         while True:
             try:
-                max_bs = 16 if self.backend == "qwen_image_21" else 6
+                low_vram_vlm = 0 < _accel_total_vram_gib() < 36.0
+                max_bs = 6 if low_vram_vlm else (16 if self.backend == "qwen_image_21" else 6)
                 first = pending.pop(0) if pending else self._vlm_q.get()
                 collected = [first]
                 deadline = time.time() + 0.04
@@ -1774,8 +2474,11 @@ class Pro6000VisionEngine:
                     content.append({"type": "text", "text": p})
                     convs.append([{"role": "user", "content": content}])
                     flat_imgs.extend(imgs)
+                batch_err_msg = ""
+                texts: list[str] = []
+                phase_ctx = self._gpu_phase_guard("pose") if low_vram_vlm else contextlib.nullcontext()
                 try:
-                    with self.te_lock, torch.inference_mode():
+                    with phase_ctx, self.te_lock, torch.inference_mode():
                         tok = getattr(proc, "tokenizer", None)
                         if tok is not None:
                             tok.padding_side = "left"
@@ -1788,14 +2491,21 @@ class Pro6000VisionEngine:
                             images=flat_imgs,
                             padding=True,
                             return_tensors="pt",
-                        ).to("cuda")
+                        ).to(ACCEL_DEVICE)
                         generated_ids = te.generate(**inputs, max_new_tokens=max_tok, do_sample=False)
-                    trimmed = [out_ids[len(in_ids):] for in_ids, out_ids in zip(inputs.input_ids, generated_ids)]
-                    texts = proc.batch_decode(trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False)
+                        trimmed = [out_ids[len(in_ids):] for in_ids, out_ids in zip(inputs.input_ids, generated_ids)]
+                        texts = proc.batch_decode(trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False)
+                        del inputs, generated_ids
+                except Exception as batch_exc:
+                    batch_err_msg = f"{type(batch_exc).__name__}: {batch_exc}"
+                if not batch_err_msg:
                     for (_, _, _, fut), txt in zip(batch, texts):
                         fut.set_result(str(txt).strip())
-                except Exception as batch_exc:
-                    print(f"[VLM-BATCH] Fallback to single due to {type(batch_exc).__name__}: {batch_exc}", flush=True)
+                else:
+                    print(f"[VLM-BATCH] Fallback to single due to {batch_err_msg}", flush=True)
+                    if low_vram_vlm:
+                        gc.collect()
+                        _accel_empty_cache()
                     for p, imgs, it_tok, fut in batch:
                         try:
                             fut.set_result(self._run_vlm_single(p, imgs, it_tok))
@@ -1807,10 +2517,11 @@ class Pro6000VisionEngine:
     def run_vlm_chat(self, prompt: str, images: list[Image.Image], max_new_tokens: int = 512) -> str:
         if not self.vlm_enabled or self.h3_pipe is None:
             raise HTTPException(status_code=503, detail="Local VLM is not enabled on this server.")
+        vlm_max_dim = 672 if (0 < _accel_total_vram_gib() < 36.0) else 896
         small_imgs: list[Image.Image] = []
         for im in images:
             c = im.convert("RGB")
-            c.thumbnail((896, 896), Image.Resampling.LANCZOS)
+            c.thumbnail((vlm_max_dim, vlm_max_dim), Image.Resampling.LANCZOS)
             small_imgs.append(c)
         if not self._vlm_worker_started:
             return self._run_vlm_single(prompt, small_imgs, max_new_tokens)
@@ -1834,14 +2545,19 @@ def health() -> dict[str, Any]:
         "status": "ok",
         "version": app.version,
         "engine": "fast_vision_pro6000",
+        "accel_type": ACCEL_TYPE,
         "backend": engine.backend,
+        "scene_backend": engine.scene_backend or engine.backend,
         "dit_streams": engine.dit_streams,
+        "scene_dit_streams": engine.scene_dit_streams,
         "qwen_steps": engine.qwen_steps,
         "qwen_pose_steps": engine.qwen_pose_steps,
+        "flux2_steps": engine.flux2_steps,
+        "fission_lora_ready": MULTI_ANGLE_LORA_PATH.is_file(),
         "h3_mode": engine.h3_mode,
-        "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
-        "vram_used_mib": round(torch.cuda.memory_allocated() / 1024**2, 1) if torch.cuda.is_available() else 0.0,
-        "vram_total_mib": round(torch.cuda.get_device_properties(0).total_memory / 1024**2, 1) if torch.cuda.is_available() else 0.0,
+        "gpu": _accel_device_name(),
+        "vram_used_mib": _accel_used_vram_mib(),
+        "vram_total_mib": _accel_total_vram_mib(),
         "vlm_enabled": engine.vlm_enabled,
         "vlm_model": ("Qwen3-VL-8B-BF16" if engine.backend == "qwen_image_21" else "Qwen3-VL-H3-NF4") if engine.vlm_enabled else "",
     }
@@ -1856,9 +2572,10 @@ def tasks_status() -> dict[str, Any]:
     return {
         "status": "ok",
         "engine": "fast_vision_pro6000",
-        "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
-        "current_vram_mib": round(torch.cuda.memory_allocated() / 1024**2, 1) if torch.cuda.is_available() else 0.0,
-        "total_vram_mib": round(torch.cuda.get_device_properties(0).total_memory / 1024**2, 1) if torch.cuda.is_available() else 0.0,
+        "accel_type": ACCEL_TYPE,
+        "gpu": _accel_device_name(),
+        "current_vram_mib": _accel_used_vram_mib(),
+        "total_vram_mib": _accel_total_vram_mib(),
         "queued_jobs": inflight,
         "completed_jobs": done_cnt,
         "events": evs,
@@ -1915,6 +2632,7 @@ async def edit(
     lighting_tag: Optional[str] = Form(default=""),
     stilllife_mode: Optional[str] = Form(default=""),
     skip_vlm: Optional[str] = Form(default="0"),
+    allow_large_fg: Optional[str] = Form(default="0"),
 ):
     t0 = time.time()
     uploads: List[UploadFile] = []
@@ -1945,6 +2663,7 @@ async def edit(
         str(skip_vlm or "").strip().lower() in ("1", "true", "yes")
         or os.environ.get("FAST_VISION_SKIP_EDIT_VLM", "").strip().lower() in ("1", "true", "yes")
     )
+    eff_allow_large_fg = str(allow_large_fg or "").strip().lower() in ("1", "true", "yes")
 
     with engine.stats_lock:
         engine.inflight += 1
@@ -1965,6 +2684,7 @@ async def edit(
                 height,
                 str(stilllife_mode or ""),
                 eff_skip_vlm,
+                eff_allow_large_fg,
             )
         else:
             out_bytes = await asyncio.to_thread(
@@ -1985,12 +2705,13 @@ async def edit(
             engine.completed_total += 1
         engine.record_event(eff_mode, f"gender={eff_gender} scale={eff_scale} skip_vlm={int(eff_skip_vlm)}", elapsed)
         resp_media = "image/jpeg" if out_bytes[:2] == b"\xff\xd8" else "image/png"
+        eff_backend_hdr = (engine.scene_backend or engine.backend) if eff_mode == "env_edit" else engine.backend
         return Response(
             content=out_bytes,
             media_type=resp_media,
             headers={
                 "X-Engine": "fast_vision_pro6000",
-                "X-Backend": engine.backend,
+                "X-Backend": eff_backend_hdr,
                 "X-Mode": eff_mode,
                 "X-Skip-VLM": "1" if eff_skip_vlm else "0",
                 "X-Inference-Time": f"{elapsed:.2f}s",
@@ -2000,6 +2721,8 @@ async def edit(
     except UnrecoverableAssetError as exc:
         raise HTTPException(status_code=406, detail=f"UNRECOVERABLE_ASSET: {exc}") from exc
     except Exception as exc:
+        if "out of memory" in str(exc).lower():
+            _accel_empty_cache()
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}") from exc
     finally:

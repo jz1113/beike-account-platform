@@ -14,6 +14,7 @@
 - **正面 + 侧面 / 45°斜侧（无背面）**：填写 `views.front` 与 `views.side`（或 `views.angle_45`），**省略或置空 `views.back`**。上区自动切换为 **2 视角多视图**（标题 `"物品多视图"` / `"服装多视图"`），并在 `Subject` 与 `Constraints` 双重锁定「无背面实证·禁造背面铁律」。
 - **正面 + 背面（无侧面）**：必须有 `role == "BACK"` 参考图，填写 `views.front` 与 `views.back`（省略 `views.side`），上区自动切换为 **2 视角多视图**。
 - **正 + 侧 + 背全套**：必须有 `role == "BACK"` 参考图（或从多角度组合图明确可见背面时显式传 `allow_back_from_multi_angle: true`），填写 `views.front`、`views.side`（或 `views.angle_45`）、`views.back`，上区渲染 **3 视角三视图**（标题 `"物品三视图"` / `"服装三视图"`）。
+- **同款同色正反双面同框图**：若上游筛图保留了同款同色正反双面同框净拍图，离线可将其标记为 `role == "BACK"`（或开启 `allow_back_from_multi_angle: true`）以解锁真实背面；同时在 `views.front` 与 `views.back` 中拆分为单件独立视角描述，严禁单视角并排画两件。
 - **超过 10 张图（如文件夹内有 12～20 张商详图）**：
   - 自动严格剔除损坏图、长条拼图详情页（`max_side_ratio > 3.2`）、模糊小图（`< 240px`），并由人工审图进一步剔除普通比例纯文字尺码表；
   - 按「视角互补优先（正/侧/背各至少 1 张 > 核心局部细节 > 材质微距）+ 分辨率清晰度优先」优选 **至多 10 张**，严禁把多款不同商品的图片混入同一 `spec.json`。
@@ -26,7 +27,7 @@
 
 ---
 
-## 二、`spec.json` 完整 Schema 与示例
+## 二、离线 CLI `spec.json` 完整 Schema 与示例（同时兼容 `focus`/`desc` 与 `angle_45`/`angle45`）
 
 每个商品在工作目录 `<work_dir>/<sku_id>/spec.json` 中维护如下结构：
 

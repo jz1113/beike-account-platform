@@ -136,6 +136,7 @@ func canManageScopedItem(claims *auth.Claims, scopeType string, projectKeys []st
 
 type parsedSkillFrontmatter struct {
 	Name         string
+	Version      string
 	Description  string
 	TriggerDesc  string
 	BuiltinTools []string
@@ -207,6 +208,8 @@ func parseSkillMarkdown(text string) parsedSkillFrontmatter {
 		switch key {
 		case "name":
 			res.Name = strings.Trim(val, `"'`)
+		case "version":
+			res.Version = strings.Trim(val, `"'`)
 		case "description":
 			if val != ">" && val != "|" {
 				res.Description = strings.Trim(val, `"'`)
@@ -473,6 +476,9 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 						if payload.Name == "" && fm.Name != "" {
 							payload.Name = fm.Name
 						}
+						if payload.Version == "" && fm.Version != "" {
+							payload.Version = fm.Version
+						}
 						if payload.Description == "" && fm.Description != "" {
 							payload.Description = fm.Description
 						}
@@ -518,6 +524,9 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 					}
 					if payload.Name == "" && fm.Name != "" {
 						payload.Name = fm.Name
+					}
+					if payload.Version == "" && fm.Version != "" {
+						payload.Version = fm.Version
 					}
 					if payload.Description == "" && fm.Description != "" {
 						payload.Description = fm.Description
@@ -611,7 +620,13 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 		sk.Name = sk.SkillCode
 	}
 	if sk.Version == "" {
-		sk.Version = "v1.0.0"
+		if strings.TrimSpace(fm.Version) != "" {
+			sk.Version = strings.TrimSpace(fm.Version)
+		} else if existing != nil && strings.TrimSpace(existing.Version) != "" {
+			sk.Version = strings.TrimSpace(existing.Version)
+		} else {
+			sk.Version = "v1.0.0"
+		}
 	}
 	if sk.TriggerDesc == "" && sk.Description != "" {
 		sk.TriggerDesc = sk.Description

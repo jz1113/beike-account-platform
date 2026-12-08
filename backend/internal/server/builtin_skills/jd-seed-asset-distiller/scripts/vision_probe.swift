@@ -39,7 +39,73 @@ struct ImageAnalysis: Codable {
     let fgTouchCorners: Int
     let fgBbox: [Double]
     let topLabels: [String: Double]
+    let handCount: Int
+    let maxHandJointCount: Int
+    let handNearUpperCenter: Bool
+    let dhash: String
     let error: String?
+}
+
+func computeDhash64(cgImg: CGImage) -> String {
+    let w = 9, h = 8
+    var gray = [UInt8](repeating: 0, count: w * h)
+    if let ctx = CGContext(
+        data: &gray, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+        space: CGColorSpaceCreateDeviceGray(),
+        bitmapInfo: CGImageAlphaInfo.none.rawValue
+    ) {
+        ctx.interpolationQuality = .low
+        ctx.draw(cgImg, in: CGRect(x: 0, y: 0, width: w, height: h))
+    } else {
+        return ""
+    }
+    var hash: UInt64 = 0
+    var bit: UInt64 = 0
+    for y in 0..<h {
+        let rowOffset = y * w
+        for x in 0..<(w - 1) {
+            if gray[rowOffset + x] > gray[rowOffset + x + 1] {
+                hash |= (1 << bit)
+            }
+            bit += 1
+        }
+    }
+    return String(format: "%016llx", hash)
+}
+
+func detectHandPose(cgImg: CGImage) -> (Int, Int, Bool) {
+    let handReq = VNDetectHumanHandPoseRequest()
+    handReq.maximumHandCount = 2
+    let h = VNImageRequestHandler(cgImage: cgImg, options: [:])
+    do {
+        try h.perform([handReq])
+    } catch {
+        return (0, 0, false)
+    }
+    var handCount = 0
+    var maxJoints = 0
+    var nearUpperCenter = false
+    for obs in (handReq.results ?? []) {
+        guard let pts = try? obs.recognizedPoints(.all) else { continue }
+        var cnt = 0
+        var sumX = 0.0
+        var sumY = 0.0
+        for (_, pt) in pts where pt.confidence >= 0.30 {
+            cnt += 1
+            sumX += Double(pt.location.x)
+            sumY += (1.0 - Double(pt.location.y))
+        }
+        if cnt >= 5 {
+            handCount += 1
+            if cnt > maxJoints { maxJoints = cnt }
+            let cx = sumX / Double(cnt)
+            let cy = sumY / Double(cnt)
+            if cnt >= 6 && cx >= 0.22 && cx <= 0.78 && cy >= 0.02 && cy <= 0.42 {
+                nearUpperCenter = true
+            }
+        }
+    }
+    return (handCount, maxJoints, nearUpperCenter)
 }
 
 func inspectForegroundAndLabels(cgImg: CGImage) -> (Int, Double, Int, [Double], [String: Double]) {
@@ -157,7 +223,7 @@ func encodeMaskPngBase64(_ buf: [UInt8], width: Int, height: Int) -> String {
     return png.base64EncodedString()
 }
 
-func analyzeSingleImage(path: String, accurateOCR: Bool, subjectOnly: Bool) -> ImageAnalysis {
+func analyzeSingleImage(path: String, accurateOCR: Bool, subjectOnly: Bool, supplementOnly: Bool) -> ImageAnalysis {
     let url = URL(fileURLWithPath: path)
     guard let nsImg = NSImage(contentsOf: url),
           let cgImg = nsImg.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
@@ -170,12 +236,31 @@ func analyzeSingleImage(path: String, accurateOCR: Bool, subjectOnly: Bool) -> I
             sampleTexts: [], meaningfulTexts: [],
             colors: [:], meanLuma: 0,
             fgInstanceCount: 0, fgAreaRatio: 0.0, fgTouchCorners: 0, fgBbox: [], topLabels: [:],
+            handCount: 0, maxHandJointCount: 0, handNearUpperCenter: false, dhash: "",
             error: "cannot_decode_image"
         )
     }
 
     let w = cgImg.width
     let h = cgImg.height
+    let imgDhash = computeDhash64(cgImg: cgImg)
+
+    if supplementOnly {
+        let (fgInst, fgArea, fgCorners, fgBox, topLbls) = inspectForegroundAndLabels(cgImg: cgImg)
+        let (hCnt, maxHJ, hUpper) = detectHandPose(cgImg: cgImg)
+        return ImageAnalysis(
+            path: path, ok: true, width: w, height: h,
+            faceCount: 0, maxFaceAreaRatio: 0, topHeadMargin: 1.0,
+            hasBodyPose: false, isHandNearFace: false, torsoLen: 0, thighToTorsoRatio: 1.0, footBottomY: 0,
+            joints: [:], personAreaRatio: 0, margins: [:], personMaskB64: "",
+            textCount: 0, meaningfulTextCount: 0, textAreaRatio: 0, meaningfulTextAreaRatio: 0,
+            sampleTexts: [], meaningfulTexts: [],
+            colors: [:], meanLuma: 0,
+            fgInstanceCount: fgInst, fgAreaRatio: fgArea, fgTouchCorners: fgCorners, fgBbox: fgBox, topLabels: topLbls,
+            handCount: hCnt, maxHandJointCount: maxHJ, handNearUpperCenter: hUpper, dhash: imgDhash,
+            error: nil
+        )
+    }
 
     if subjectOnly {
         let (fgInst, fgArea, fgCorners, fgBox, topLbls) = inspectForegroundAndLabels(cgImg: cgImg)
@@ -188,6 +273,7 @@ func analyzeSingleImage(path: String, accurateOCR: Bool, subjectOnly: Bool) -> I
             sampleTexts: [], meaningfulTexts: [],
             colors: [:], meanLuma: 0,
             fgInstanceCount: fgInst, fgAreaRatio: fgArea, fgTouchCorners: fgCorners, fgBbox: fgBox, topLabels: topLbls,
+            handCount: 0, maxHandJointCount: 0, handNearUpperCenter: false, dhash: imgDhash,
             error: nil
         )
     }
@@ -216,6 +302,7 @@ func analyzeSingleImage(path: String, accurateOCR: Bool, subjectOnly: Bool) -> I
             sampleTexts: [], meaningfulTexts: [],
             colors: [:], meanLuma: 0,
             fgInstanceCount: 0, fgAreaRatio: 0.0, fgTouchCorners: 0, fgBbox: [], topLabels: [:],
+            handCount: 0, maxHandJointCount: 0, handNearUpperCenter: false, dhash: imgDhash,
             error: error.localizedDescription
         )
     }
@@ -279,7 +366,7 @@ func analyzeSingleImage(path: String, accurateOCR: Bool, subjectOnly: Bool) -> I
     let lkY = jointsMap["left_leg_joint"]?.y
     let rkY = jointsMap["right_leg_joint"]?.y
     if let lky = lkY, let rky = rkY {
-        thighProj = min(abs(lky - hipY), abs(rky - hipY))
+        thighProj = max(abs(lky - hipY), abs(rky - hipY))
     } else if let kY = lkY ?? rkY {
         thighProj = abs(kY - hipY)
     }
@@ -408,8 +495,14 @@ func analyzeSingleImage(path: String, accurateOCR: Bool, subjectOnly: Bool) -> I
     var fgCorners = 0
     var fgBox: [Double] = []
     var topLbls: [String: Double] = [:]
-    if jointsMap.isEmpty && faces.isEmpty && pRatio <= 0.10 {
+    var handCnt = 0
+    var maxHandJoints = 0
+    var handUpperCenter = false
+    if jointsMap.count < 5 && faces.isEmpty {
         (fgInst, fgArea, fgCorners, fgBox, topLbls) = inspectForegroundAndLabels(cgImg: cgImg)
+        (handCnt, maxHandJoints, handUpperCenter) = detectHandPose(cgImg: cgImg)
+    } else if isHandNearFace || jointsMap["head_joint"] == nil {
+        (handCnt, maxHandJoints, handUpperCenter) = detectHandPose(cgImg: cgImg)
     }
 
     return ImageAnalysis(
@@ -429,25 +522,29 @@ func analyzeSingleImage(path: String, accurateOCR: Bool, subjectOnly: Bool) -> I
         sampleTexts: samples, meaningfulTexts: mSamples,
         colors: colors, meanLuma: lumaSum / totalPx,
         fgInstanceCount: fgInst, fgAreaRatio: fgArea, fgTouchCorners: fgCorners, fgBbox: fgBox, topLabels: topLbls,
+        handCount: handCnt, maxHandJointCount: maxHandJoints, handNearUpperCenter: handUpperCenter, dhash: imgDhash,
         error: nil
     )
 }
 
 var accurateMode = false
 var subjectOnlyMode = false
+var supplementOnlyMode = false
 var jsonArgPath: String? = nil
 for arg in CommandLine.arguments.dropFirst() {
     if arg == "--accurate" {
         accurateMode = true
     } else if arg == "--subject-only" {
         subjectOnlyMode = true
+    } else if arg == "--v7-supplement" {
+        supplementOnlyMode = true
     } else {
         jsonArgPath = arg
     }
 }
 
 guard let inputPath = jsonArgPath else {
-    fputs("Usage: vision_probe [--accurate] [--subject-only] <paths_json_file>\n", stderr)
+    fputs("Usage: vision_probe [--accurate] [--subject-only] [--v7-supplement] <paths_json_file>\n", stderr)
     exit(1)
 }
 
@@ -457,7 +554,7 @@ let paths = try JSONDecoder().decode([String].self, from: inputData)
 var results = Array<ImageAnalysis?>(repeating: nil, count: paths.count)
 let queue = DispatchQueue(label: "vision.lock")
 DispatchQueue.concurrentPerform(iterations: paths.count) { i in
-    let res = analyzeSingleImage(path: paths[i], accurateOCR: accurateMode, subjectOnly: subjectOnlyMode)
+    let res = analyzeSingleImage(path: paths[i], accurateOCR: accurateMode, subjectOnly: subjectOnlyMode, supplementOnly: supplementOnlyMode)
     queue.sync { results[i] = res }
 }
 

@@ -33,6 +33,14 @@ import { JdSeedPostCopyCard } from './JdSeedPostCopyCard';
 const { Text } = Typography;
 
 export interface JdGraphicRightPaneProps {
+  /** 纯净审核模式：顶栏切换上移、提示词收进溯源抽屉、允许微调文案 */
+  auditMode?: boolean;
+  /** 允许在右栏页内微调标题与正文 */
+  editableCopy?: boolean;
+  /** 右栏外层与内容滚动容器样式，以及底部内嵌审核条 */
+  rightColStyle?: React.CSSProperties;
+  rightScrollStyle?: React.CSSProperties;
+  rightBottomBar?: React.ReactNode;
   sku?: JdSkuPoolItem | null;
   forcedPost?: JdContentItem | null;
   activePost: JdContentItem | null;
@@ -77,6 +85,11 @@ export interface JdGraphicRightPaneProps {
 }
 
 export const JdGraphicRightPane: React.FC<JdGraphicRightPaneProps> = ({
+  auditMode = false,
+  editableCopy = false,
+  rightColStyle,
+  rightScrollStyle,
+  rightBottomBar,
   sku,
   forcedPost,
   activePost,
@@ -130,6 +143,7 @@ export const JdGraphicRightPane: React.FC<JdGraphicRightPaneProps> = ({
         display: 'flex',
         flexDirection: 'column',
         minWidth: 0,
+        ...rightColStyle,
       }}
     >
       <div
@@ -140,6 +154,7 @@ export const JdGraphicRightPane: React.FC<JdGraphicRightPaneProps> = ({
           flex: 1,
           display: 'flex',
           flexDirection: 'column',
+          ...rightScrollStyle,
         }}
       >
         {editableImages &&
@@ -354,6 +369,7 @@ export const JdGraphicRightPane: React.FC<JdGraphicRightPaneProps> = ({
             )}
           </Flex>
         ) : (
+          !auditMode &&
           sortedPosts.length > 0 && (
             <Flex
               justify="space-between"
@@ -413,6 +429,7 @@ export const JdGraphicRightPane: React.FC<JdGraphicRightPaneProps> = ({
             posts={sortedPosts}
             activePostId={activePost?.id}
             maxSlots={maxSlots}
+            auditMode={auditMode}
             canAudit={canAuditData}
             auditingPostId={galleryAuditingId}
             onSelectPost={(targetPost, switchToSingle) => {
@@ -436,6 +453,7 @@ export const JdGraphicRightPane: React.FC<JdGraphicRightPaneProps> = ({
               <JdImagePreviewGroup rawUrls={finishedImageUrls}>
                 <div
                   style={{
+                    flexShrink: 0,
                     display: 'grid',
                     gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
                     gap: 14,
@@ -505,6 +523,7 @@ export const JdGraphicRightPane: React.FC<JdGraphicRightPaneProps> = ({
             ) : (
               <div
                 style={{
+                  flexShrink: 0,
                   display: 'grid',
                   gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
                   gap: 14,
@@ -548,11 +567,12 @@ export const JdGraphicRightPane: React.FC<JdGraphicRightPaneProps> = ({
               post={activePost}
               sku={sku}
               isSalvageMode={isSalvageMode}
-              editable={Boolean(editableImages && !isSalvageMode)}
+              auditMode={auditMode}
+              editable={Boolean((editableImages || editableCopy) && !isSalvageMode)}
               onPostSaved={() => onSkuChange?.()}
             />
 
-            {sku?.id && !isSalvageMode && (
+            {!auditMode && sku?.id && !isSalvageMode && (
               <JdGraphicPromptWorkspaceCard
                 skuId={sku.id}
                 contentId={activePost?.id}
@@ -573,6 +593,7 @@ export const JdGraphicRightPane: React.FC<JdGraphicRightPaneProps> = ({
           </>
         )}
       </div>
+      {rightBottomBar}
     </Col>
   );
 };

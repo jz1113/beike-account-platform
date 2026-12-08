@@ -894,6 +894,11 @@ func sortedSetKeys(set map[string]struct{}) []string {
 
 // GetJdVisualAssetStats 统计全量视觉资产库概览与覆盖三级类目列表。
 func (s *Store) GetJdVisualAssetStats() (model.JdVisualAssetStats, error) {
+	stats, _, err := s.getJdVisualAssetStatsWithUsage()
+	return stats, err
+}
+
+func (s *Store) getJdVisualAssetStatsWithUsage() (model.JdVisualAssetStats, JdVisualAssetUsageSummary, error) {
 	stats := model.JdVisualAssetStats{
 		PosePools:          make(map[string]int),
 		Categories:         make([]string, 0),
@@ -905,10 +910,12 @@ func (s *Store) GetJdVisualAssetStats() (model.JdVisualAssetStats, error) {
 		RuleLightingTags:   make([]string, 0),
 		ColorBuckets:       make([]string, 0),
 		CameraFocalLengths: make([]string, 0),
+		HotThreshold:       3,
 	}
+	usageSummary, _ := s.GetJdVisualAssetUsageSummary(0)
 	rows, err := s.db.Query(`SELECT asset_uid, asset_kind, slot, cat_l3, enabled, meta_json FROM jd_visual_assets`)
 	if err != nil {
-		return stats, err
+		return stats, usageSummary, err
 	}
 	defer rows.Close()
 
@@ -922,21 +929,26 @@ func (s *Store) GetJdVisualAssetStats() (model.JdVisualAssetStats, error) {
 	colorBucketSet := make(map[string]struct{})
 	focalSet := make(map[string]struct{})
 	sceneGroupSet := make(map[string]struct{})
+	activeSceneGroupSet := make(map[string]struct{})
+	usedNonZeroSum := 0
+	usedNonZeroDenom := 0
 
 	for rows.Next() {
 		var uid, kind, slot, catL3, metaJSON string
 		var enabled int
 		if sErr := rows.Scan(&uid, &kind, &slot, &catL3, &enabled, &metaJSON); sErr != nil {
-			return stats, sErr
+			return stats, usageSummary, sErr
 		}
 		stats.Total++
 		if enabled != 0 {
 			stats.EnabledCount++
 		}
 		meta := unmarshalVisualMeta(metaJSON)
-		if strings.EqualFold(jsonMapString(meta, "asset_status"), "needs_adjust") {
+		isNeedsAdjust := strings.EqualFold(jsonMapString(meta, "asset_status"), "needs_adjust")
+		if isNeedsAdjust {
 			stats.NeedsAdjustCount++
 		}
+		isActiveEnabled := enabled != 0 && !isNeedsAdjust
 		switch kind {
 		case model.JdVisualAssetKindPoseSingle:
 			stats.PoseCount++
@@ -947,6 +959,16 @@ func (s *Store) GetJdVisualAssetStats() (model.JdVisualAssetStats, error) {
 				pp = derivePosePoolFallback(&tmpIt, meta)
 			}
 			stats.PosePools[pp]++
+			if isActiveEnabled {
+				cnt := usageSummary.AssetCounts[uid]
+				if cnt > 0 {
+					stats.PoseUsedCount++
+					usedNonZeroSum += cnt
+					usedNonZeroDenom++
+				} else {
+					stats.PoseUnusedCount++
+				}
+			}
 		case model.JdVisualAssetKindEnvSheet:
 			stats.EnvCount++
 			addVisualAssetCategories(envCatSet, catL3, meta)
@@ -965,6 +987,16 @@ func (s *Store) GetJdVisualAssetStats() (model.JdVisualAssetStats, error) {
 			}
 			if sg != "" {
 				sceneGroupSet[sg] = struct{}{}
+				if isActiveEnabled {
+					activeSceneGroupSet[sg] = struct{}{}
+				}
+			}
+			if isActiveEnabled {
+				if usageSummary.AssetCounts[uid] > 0 {
+					stats.EnvUsedCount++
+				} else {
+					stats.EnvUnusedCount++
+				}
 			}
 		case model.JdVisualAssetKindColorHarmony:
 			stats.ColorCount++
@@ -1002,6 +1034,21 @@ func (s *Store) GetJdVisualAssetStats() (model.JdVisualAssetStats, error) {
 		}
 		addVisualAssetCategories(catSet, catL3, meta)
 	}
+	for sg := range activeSceneGroupSet {
+		cnt := usageSummary.SceneGroupCounts[sg]
+		if cnt > 0 {
+			stats.SceneGroupUsedCount++
+			usedNonZeroSum += cnt
+			usedNonZeroDenom++
+		} else {
+			stats.SceneGroupUnusedCount++
+		}
+	}
+	if usedNonZeroDenom > 0 {
+		if thr := (usedNonZeroSum * 3) / (usedNonZeroDenom * 2); thr > stats.HotThreshold {
+			stats.HotThreshold = thr
+		}
+	}
 	stats.SceneGroupCount = len(sceneGroupSet)
 	stats.Categories = sortedSetKeys(catSet)
 	stats.PoseCategories = sortedSetKeys(poseCatSet)
@@ -1020,12 +1067,12 @@ func (s *Store) GetJdVisualAssetStats() (model.JdVisualAssetStats, error) {
 		}
 		return stats.CameraFocalLengths[i] < stats.CameraFocalLengths[j]
 	})
-	return stats, nil
+	return stats, usageSummary, nil
 }
 
 // ListJdVisualAssets 按条件筛选视觉资产，同时返回全量统计 stats。
 func (s *Store) ListJdVisualAssets(filter model.JdVisualAssetFilter) ([]model.JdVisualAssetItem, model.JdVisualAssetStats, error) {
-	stats, err := s.GetJdVisualAssetStats()
+	stats, usageSummary, err := s.getJdVisualAssetStatsWithUsage()
 	if err != nil {
 		return nil, stats, err
 	}
@@ -1091,11 +1138,44 @@ func (s *Store) ListJdVisualAssets(filter model.JdVisualAssetFilter) ([]model.Jd
 	spaceEnvFilter := strings.ToLower(strings.TrimSpace(filter.SpaceEnv))
 	seasonTagFilter := strings.ToLower(strings.TrimSpace(filter.SeasonTag))
 	assetStatusFilter := strings.ToLower(strings.TrimSpace(filter.AssetStatus))
+	usageFilter := strings.ToLower(strings.TrimSpace(filter.UsageFilter))
 	items := make([]model.JdVisualAssetItem, 0)
 	for rows.Next() {
 		it, sErr := scanJdVisualAsset(rows)
 		if sErr != nil {
 			return nil, stats, sErr
+		}
+		it.UsageCount = usageSummary.AssetCounts[it.AssetUID]
+		it.Recent7dUsageCount = usageSummary.AssetRecent7d[it.AssetUID]
+		it.LastUsedAt = usageSummary.AssetLastUsed[it.AssetUID]
+		effectiveUsageCount := it.UsageCount
+		if strings.EqualFold(it.AssetKind, model.JdVisualAssetKindEnvSheet) {
+			if sg := resolveEnvItemSceneGroupID(it); sg != "" {
+				it.GroupUsageCount = usageSummary.SceneGroupCounts[sg]
+				effectiveUsageCount = it.GroupUsageCount
+				if it.Recent7dUsageCount == 0 && usageSummary.SceneGroupRecent7d[sg] > 0 {
+					it.Recent7dUsageCount = usageSummary.SceneGroupRecent7d[sg]
+				}
+				if it.LastUsedAt == 0 && usageSummary.SceneGroupLastUsed[sg] > 0 {
+					it.LastUsedAt = usageSummary.SceneGroupLastUsed[sg]
+				}
+			}
+		}
+		if usageFilter != "" && usageFilter != "all" {
+			switch usageFilter {
+			case "unused":
+				if effectiveUsageCount != 0 {
+					continue
+				}
+			case "used":
+				if effectiveUsageCount <= 0 {
+					continue
+				}
+			case "hot":
+				if effectiveUsageCount < stats.HotThreshold {
+					continue
+				}
+			}
 		}
 		if posePoolFilter != "" && posePoolFilter != "ALL" && !strings.EqualFold(it.PosePool, posePoolFilter) {
 			continue
@@ -1599,6 +1679,7 @@ func (s *Store) PurgeAllJdVisualAssets() (int64, error) {
 			_ = os.RemoveAll(subDir)
 		}
 	}
+	_ = os.Remove(filepath.Join(baseRoot, "category_shot_recipes.json"))
 
 	s.PurgeAllJdOrchestrateCaches()
 
@@ -1648,6 +1729,7 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 				AssetUID:           it.AssetUID,
 				Title:              jsonMapString(meta, "title"),
 				Slot:               it.Slot,
+				Placement:          jsonMapString(meta, "placement"),
 				BodyZone:           jsonMapString(meta, "body_zone"),
 				ShotScale:          jsonMapString(meta, "shot_scale"),
 				CameraPitch:        jsonMapString(meta, "camera_pitch"),
@@ -1659,6 +1741,8 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 				PosePool:           it.PosePool,
 				PoseCategory:       jsonMapString(meta, "pose_category"),
 				StrictCatOnly:      jsonMapBool(meta, "strict_cat_only"),
+				IsShapeArchetype:   jsonMapBool(meta, "is_shape_archetype"),
+				ShapeArchetype:     jsonMapString(meta, "shape_archetype"),
 				AssetStatus:        it.AssetStatus,
 				AgeGroup:           jsonMapString(meta, "age_group"),
 				HasBackPose:        it.HasBackPose,
@@ -1669,12 +1753,25 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 				HandGesture:        jsonMapString(meta, "hand_gesture"),
 				PropTag:            jsonMapString(meta, "prop_tag"),
 				PropGenericDesc:    jsonMapString(meta, "prop_generic_desc"),
+				AccessoryTags:      jsonMapStringSlice(meta, "accessory_tags"),
+				AccessoryDescCN:    jsonMapString(meta, "accessory_desc_cn"),
 				ExpressionCue:      jsonMapString(meta, "expression_cue"),
 				MicroActionCue:     jsonMapString(meta, "micro_action_cue"),
 				RequiresSeating:    jsonMapBool(meta, "requires_seating"),
 				HasBakedBench:      jsonMapBool(meta, "has_baked_bench"),
+				StyleVibe:          jsonMapString(meta, "style_vibe"),
+				CameraHeightMode:   jsonMapString(meta, "camera_height_mode"),
+				ContactPhysicsCN:   jsonMapString(meta, "contact_physics_cn"),
+				ScaleAnchorCN:      jsonMapString(meta, "scale_anchor_cn"),
+				CandidMicroExprCN:  jsonMapString(meta, "candid_micro_expr_cn"),
+				ThirdsAnchor:       jsonMapString(meta, "thirds_anchor"),
+				SubjectHeightRatio: jsonMapFloat(meta, "subject_height_ratio"),
+				HeadroomRatio:      jsonMapFloat(meta, "headroom_ratio"),
+				CompositionCN:      jsonMapString(meta, "composition_cn"),
 				SceneTags:          meta["scene_tags"],
 				ActionPromptCN:     actionPrompt,
+				PassCount:          it.PassCount,
+				RejectCount:        it.RejectCount,
 				FilePath:           it.FilePath,
 				FileURL:            it.FileURL,
 			})
@@ -1701,16 +1798,22 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 				LightingTag:        it.LightingTag,
 				EnvVariant:         it.EnvVariant,
 				SpaceType:          jsonMapString(meta, "space_type"),
+				Placement:          jsonMapString(meta, "placement"),
 				SceneUsage:         it.SceneUsage,
 				SpaceEnv:           it.SpaceEnv,
 				CarrierType:        jsonMapString(meta, "carrier_type"),
+				SubSurface:         jsonMapString(meta, "sub_surface"),
+				StyleVibe:          jsonMapString(meta, "style_vibe"),
+				CameraHeightMode:   jsonMapString(meta, "camera_height_mode"),
+				FloorY:             jsonMapFloat(meta, "floor_y"),
+				CompositionCN:      jsonMapString(meta, "composition_cn"),
 				SeasonTag:          it.SeasonTag,
 				AssetStatus:        it.AssetStatus,
 				CameraPitch:        jsonMapString(meta, "camera_pitch"),
-				DHash:               jsonMapString(meta, "dhash"),
-				GreenFoliageRatio:   jsonMapFloat(meta, "green_foliage_ratio"),
+				DHash:              jsonMapString(meta, "dhash"),
+				GreenFoliageRatio:  jsonMapFloat(meta, "green_foliage_ratio"),
 				HasGreenFoliageStat: jsonMapBool(meta, "has_green_foliage_stat") || (meta != nil && meta["green_foliage_ratio"] != nil),
-				IsIndoor:            jsonMapBoolPtr(meta, "is_indoor"),
+				IsIndoor:           jsonMapBoolPtr(meta, "is_indoor"),
 				HasSeating:         jsonMapBoolPtr(meta, "has_seating"),
 				SceneTags:          meta["scene_tags"],
 				BodyZone:           jsonMapString(meta, "body_zone"),
@@ -1724,6 +1827,8 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 				EnvPromptCN:        envPrompt,
 				EnvVisualFacts:     jsonMapString(meta, "env_visual_facts"),
 				DisallowSeated:     jsonMapBoolPtr(meta, "disallow_seated"),
+				PassCount:          it.PassCount,
+				RejectCount:        it.RejectCount,
 				FilePath:           it.FilePath,
 				FileURL:            it.FileURL,
 			})
@@ -1809,6 +1914,36 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 							single["file_url"] = it.FileURL
 						}
 					}
+					if jsonMapString(single, "prompt_anchor") == "" {
+						paParts := make([]string, 0, 4)
+						if ap := strings.TrimSpace(jsonMapString(single, "distilled_appearance_cn")); ap != "" {
+							paParts = append(paParts, strings.TrimRight(ap, "。 "))
+						} else {
+							ageS := strings.TrimSpace(jsonMapString(single, "age"))
+							gS := strings.ToLower(strings.TrimSpace(jsonMapString(single, "gender")))
+							gLabel := "东亚女性素人"
+							if gS == "male" || gS == "男" {
+								gLabel = "东亚男性素人"
+							}
+							if ageS != "" {
+								paParts = append(paParts, ageS+gLabel)
+							} else {
+								paParts = append(paParts, gLabel)
+							}
+							if fb := strings.TrimSpace(jsonMapString(single, "face_bone")); fb != "" {
+								paParts = append(paParts, fb)
+							}
+							if hr := strings.TrimSpace(jsonMapString(single, "hair")); hr != "" {
+								paParts = append(paParts, hr)
+							}
+						}
+						if ex := strings.TrimSpace(jsonMapString(single, "expression")); ex != "" {
+							paParts = append(paParts, ex)
+						}
+						if len(paParts) > 0 {
+							single["prompt_anchor"] = strings.Join(paParts, "，")
+						}
+					}
 					snap.PersonaCards = append(snap.PersonaCards, single)
 				}
 			} else {
@@ -1869,6 +2004,33 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 	dir := s.JdVisualAssetsDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
+	}
+	recipesPath := filepath.Join(dir, "category_shot_recipes.json")
+	if rawRec, rErr := os.ReadFile(recipesPath); rErr == nil && len(rawRec) > 0 {
+		var recipes map[string]any
+		if json.Unmarshal(rawRec, &recipes) == nil && len(recipes) > 0 {
+			snap.CategoryShotRecipes = recipes
+		}
+	}
+	isV7Snap := len(snap.CategoryShotRecipes) > 0
+	if !isV7Snap {
+		for _, p := range snap.Poses {
+			if p.PoseCategory == "handheld_closeup" || p.PoseCategory == "still_layout" || p.PoseCategory == "floor_layout" || p.IsShapeArchetype {
+				isV7Snap = true
+				break
+			}
+		}
+	}
+	if !isV7Snap {
+		for _, e := range snap.EnvSheets {
+			if e.CarrierType == "floor_surface" {
+				isV7Snap = true
+				break
+			}
+		}
+	}
+	if isV7Snap {
+		snap.SchemaVersion = "7.2.0"
 	}
 	payload, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
@@ -1947,6 +2109,44 @@ func jsonMapFloat(m map[string]any, key string) float64 {
 		return float64(val)
 	default:
 		return 0
+	}
+}
+
+func jsonMapStringSlice(m map[string]any, key string) []string {
+	if m == nil {
+		return nil
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return nil
+	}
+	switch arr := v.(type) {
+	case []string:
+		out := make([]string, 0, len(arr))
+		for _, item := range arr {
+			if s := strings.TrimSpace(item); s != "" {
+				out = append(out, s)
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(arr))
+		for _, item := range arr {
+			if s, ok := item.(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					out = append(out, trimmed)
+				}
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	default:
+		return nil
 	}
 }
 

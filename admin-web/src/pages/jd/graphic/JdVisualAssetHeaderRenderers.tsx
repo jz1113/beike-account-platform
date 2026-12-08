@@ -30,6 +30,7 @@ export const JdVisualAssetCardHeader: React.FC<
   JdVisualAssetCardHeaderProps
 > = ({ item, title, meta }) => {
   const { token } = theme.useToken();
+  const headerHeight = item.assetKind === 'pose_single' ? 208 : 192;
 
   if (item.assetKind === 'camera_card' || item.assetKind === 'lighting_rule') {
     const isLight = item.assetKind === 'lighting_rule';
@@ -91,7 +92,7 @@ export const JdVisualAssetCardHeader: React.FC<
     return (
       <div
         style={{
-          height: 184,
+          height: headerHeight,
           borderRadius: 8,
           padding: 12,
           background: token.colorFillQuaternary,
@@ -150,6 +151,69 @@ export const JdVisualAssetCardHeader: React.FC<
     );
   }
 
+  const isPersona = item.assetKind === 'persona_card';
+  const isPersonaPromptOnly =
+    isPersona &&
+    (Boolean(item.promptOnly ?? item.prompt_only ?? meta?.prompt_only) ||
+      !item.fileUrl);
+
+  if (item.fileUrl && !isPersonaPromptOnly) {
+    const versionedFileUrl = item.updatedAt
+      ? `${item.fileUrl}${item.fileUrl.includes('?') ? '&' : '?'}v=${item.updatedAt}`
+      : item.fileUrl;
+    const isColor = item.assetKind === 'color_harmony';
+    if (isColor) {
+      return (
+        <div
+          style={{
+            position: 'relative',
+            width: '100%',
+            aspectRatio: '4 / 3',
+            borderRadius: 8,
+            overflow: 'hidden',
+            background: '#f7f7f5',
+            border: `1px solid ${token.colorBorderSecondary}`,
+          }}
+        >
+          <JdGridPreviewImage
+            rawUrl={versionedFileUrl}
+            alt={title}
+            width="100%"
+            height="100%"
+            style={{
+              position: 'absolute',
+              inset: 0,
+              objectFit: 'cover',
+              background: '#f7f7f5',
+            }}
+          />
+        </div>
+      );
+    }
+    return (
+      <div
+        style={{
+          height: headerHeight,
+          borderRadius: 8,
+          overflow: 'hidden',
+          background: '#ffffff',
+          border: `1px solid ${token.colorBorderSecondary}`,
+        }}
+      >
+        <JdGridPreviewImage
+          rawUrl={versionedFileUrl}
+          alt={title}
+          width="100%"
+          height={headerHeight}
+          style={{
+            objectFit: 'contain',
+            background: '#ffffff',
+          }}
+        />
+      </div>
+    );
+  }
+
   if (item.assetKind === 'color_harmony') {
     const ruleMeta =
       meta &&
@@ -174,7 +238,7 @@ export const JdVisualAssetCardHeader: React.FC<
     return (
       <div
         style={{
-          height: 184,
+          height: headerHeight,
           borderRadius: 8,
           padding: 10,
           background: token.colorFillQuaternary,
@@ -274,40 +338,6 @@ export const JdVisualAssetCardHeader: React.FC<
     );
   }
 
-  const isPersona = item.assetKind === 'persona_card';
-  const isPersonaPromptOnly =
-    isPersona &&
-    (Boolean(item.promptOnly ?? item.prompt_only ?? meta?.prompt_only) ||
-      !item.fileUrl);
-
-  if (item.fileUrl && !isPersonaPromptOnly) {
-    const versionedFileUrl = item.updatedAt
-      ? `${item.fileUrl}${item.fileUrl.includes('?') ? '&' : '?'}v=${item.updatedAt}`
-      : item.fileUrl;
-    return (
-      <div
-        style={{
-          height: 184,
-          borderRadius: 8,
-          overflow: 'hidden',
-          background: '#ffffff',
-          border: `1px solid ${token.colorBorderSecondary}`,
-        }}
-      >
-        <JdGridPreviewImage
-          rawUrl={versionedFileUrl}
-          alt={title}
-          width="100%"
-          height={184}
-          style={{
-            objectFit: 'contain',
-            background: '#ffffff',
-          }}
-        />
-      </div>
-    );
-  }
-
   if (isPersona) {
     const genderText =
       formatGenderLabel(readStringField(meta, 'gender') || item.gender) || '-';
@@ -357,7 +387,7 @@ export const JdVisualAssetCardHeader: React.FC<
   return (
     <div
       style={{
-        height: 184,
+        height: headerHeight,
         borderRadius: 8,
         padding: 12,
         background: token.colorFillQuaternary,

@@ -64,7 +64,13 @@ export function appendVisualAssetVersion(
   rawUrl?: string,
   versionToken?: string | number,
 ): string {
-  const url = (rawUrl || '').trim();
+  let url = (rawUrl || '').trim();
+  if (
+    url?.includes('_viewfinder_v2.') &&
+    !/[?&](?:vf=3|layout=vf2)(?:&|$)/.test(url)
+  ) {
+    url = `${url}${url.includes('?') ? '&' : '?'}layout=vf2`;
+  }
   if (!url?.startsWith('/api/jd/graphic/visual-assets/')) {
     return url;
   }
@@ -96,6 +102,12 @@ export function getRouteBadgeMeta(routeMode?: string): {
   color: string;
 } {
   const mode = (routeMode || '').toLowerCase();
+  if (mode.includes('9ref')) {
+    return { label: '九图精控', color: 'blue' };
+  }
+  if (mode.includes('5ref')) {
+    return { label: '五图精控', color: 'geekblue' };
+  }
   if (mode.includes('4ref')) {
     return { label: '四图精控', color: 'green' };
   }
@@ -124,6 +136,13 @@ export interface JdSkuVisualRecipeCardProps {
   enabled?: boolean;
   embedded?: boolean;
   readonly?: boolean;
+  /** 审核左栏极简紧凑模式：整合生成多视图与纯图片参考配方 4 宫格 */
+  compactAudit?: boolean;
+  /** 审核模式下整合进同一参考素材卡顶部的紧凑生成多视图 */
+  auditMultiview?: {
+    url?: string;
+    hasBack?: boolean;
+  };
   onOpenAssetLibrary: (kind?: string) => void;
 }
 
@@ -144,6 +163,8 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
   enabled = true,
   embedded = false,
   readonly = false,
+  compactAudit = false,
+  auditMultiview,
   onOpenAssetLibrary,
 }) => {
   const { token } = theme.useToken();
@@ -153,7 +174,7 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
   const [personaModalOpen, setPersonaModalOpen] = useState(false);
   const [poseViewMode, setPoseViewMode] = useState<
     'viewfinder' | 'recomposed' | 'zoomed_env'
-  >('viewfinder');
+  >(compactAudit ? 'zoomed_env' : 'viewfinder');
   const [localEnvMode, setLocalEnvMode] = useState<'multi_angle' | 'single'>(
     'multi_angle',
   );
@@ -456,10 +477,35 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
     Boolean(s.recomposedPoseUrl || s.zoomedEnvUrl),
   );
 
+  const hasZoomedOrEnvAssets = shotsPlan.some((s) =>
+    Boolean(s.zoomedEnvUrl || s.envUrl),
+  );
+
   const effectivePoseViewMode: 'viewfinder' | 'recomposed' | 'zoomed_env' =
     !hasViewfinderAssets && poseViewMode === 'viewfinder'
       ? 'recomposed'
-      : poseViewMode;
+      : !hasZoomedOrEnvAssets && poseViewMode === 'zoomed_env'
+        ? 'recomposed'
+        : poseViewMode;
+
+  const rawPersonaAnchorUrl = (
+    data?.persona_anchor_url ||
+    data?.personaAnchorUrl ||
+    ''
+  ).trim();
+  const compactPersonaImageUrl = isObjectMode
+    ? ''
+    : rawPersonaAnchorUrl
+      ? appendVisualAssetVersion(rawPersonaAnchorUrl, recipeAssetVersion)
+      : personaUrl &&
+          !personaPromptOnly &&
+          !readStringField(
+            personaCard as Record<string, unknown> | null,
+            'id',
+            'asset_uid',
+          ).includes('PERSONA-DYN-')
+        ? personaUrl
+        : '';
 
   const cameraPlanRawUrls = useMemo(
     () =>
@@ -480,16 +526,407 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
     [shotsPlan, recipeAssetVersion, effectivePoseViewMode],
   );
 
+  const showCompactMultiviewSection = Boolean(
+    auditMultiview?.url || compactPersonaImageUrl,
+  );
+
   return (
     <>
       <div
         style={{
-          borderRadius: embedded ? 8 : 10,
-          padding: embedded ? '10px 12px' : '12px 14px',
+          borderRadius: 10,
+          padding: compactAudit ? '10px 12px' : embedded ? '10px 12px' : '12px 14px',
           border: `1px solid ${token.colorBorderSecondary}`,
           background: token.colorBgContainer,
         }}
       >
+        {compactAudit ? (
+          <Flex vertical gap={10}>
+            {showCompactMultiviewSection && (
+              <div
+                style={{
+                  paddingBottom: 10,
+                  borderBottom: `1px solid ${token.colorSplit}`,
+                }}
+              >
+                <Flex
+                  justify="space-between"
+                  align="center"
+                  wrap="wrap"
+                  gap={6}
+                  style={{ marginBottom: 8 }}
+                >
+                  <Space size={6} align="center">
+                    <Text
+                      strong
+                      style={{ fontSize: 13, color: token.colorText }}
+                    >
+                      生成多视图
+                    </Text>
+                    {auditMultiview?.url && (
+                      <Tag
+                        color={auditMultiview.hasBack ? 'blue' : 'gold'}
+                        style={{ margin: 0, fontSize: 11 }}
+                      >
+                        {auditMultiview.hasBack ? '正/背已实证' : '仅正面·禁背面'}
+                      </Tag>
+                    )}
+                  </Space>
+                  {!isObjectMode && !showPendingOrchestrate && (
+                    <Button
+                      size="small"
+                      type="link"
+                      icon={<UserOutlined />}
+                      style={{ padding: 0, height: 'auto', fontSize: 11.5 }}
+                      onClick={() => setPersonaModalOpen(true)}
+                    >
+                      {personaGender || '素人档案'}
+                    </Button>
+                  )}
+                </Flex>
+
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                    gap: 8,
+                  }}
+                >
+                  {auditMultiview?.url && (
+                    <div
+                      style={{
+                        aspectRatio: '16 / 9',
+                        borderRadius: 8,
+                        overflow: 'hidden',
+                        border: `1px solid ${token.colorBorderSecondary}`,
+                        background: '#ffffff',
+                      }}
+                    >
+                      <Image
+                        src={buildJdThumbImageUrl(auditMultiview.url)}
+                        preview={{ src: buildJdImageUrl(auditMultiview.url) }}
+                        alt="生成多视图"
+                        fallback={JD_IMAGE_FALLBACK_DATA_URI}
+                        width="100%"
+                        height="100%"
+                        style={{
+                          objectFit: 'contain',
+                          display: 'block',
+                          background: '#ffffff',
+                        }}
+                      />
+                    </div>
+                  )}
+                  {compactPersonaImageUrl && (
+                    <div
+                      style={{
+                        position: 'relative',
+                        aspectRatio: '16 / 9',
+                        borderRadius: 8,
+                        overflow: 'hidden',
+                        border: `1px solid ${token.colorBorderSecondary}`,
+                        background: '#ffffff',
+                      }}
+                    >
+                      <Image
+                        src={buildJdThumbImageUrl(compactPersonaImageUrl)}
+                        preview={{
+                          src: buildJdImageUrl(compactPersonaImageUrl),
+                        }}
+                        alt="素人锁脸参考"
+                        fallback={JD_IMAGE_FALLBACK_DATA_URI}
+                        width="100%"
+                        height="100%"
+                        style={{
+                          objectFit: 'cover',
+                          display: 'block',
+                        }}
+                      />
+                      <span
+                        style={{
+                          position: 'absolute',
+                          top: 4,
+                          left: 4,
+                          padding: '1px 5px',
+                          borderRadius: 4,
+                          background: 'rgba(15, 23, 42, 0.68)',
+                          color: '#ffffff',
+                          fontSize: 10,
+                          lineHeight: '14px',
+                          pointerEvents: 'none',
+                        }}
+                      >
+                        人设
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div>
+              <Flex
+                justify="space-between"
+                align="center"
+                wrap="wrap"
+                gap={6}
+                style={{ marginBottom: 8 }}
+              >
+                <Space size={6} align="center">
+                  <Text strong style={{ fontSize: 13, color: token.colorText }}>
+                    生成参考配方
+                  </Text>
+                  {!showCompactMultiviewSection &&
+                    !isObjectMode &&
+                    !showPendingOrchestrate && (
+                      <Button
+                        size="small"
+                        type="link"
+                        icon={<UserOutlined />}
+                        style={{ padding: 0, height: 'auto', fontSize: 11.5 }}
+                        onClick={() => setPersonaModalOpen(true)}
+                      >
+                        {personaGender || '素人档案'}
+                      </Button>
+                    )}
+                </Space>
+
+                {!isLoading &&
+                  !showPendingOrchestrate &&
+                  !mmMeta.skipped &&
+                  (hasViewfinderAssets ||
+                    hasRecomposedOrZoomedAssets ||
+                    rawPosePreviewUrls.length > 0 ||
+                    rawScenePreviewUrls.length > 0) && (
+                    <Segmented
+                      size="small"
+                      value={effectivePoseViewMode}
+                      onChange={(v) =>
+                        setPoseViewMode(
+                          v as 'viewfinder' | 'recomposed' | 'zoomed_env',
+                        )
+                      }
+                      options={
+                        hasViewfinderAssets
+                          ? [
+                              { label: '场景空镜', value: 'zoomed_env' },
+                              { label: '动作线稿', value: 'recomposed' },
+                              { label: '相机取景', value: 'viewfinder' },
+                            ]
+                          : [
+                              { label: '场景空镜', value: 'zoomed_env' },
+                              { label: '动作线稿', value: 'recomposed' },
+                            ]
+                      }
+                    />
+                  )}
+              </Flex>
+
+              {isLoading ? (
+                <Skeleton active paragraph={{ rows: 2 }} title={false} />
+              ) : showPendingOrchestrate ? (
+                <div
+                  style={{
+                    padding: '12px 10px',
+                    borderRadius: 8,
+                    border: `1px dashed ${token.colorBorder}`,
+                    background: token.colorFillQuaternary,
+                    textAlign: 'center',
+                    fontSize: 12,
+                    color: token.colorTextTertiary,
+                  }}
+                >
+                  待执行 Prompt 编排
+                </div>
+              ) : mmMeta.skipped ? (
+                <Alert
+                  type="warning"
+                  showIcon
+                  title="已跳过（缺匹配场景/资产）"
+                  description={
+                    <Text style={{ fontSize: 11.5 }}>
+                      {mmMeta.skipReason || '当前商品场景未匹配'}
+                    </Text>
+                  }
+                />
+              ) : shotsPlan.length > 0 ? (
+                <JdImagePreviewGroup rawUrls={cameraPlanRawUrls}>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+                      gap: 6,
+                    }}
+                  >
+                    {shotsPlan.slice(0, 4).map((shot) => {
+                      const rawCardPlanUrl =
+                        effectivePoseViewMode === 'viewfinder'
+                          ? shot.viewfinderUrl ||
+                            shot.recomposedPoseUrl ||
+                            shot.poseUrl
+                          : effectivePoseViewMode === 'recomposed'
+                            ? shot.recomposedPoseUrl || shot.poseUrl
+                            : shot.zoomedEnvUrl || shot.envUrl;
+                      return (
+                        <div
+                          key={`shot-plan-${shot.shotIndex}-${shot.poseUid || 'empty'}`}
+                          style={{
+                            position: 'relative',
+                            aspectRatio: '768 / 1336',
+                            borderRadius: 8,
+                            overflow: 'hidden',
+                            border: `1px solid ${token.colorBorderSecondary}`,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            background:
+                              effectivePoseViewMode === 'viewfinder'
+                                ? '#000000'
+                                : token.colorFillQuaternary,
+                          }}
+                        >
+                          {effectivePoseViewMode === 'viewfinder' ? (
+                            rawCardPlanUrl ? (
+                              <JdGridPreviewImage
+                                rawUrl={appendVisualAssetVersion(
+                                  rawCardPlanUrl,
+                                  recipeAssetVersion,
+                                )}
+                                priority="low"
+                                alt={`参考图-${shot.shotIndex}`}
+                                width="100%"
+                                height="100%"
+                                style={{
+                                  objectFit: 'cover',
+                                  objectPosition: 'center 63.41%',
+                                  background: '#000000',
+                                }}
+                              />
+                            ) : (
+                              <Flex
+                                align="center"
+                                justify="center"
+                                style={{
+                                  width: '100%',
+                                  height: '100%',
+                                  color: token.colorTextTertiary,
+                                  fontSize: 14,
+                                }}
+                              >
+                                <PictureOutlined />
+                              </Flex>
+                            )
+                          ) : (
+                            <>
+                              <div
+                                style={{
+                                  width: '100%',
+                                  aspectRatio: '3 / 4',
+                                  flexShrink: 0,
+                                  overflow: 'hidden',
+                                  background: '#ffffff',
+                                }}
+                              >
+                                {rawCardPlanUrl ? (
+                                  <JdGridPreviewImage
+                                    rawUrl={appendVisualAssetVersion(
+                                      rawCardPlanUrl,
+                                      recipeAssetVersion,
+                                    )}
+                                    priority="low"
+                                    alt={`参考图-${shot.shotIndex}`}
+                                    width="100%"
+                                    height="100%"
+                                    style={{
+                                      objectFit:
+                                        effectivePoseViewMode === 'zoomed_env'
+                                          ? 'cover'
+                                          : 'contain',
+                                      background: '#ffffff',
+                                      filter:
+                                        effectivePoseViewMode === 'recomposed'
+                                          ? 'contrast(1.25)'
+                                          : undefined,
+                                    }}
+                                  />
+                                ) : (
+                                  <Flex
+                                    align="center"
+                                    justify="center"
+                                    style={{
+                                      width: '100%',
+                                      height: '100%',
+                                      color: token.colorTextTertiary,
+                                      fontSize: 14,
+                                    }}
+                                  >
+                                    <PictureOutlined />
+                                  </Flex>
+                                )}
+                              </div>
+                              <div
+                                style={{
+                                  flex: 1,
+                                  minHeight: 0,
+                                  padding: '0 4px',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  background: token.colorFillQuaternary,
+                                  borderTop: `1px solid ${token.colorBorderSecondary}`,
+                                }}
+                              >
+                                <span
+                                  style={{
+                                    fontSize: 10.5,
+                                    fontWeight: 500,
+                                    color: token.colorTextSecondary,
+                                    whiteSpace: 'nowrap',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    maxWidth: '100%',
+                                  }}
+                                >
+                                  {[
+                                    shot.zoomFactor,
+                                    shot.shotScaleLabel ||
+                                      shot.focalEquiv?.split(' ')[0],
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ') || `镜头 ${shot.shotIndex}`}
+                                </span>
+                              </div>
+                            </>
+                          )}
+                          <span
+                            style={{
+                              position: 'absolute',
+                              top: 4,
+                              left: 4,
+                              width: 18,
+                              height: 18,
+                              borderRadius: 999,
+                              background: 'rgba(15, 23, 42, 0.68)',
+                              color: '#ffffff',
+                              fontSize: 11,
+                              fontWeight: 600,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              pointerEvents: 'none',
+                            }}
+                          >
+                            {shot.shotIndex}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </JdImagePreviewGroup>
+              ) : null}
+            </div>
+          </Flex>
+        ) : (
+          <>
         {/* 顶栏 */}
         <Flex
           justify="space-between"
@@ -498,15 +935,17 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
           gap={6}
           style={{ marginBottom: 10 }}
         >
-          <Text
-            strong
-            style={{
-              fontSize: embedded ? 13 : 13.5,
-              color: token.colorText,
-            }}
-          >
-            生成参考资产配方
-          </Text>
+          <Space size={6} wrap align="center">
+            <Text
+              strong
+              style={{
+                fontSize: embedded ? 13 : 13.5,
+                color: token.colorText,
+              }}
+            >
+              生成参考资产配方
+            </Text>
+          </Space>
 
           <Space size={6} wrap>
             {!readonly && !isSavedRecipe && (
@@ -799,13 +1238,13 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                         </div>
                       </Tooltip>
                     ) : (
-                      <Text type="secondary" style={{ fontSize: 11 }}>
-                        自然素人骨相 · 半身实景定妆后锁紧致人脸锚点跨镜复用
-                      </Text>
-                    )}
-                  </Flex>
+                    <Text type="secondary" style={{ fontSize: 11 }}>
+                      自然素人骨相 · 半身实景定妆后锁紧致人脸锚点跨镜复用
+                    </Text>
+                  )}
                 </Flex>
-              </div>
+              </Flex>
+            </div>
             )}
 
             {/* ③ 苹果相机取景与四镜参考配方（精简合并视图：相机取景 | 动作线稿 | 场景空镜） */}
@@ -818,53 +1257,53 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                 style={{ marginBottom: 6 }}
               >
                 <Space size={6} wrap>
-                  <CameraOutlined
-                    style={{ fontSize: 12, color: token.colorPrimary }}
-                  />
-                  <Text
-                    strong
-                    style={{ fontSize: 11.5, color: token.colorTextSecondary }}
-                  >
-                    ③ 苹果相机取景与四镜参考配方
-                  </Text>
-                  {envDisplayTitle && (
-                    <Tooltip title={envDisplayTitle}>
-                      <Text
-                        type="secondary"
-                        ellipsis
-                        style={{ fontSize: 11, maxWidth: 200 }}
-                      >
-                        · {envDisplayTitle}
-                      </Text>
-                    </Tooltip>
+                    <CameraOutlined
+                      style={{ fontSize: 12, color: token.colorPrimary }}
+                    />
+                    <Text
+                      strong
+                      style={{ fontSize: 11.5, color: token.colorTextSecondary }}
+                    >
+                      ③ 苹果相机取景与四镜参考配方
+                    </Text>
+                    {envDisplayTitle && (
+                      <Tooltip title={envDisplayTitle}>
+                        <Text
+                          type="secondary"
+                          ellipsis
+                          style={{ fontSize: 11, maxWidth: 200 }}
+                        >
+                          · {envDisplayTitle}
+                        </Text>
+                      </Tooltip>
+                    )}
+                  </Space>
+                  {(hasViewfinderAssets ||
+                    hasRecomposedOrZoomedAssets ||
+                    rawPosePreviewUrls.length > 0 ||
+                    rawScenePreviewUrls.length > 0) && (
+                    <Segmented
+                      size="small"
+                      value={effectivePoseViewMode}
+                      onChange={(v) =>
+                        setPoseViewMode(
+                          v as 'viewfinder' | 'recomposed' | 'zoomed_env',
+                        )
+                      }
+                      options={
+                        hasViewfinderAssets
+                          ? [
+                              { label: '相机取景', value: 'viewfinder' },
+                              { label: '动作线稿', value: 'recomposed' },
+                              { label: '场景空镜', value: 'zoomed_env' },
+                            ]
+                          : [
+                              { label: '动作线稿', value: 'recomposed' },
+                              { label: '场景空镜', value: 'zoomed_env' },
+                            ]
+                      }
+                    />
                   )}
-                </Space>
-                {(hasViewfinderAssets ||
-                  hasRecomposedOrZoomedAssets ||
-                  rawPosePreviewUrls.length > 0 ||
-                  rawScenePreviewUrls.length > 0) && (
-                  <Segmented
-                    size="small"
-                    value={effectivePoseViewMode}
-                    onChange={(v) =>
-                      setPoseViewMode(
-                        v as 'viewfinder' | 'recomposed' | 'zoomed_env',
-                      )
-                    }
-                    options={
-                      hasViewfinderAssets
-                        ? [
-                            { label: '相机取景', value: 'viewfinder' },
-                            { label: '动作线稿', value: 'recomposed' },
-                            { label: '场景空镜', value: 'zoomed_env' },
-                          ]
-                        : [
-                            { label: '动作线稿', value: 'recomposed' },
-                            { label: '场景空镜', value: 'zoomed_env' },
-                          ]
-                    }
-                  />
-                )}
               </Flex>
 
               {shotsPlan.length > 0 ? (
@@ -1006,60 +1445,143 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                           >
                             <div
                               style={{
-                                aspectRatio:
-                                  effectivePoseViewMode === 'viewfinder'
-                                    ? '768 / 1664'
-                                    : '3 / 4',
-                                borderRadius:
-                                  effectivePoseViewMode === 'viewfinder' ? 10 : 6,
+                                aspectRatio: '768 / 1336',
+                                borderRadius: 10,
                                 overflow: 'hidden',
                                 border: `1px solid ${token.colorBorderSecondary}`,
                                 background:
                                   effectivePoseViewMode === 'viewfinder'
                                     ? '#000000'
-                                    : '#ffffff',
+                                    : token.colorFillQuaternary,
                                 display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
+                                flexDirection: 'column',
                               }}
                             >
-                              {rawCardPlanUrl ? (
-                                <JdGridPreviewImage
-                                  rawUrl={appendVisualAssetVersion(
-                                    rawCardPlanUrl,
-                                    recipeAssetVersion,
-                                  )}
-                                  alt={`相机构图-${shot.shotIndex}-${shot.shotLabel}`}
-                                  width="100%"
-                                  height="100%"
-                                  style={{
-                                    objectFit:
-                                      effectivePoseViewMode === 'zoomed_env'
-                                        ? 'cover'
-                                        : 'contain',
-                                    background:
-                                      effectivePoseViewMode === 'viewfinder'
-                                        ? '#000000'
-                                        : '#ffffff',
-                                  }}
-                                />
+                              {effectivePoseViewMode === 'viewfinder' ? (
+                                rawCardPlanUrl ? (
+                                  <JdGridPreviewImage
+                                    rawUrl={appendVisualAssetVersion(
+                                      rawCardPlanUrl,
+                                      recipeAssetVersion,
+                                    )}
+                                    priority="low"
+                                    alt={`相机构图-${shot.shotIndex}-${shot.shotLabel}`}
+                                    width="100%"
+                                    height="100%"
+                                    style={{
+                                      objectFit: 'cover',
+                                      objectPosition: 'center 63.41%',
+                                      background: '#000000',
+                                    }}
+                                  />
+                                ) : (
+                                  <Flex
+                                    vertical
+                                    align="center"
+                                    justify="center"
+                                    gap={3}
+                                    style={{
+                                      width: '100%',
+                                      height: '100%',
+                                      padding: 6,
+                                      textAlign: 'center',
+                                      color: token.colorTextTertiary,
+                                    }}
+                                  >
+                                    <PictureOutlined style={{ fontSize: 15 }} />
+                                    <span style={{ fontSize: 10.5 }}>
+                                      待生成重排
+                                    </span>
+                                  </Flex>
+                                )
                               ) : (
-                                <Flex
-                                  vertical
-                                  align="center"
-                                  justify="center"
-                                  gap={3}
-                                  style={{
-                                    padding: 6,
-                                    textAlign: 'center',
-                                    color: token.colorTextTertiary,
-                                  }}
-                                >
-                                  <PictureOutlined style={{ fontSize: 15 }} />
-                                  <span style={{ fontSize: 10.5 }}>
-                                    待生成重排
-                                  </span>
-                                </Flex>
+                                <>
+                                  <div
+                                    style={{
+                                      width: '100%',
+                                      aspectRatio: '3 / 4',
+                                      flexShrink: 0,
+                                      overflow: 'hidden',
+                                      background: '#ffffff',
+                                    }}
+                                  >
+                                    {rawCardPlanUrl ? (
+                                      <JdGridPreviewImage
+                                        rawUrl={appendVisualAssetVersion(
+                                          rawCardPlanUrl,
+                                          recipeAssetVersion,
+                                        )}
+                                        priority="low"
+                                        alt={`相机构图-${shot.shotIndex}-${shot.shotLabel}`}
+                                        width="100%"
+                                        height="100%"
+                                        style={{
+                                          objectFit:
+                                            effectivePoseViewMode ===
+                                            'zoomed_env'
+                                              ? 'cover'
+                                              : 'contain',
+                                          background: '#ffffff',
+                                          filter:
+                                            effectivePoseViewMode ===
+                                            'recomposed'
+                                              ? 'contrast(1.25)'
+                                              : undefined,
+                                        }}
+                                      />
+                                    ) : (
+                                      <Flex
+                                        vertical
+                                        align="center"
+                                        justify="center"
+                                        gap={3}
+                                        style={{
+                                          width: '100%',
+                                          height: '100%',
+                                          padding: 6,
+                                          textAlign: 'center',
+                                          color: token.colorTextTertiary,
+                                        }}
+                                      >
+                                        <PictureOutlined
+                                          style={{ fontSize: 15 }}
+                                        />
+                                        <span style={{ fontSize: 10.5 }}>
+                                          待生成重排
+                                        </span>
+                                      </Flex>
+                                    )}
+                                  </div>
+                                  <div
+                                    style={{
+                                      flex: 1,
+                                      minHeight: 0,
+                                      padding: '0 6px',
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                      background: token.colorFillQuaternary,
+                                      borderTop: `1px solid ${token.colorBorderSecondary}`,
+                                    }}
+                                  >
+                                    <span
+                                      style={{
+                                        fontSize: 10.5,
+                                        fontWeight: 500,
+                                        color: token.colorTextSecondary,
+                                        whiteSpace: 'nowrap',
+                                        overflow: 'hidden',
+                                        textOverflow: 'ellipsis',
+                                        maxWidth: '100%',
+                                      }}
+                                    >
+                                      {[shot.zoomFactor, shot.shotScaleLabel]
+                                        .filter(Boolean)
+                                        .join(' · ') ||
+                                        `镜头 ${shot.shotIndex}`}
+                                    </span>
+                                  </div>
+                                </>
                               )}
                             </div>
                           </Tooltip>
@@ -1322,6 +1844,8 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
               </div>
             )}
           </Flex>
+        )}
+          </>
         )}
       </div>
 

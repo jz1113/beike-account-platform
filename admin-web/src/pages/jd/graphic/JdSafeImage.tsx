@@ -147,7 +147,8 @@ function ensureShimmerKeyframes() {
 }
 
 const JD_PRELOADED_MAX_SIZE = 512;
-const JD_PRELOAD_MAX_CONCURRENCY = 6;
+// 浏览器同源 HTTP/1.1 最多 6 条并发连接：预加载上限压至 2，为屏幕可见 4 张成图留足直通通道
+const JD_PRELOAD_MAX_CONCURRENCY = 2;
 const jdPreloadedFullUrls = new Set<string>();
 const jdPreloadingFullUrls = new Set<string>();
 const jdPreloadQueue: string[] = [];
@@ -186,6 +187,7 @@ function drainJdPreloadQueue() {
     jdPreloadInFlightCount += 1;
     const img = new window.Image();
     img.decoding = 'async';
+    img.fetchPriority = 'low';
     const settle = (ok: boolean) => {
       jdPreloadingFullUrls.delete(nextUrl);
       jdPreloadInFlightCount = Math.max(0, jdPreloadInFlightCount - 1);
@@ -345,6 +347,34 @@ export function preloadJdSkuImages(
   }
 }
 
+export interface JdPostPreloadTarget {
+  coverUrl?: string;
+  mediaFiles?: Array<{ url?: string }>;
+}
+
+/** 预热单篇种草成品的全部 4 张网格缩略图（严格对齐 thumb=1 缓存 Key） */
+export function preloadJdPostImages(
+  post?: JdPostPreloadTarget | null,
+  options?: JdPreloadImageOptions,
+) {
+  if (!post) return;
+  const priority = options?.priority ?? 'low';
+  const seen = new Set<string>();
+  const push = (raw?: string) => {
+    const trimmed = (raw || '').trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    const thumbSrc = buildJdThumbImageUrl(trimmed);
+    if (thumbSrc) {
+      preloadJdImageUrl(thumbSrc, { priority });
+    }
+  };
+  for (const mf of post.mediaFiles || []) {
+    push(mf?.url);
+  }
+  push(post.coverUrl);
+}
+
 /** 判断原始图片地址是否支持后端缩略图转换（京东 360buyimg s800x800 或火山 TOS 源站图片） */
 export function supportsJdThumbProxy(rawUrl?: string): boolean {
   const trimmed = (rawUrl || '').trim();
@@ -477,6 +507,7 @@ export interface JdGridPreviewImageProps {
   alt?: string;
   width?: number | string;
   height?: number | string;
+  priority?: 'high' | 'low';
   style?: React.CSSProperties;
   className?: string;
 }
@@ -493,6 +524,7 @@ export const JdGridPreviewImage: React.FC<JdGridPreviewImageProps> = ({
   alt = '',
   width = '100%',
   height = '100%',
+  priority = 'high',
   style,
   className,
 }) => {
@@ -661,7 +693,7 @@ export const JdGridPreviewImage: React.FC<JdGridPreviewImageProps> = ({
               src={activeSrc}
               alt={alt}
               decoding="async"
-              fetchPriority="high"
+              fetchPriority={priority}
               onLoad={() => {
                 markJdImageLoaded(activeSrc);
                 if (activeSrc === fullSrc) {
@@ -679,6 +711,7 @@ export const JdGridPreviewImage: React.FC<JdGridPreviewImageProps> = ({
                 width: '100%',
                 height: '100%',
                 objectFit: style?.objectFit ?? 'cover',
+                objectPosition: style?.objectPosition,
                 display: 'block',
                 opacity: state.phase === 'loaded' ? 1 : 0,
                 transition: 'opacity 0.16s ease',

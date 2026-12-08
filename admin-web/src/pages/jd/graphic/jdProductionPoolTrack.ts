@@ -12,6 +12,8 @@ export interface JdProductionCountFields {
   approvedCount: number;
   pendingCount: number;
   rejectedCount: number;
+  autoProducing?: boolean;
+  multiview?: { status?: string } | null;
 }
 
 export interface JdProductionFacetFields extends JdProductionCountFields {
@@ -64,6 +66,13 @@ export function getTargetSlotCount(
 }
 
 /**
+ * 判定 SKU 当前是否正在后台排队或生成（自动流水线或 16:9 多视图生成中）。
+ */
+export function isJdSkuActivelyProducing(r: JdProductionCountFields): boolean {
+  return Boolean(r.autoProducing || r.multiview?.status === 'generating');
+}
+
+/**
  * 判定 SKU 是否真正达标：过审篇数达到目标可制数，且无待审、无驳回。
  */
 export function isJdSkuFulfilled(r: JdProductionCountFields): boolean {
@@ -79,13 +88,13 @@ function matchesJdProductionTrack(
 ): boolean {
   switch (track) {
     case 'unproduced':
-      return r.producedCount === 0;
+      return !isJdSkuActivelyProducing(r) && r.producedCount < getTargetSlotCount(r);
     case 'producing':
-      return r.producedCount > 0 && r.producedCount < getTargetSlotCount(r);
+      return isJdSkuActivelyProducing(r);
     case 'pending_audit':
       return r.pendingCount > 0;
     case 'fulfilled':
-      return isJdSkuFulfilled(r);
+      return r.approvedCount > 0;
     case 'rejected':
       return r.rejectedCount > 0;
     default:
@@ -251,8 +260,14 @@ export function resolveJdProductionCardStatusMeta(r: JdProductionCountFields): {
   tone: JdProductionCardTone;
   label: string;
 } {
+  if (isJdSkuActivelyProducing(r)) {
+    return { tone: 'blue', label: '制作中' };
+  }
   if (r.producedCount === 0) {
-    return { tone: 'neutral', label: '待自动化制作' };
+    if (r.multiview?.status === 'failed') {
+      return { tone: 'red', label: '多视图失败' };
+    }
+    return { tone: 'neutral', label: '待制作' };
   }
   if (r.rejectedCount > 0) {
     return { tone: 'red', label: `驳回 ${r.rejectedCount}` };
@@ -263,7 +278,16 @@ export function resolveJdProductionCardStatusMeta(r: JdProductionCountFields): {
   if (isJdSkuFulfilled(r)) {
     return { tone: 'green', label: '已达标' };
   }
-  return { tone: 'blue', label: '制作中' };
+  if (r.approvedCount > 0) {
+    return {
+      tone: 'green',
+      label: `已过审 ${r.approvedCount}/${getTargetSlotCount(r)}`,
+    };
+  }
+  return {
+    tone: 'neutral',
+    label: `待补做 ${r.producedCount}/${getTargetSlotCount(r)}`,
+  };
 }
 
 /**
@@ -280,6 +304,9 @@ export function resolveJdProductionBarColor(
   }
   if (r.pendingCount > 0) {
     return '#d97706';
+  }
+  if (r.approvedCount > 0) {
+    return '#16a34a';
   }
   return '#2563eb';
 }

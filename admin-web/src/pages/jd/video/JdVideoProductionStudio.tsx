@@ -1,7 +1,6 @@
 import {
   AppstoreOutlined,
   BookOutlined,
-  CloudDownloadOutlined,
   CopyOutlined,
   DeleteOutlined,
   DownOutlined,
@@ -9,7 +8,6 @@ import {
   LinkOutlined,
   PlusOutlined,
   ReloadOutlined,
-  RobotOutlined,
   SafetyCertificateOutlined,
   SearchOutlined,
   SoundOutlined,
@@ -257,8 +255,6 @@ const JdVideoProductionStudio: React.FC = () => {
 
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
   const [collectingId, setCollectingId] = useState<number>(0);
-  const [batchCollecting, setBatchCollecting] = useState(false);
-  const [batchFiltering, setBatchFiltering] = useState(false);
   const prevCollectDoneRef = useRef<number>(0);
   const prevCollectRunningRef = useRef<boolean>(false);
   const prevFilterDoneRef = useRef<number>(0);
@@ -323,14 +319,14 @@ const JdVideoProductionStudio: React.FC = () => {
     placeholderData: keepPreviousData,
   });
 
-  const { data: collectJob, refetch: refetchCollectJob } =
+  const { data: collectJob } =
     useQuery<JdCollectJobStatus>({
       queryKey: ['jd-video-collect-job'],
       queryFn: () => jdApi.getJdVideoCollectJob(),
       refetchInterval: (q) => (q.state.data?.running ? 2000 : false),
     });
 
-  const { data: filterJob, refetch: refetchFilterJob } =
+  const { data: filterJob } =
     useQuery<JdFilterJobStatus>({
       queryKey: ['jd-video-filter-job'],
       queryFn: () => jdApi.getJdVideoFilterJob(),
@@ -604,77 +600,6 @@ const JdVideoProductionStudio: React.FC = () => {
     }
   };
 
-  const handleBatchCollect = async (collectAllPending = false) => {
-    const ids = selectedRowKeys
-      .map((k) => Number(k))
-      .filter((n) => Number.isFinite(n) && n > 0);
-    if (!collectAllPending && ids.length === 0) {
-      message.warning('请先勾选需要采集的视频 SKU，或使用「后台采集待采」');
-      return;
-    }
-    setBatchCollecting(true);
-    try {
-      const res = await jdApi.startJdVideoCollectJob(
-        collectAllPending
-          ? {
-              startDate: dateRange[0] || undefined,
-              endDate: dateRange[1] || undefined,
-              catL1: catL1Filter !== 'ALL' ? catL1Filter : undefined,
-              catL2: catL2Filter !== 'ALL' ? catL2Filter : undefined,
-              catL3: catL3Filter !== 'ALL' ? catL3Filter : undefined,
-              keyword: appliedKeyword || undefined,
-              onlyPending: true,
-            }
-          : { ids },
-      );
-      message.success(
-        `已启动视频后台批量采集（${res.scopeLabel || '已选SKU'} · 共 ${res.total} 条）`,
-      );
-      if (!collectAllPending) {
-        setSelectedRowKeys([]);
-      }
-      await refetchCollectJob();
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '启动后台采集失败');
-    } finally {
-      setBatchCollecting(false);
-    }
-  };
-
-  const handleBatchFilter = async () => {
-    const ids = selectedRowKeys
-      .map((k) => Number(k))
-      .filter((n) => Number.isFinite(n) && n > 0);
-    setBatchFiltering(true);
-    try {
-      const res = await jdApi.startJdVideoFilterJob(
-        ids.length > 0
-          ? { ids, mode: 'ai', onlyUnfiltered: false }
-          : {
-              startDate: dateRange[0] || undefined,
-              endDate: dateRange[1] || undefined,
-              catL1: catL1Filter !== 'ALL' ? catL1Filter : undefined,
-              catL2: catL2Filter !== 'ALL' ? catL2Filter : undefined,
-              catL3: catL3Filter !== 'ALL' ? catL3Filter : undefined,
-              keyword: appliedKeyword || undefined,
-              mode: 'ai',
-              onlyUnfiltered: true,
-            },
-      );
-      message.success(
-        `已启动视频后台 AI 批量筛图（${res.scopeLabel || '已选SKU'} · 共 ${res.total} 条）`,
-      );
-      if (ids.length > 0) {
-        setSelectedRowKeys([]);
-      }
-      await refetchFilterJob();
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '启动后台筛图失败');
-    } finally {
-      setBatchFiltering(false);
-    }
-  };
-
   const handleImported = async (receipt: JdVideoSkuImportReceipt) => {
     setImportReceipt(receipt);
     await refreshAll();
@@ -755,26 +680,17 @@ const JdVideoProductionStudio: React.FC = () => {
                 { label: '成片台账', value: 'archive' },
               ]}
             />
-            {workspaceMode === 'voice_pool' ? (
-              <Text type="secondary" style={{ fontSize: 12.5 }}>
-                MiniMax Speech 2.8 + 豆包 Seed-TTS 2.0 混编 14
-                人男女素人音色池，支持同 SKU 5 槽位自动防撞声轮转与 5 秒重压换声
-              </Text>
-            ) : workspaceMode === 'archive' ? (
-              <Text type="secondary" style={{ fontSize: 12.5 }}>
-                统一查看、检索与导出已交付的 9:16 京东种草短视频工单与台账
-              </Text>
-            ) : (
+            {workspaceMode !== 'voice_pool' &&
+              workspaceMode !== 'archive' &&
               summary && (
                 <Text type="secondary" style={{ fontSize: 12.5 }}>
                   {workspaceMode === 'task_pool'
-                    ? `视频独立池：已采就绪 ${summary.collectedSkus} / 总计 ${summary.totalSkus} 个 SKU（与图文池物理隔离 · 多视图就绪 ${summary.multiviewReadySkus ?? 0}）`
+                    ? `共 ${summary.totalSkus} · 已就绪 ${summary.collectedSkus}`
                     : workspaceMode === 'salvage_pool'
-                      ? `待人工回捞 ${summary.manualSalvageSkus ?? 0} 个视频 SKU（保留全部采集原图，挑图放行即入制作池）`
-                      : `就绪商品 ${summary.collectedSkus} 个 · 槽位产出 ${summary.producedPosts} / ${summary.totalSlots} 条 · 已过审 ${summary.approvedPosts}`}
+                      ? `待回捞 ${summary.manualSalvageSkus ?? 0}`
+                      : `就绪 ${summary.collectedSkus} · 产出 ${summary.producedPosts}/${summary.totalSlots} · 过审 ${summary.approvedPosts}`}
                 </Text>
-              )
-            )}
+              )}
           </Space>
 
           <Space size={8}>
@@ -797,7 +713,6 @@ const JdVideoProductionStudio: React.FC = () => {
               scheduleNodes: schedule?.nodes,
             }}
             personas={personas}
-            onOpenVoicePool={() => switchWorkspaceMode('voice_pool')}
           />
         ) : workspaceMode === 'salvage_pool' ? (
           <JdVideoSalvagePoolView
@@ -876,12 +791,9 @@ const JdVideoProductionStudio: React.FC = () => {
                 closable={{ onClose: () => setImportReceipt(null) }}
                 title={
                   <span>
-                    视频日表「<b>{importReceipt.filename}</b>」
-                    {importReceipt.assignDate
-                      ? `（归属 ${importReceipt.assignDate}）`
-                      : ''}
-                    已入独立视频 SKU 池：新增 <b>{importReceipt.created}</b> 条，
-                    更新 <b>{importReceipt.updated}</b> 条（与图文池物理隔离）。
+                    已导入「<b>{importReceipt.filename}</b>」：新增{' '}
+                    <b>{importReceipt.created}</b> 条，更新{' '}
+                    <b>{importReceipt.updated}</b> 条（后台自动采集与制作中）
                   </span>
                 }
               />
@@ -906,45 +818,6 @@ const JdVideoProductionStudio: React.FC = () => {
                 />
 
                 <Space wrap size={8}>
-                  {selectedRowKeys.length > 0 ? (
-                    <Button
-                      icon={<CloudDownloadOutlined />}
-                      loading={batchCollecting}
-                      disabled={Boolean(collectJob?.running)}
-                      style={{ height: 36, borderRadius: 9 }}
-                      onClick={() => void handleBatchCollect(false)}
-                    >
-                      后台批量采集 ({selectedRowKeys.length})
-                    </Button>
-                  ) : (
-                    <Button
-                      icon={<CloudDownloadOutlined />}
-                      loading={batchCollecting}
-                      disabled={Boolean(collectJob?.running)}
-                      style={{ height: 36, borderRadius: 9 }}
-                      onClick={() => void handleBatchCollect(true)}
-                    >
-                      后台采集待采
-                    </Button>
-                  )}
-                  <Button
-                    icon={<RobotOutlined />}
-                    loading={batchFiltering}
-                    disabled={Boolean(filterJob?.running)}
-                    style={{ height: 36, borderRadius: 9 }}
-                    onClick={() => void handleBatchFilter()}
-                  >
-                    {selectedRowKeys.length > 0
-                      ? `AI 批量筛图 (${selectedRowKeys.length})`
-                      : 'AI 筛未筛图'}
-                  </Button>
-                  <Button
-                    icon={<PlusOutlined />}
-                    style={{ height: 36, borderRadius: 9 }}
-                    onClick={() => openSkuModal(null)}
-                  >
-                    手工新增 SKU
-                  </Button>
                   <Button
                     type="primary"
                     icon={<UploadOutlined />}

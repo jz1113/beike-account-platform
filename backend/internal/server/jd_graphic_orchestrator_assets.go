@@ -27,11 +27,29 @@ var (
 	envTitleSuffixVRe     = regexp.MustCompile(`(?i)[·•\-—|/]+\s*V\d+\s*$`)
 	envTitleSuffixRatioRe = regexp.MustCompile(`\s*[（(]\s*(?:第\s*)?\d+\s*/\s*\d+\s*(?:视角)?\s*[）)]\s*$`)
 	skuPromptNoiseRe      = regexp.MustCompile(`(?i)(?:定制工作服|工作服定制|工作服|企业定制|团购定制|团建定制|刺绣定制|定制图案|定制\s*logo|logo\s*定制|印字\s*logo|印\s*logo|可印\s*logo|免费印字|免费印标|免费绣字|可印字|印字|加印|定制|班服|文化衫|京东奥莱|官方旗舰|正品保障)`)
-	skuSizeBracketRe      = regexp.MustCompile(`(?i)[（(][^）)]*(?:尺码|码|建议|斤|款号|货号|S[-~/]?\d*XL|M/L|偏小|偏大)[^）)]*[）)]`)
-	skuTrailingCharRe     = regexp.MustCompile(`\s+[A-Za-z]{1,2}$`)
+	skuSizeBracketRe      = regexp.MustCompile(`(?i)[（(][^）)]*(?:尺码|均码|大码|码数|选码|建议|斤|款号|货号|S[-~/]?\d*XL|M/L|偏小|偏大)[^）)]*[）)]`)
+	skuTrailingSizeRe     = regexp.MustCompile(`(?i)^(?:[2-6]?XL|XXXL|XXL|XS|均码|[SML]码?)$`)
 )
 
-// sanitizeJdSkuNoiseForPrompt 清理传入多视图与生图编排中的定制/印字/促销噪音词，避免生图模型在素面衣服上幻想乱码文字。
+func stripTrailingApparelSize(s string) string {
+	fields := strings.Fields(s)
+	if len(fields) < 2 {
+		return s
+	}
+	last := fields[len(fields)-1]
+	if !skuTrailingSizeRe.MatchString(last) {
+		return s
+	}
+	prev := fields[len(fields)-2]
+	for _, keepCtx := range []string{"字母", "印有", "刺绣", "标识", "徽标", "型号", "款号", "系列", "字样", "编号"} {
+		if strings.HasSuffix(prev, keepCtx) {
+			return s
+		}
+	}
+	return strings.Join(fields[:len(fields)-1], " ")
+}
+
+// sanitizeJdSkuNoiseForPrompt 清理传入多视图与生图编排中的定制/印字/促销噪音词，避免生图模型在素面衣服上幻想乱码文字，同时保护真实字母标（如 N / NY / B5）。
 func sanitizeJdSkuNoiseForPrompt(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -39,7 +57,7 @@ func sanitizeJdSkuNoiseForPrompt(raw string) string {
 	}
 	s = skuSizeBracketRe.ReplaceAllString(s, " ")
 	s = skuPromptNoiseRe.ReplaceAllString(s, " ")
-	s = skuTrailingCharRe.ReplaceAllString(strings.TrimSpace(s), "")
+	s = stripTrailingApparelSize(strings.TrimSpace(s))
 	s = strings.Join(strings.Fields(s), " ")
 	return strings.Trim(s, " ·•-—|/")
 }
@@ -49,15 +67,52 @@ func isPlainJdLogoFact(logoFact string) bool {
 	if lf == "" {
 		return false
 	}
-	return strings.Contains(lf, "纯素面") ||
-		strings.Contains(lf, "无外露Logo") ||
-		strings.Contains(lf, "无外露logo") ||
-		strings.Contains(lf, "无外露标识") ||
-		strings.Contains(lf, "无Logo") ||
-		strings.Contains(lf, "无logo") ||
-		strings.Contains(lf, "无商标") ||
-		strings.Contains(lf, "无标志") ||
-		strings.Contains(lf, "无印花")
+	positiveMarkers := []string{
+		"带有", "印有", "绣有", "配有", "饰有", "刻有", "贴有",
+		"丝印", "刺绣", "胶印", "压印", "浮雕", "织唛", "皮牌",
+		"铭牌", "徽章", "胸标", "袖标", "鞋舌标", "鞋侧标", "字样", "字母",
+	}
+	negWords := []string{"无", "不含", "没有", "未见", "非"}
+	for _, marker := range positiveMarkers {
+		start := 0
+		for {
+			rel := strings.Index(lf[start:], marker)
+			if rel < 0 {
+				break
+			}
+			abs := start + rel
+			prefixRunes := []rune(lf[:abs])
+			if len(prefixRunes) > 12 {
+				prefixRunes = prefixRunes[len(prefixRunes)-12:]
+			}
+			clause := string(prefixRunes)
+			for _, sep := range []string{"，", ",", "。", "；", ";", "（", "(", "\n"} {
+				if sIdx := strings.LastIndex(clause, sep); sIdx >= 0 {
+					clause = clause[sIdx+len(sep):]
+				}
+			}
+			negated := false
+			for _, nw := range negWords {
+				if strings.Contains(clause, nw) {
+					negated = true
+					break
+				}
+			}
+			if !negated {
+				return false
+			}
+			start = abs + len(marker)
+		}
+	}
+	for _, plainKw := range []string{
+		"纯素面", "无外露Logo", "无外露logo", "无外露标识",
+		"无Logo", "无logo", "无商标", "无标志", "无印花", "无任何标识",
+	} {
+		if strings.Contains(lf, plainKw) {
+			return true
+		}
+	}
+	return false
 }
 
 func isGenericJdMultiviewSummary(summary string, rawSkuName string) bool {
@@ -88,6 +143,7 @@ func buildRichJdMultiviewSummary(spec *jdMultiviewSpec, logoFact string) string 
 		sanitizeJdSkuNoiseForPrompt(spec.Structure),
 		sanitizeJdSkuNoiseForPrompt(spec.Materials),
 		sanitizeJdSkuNoiseForPrompt(logoFact),
+		sanitizeJdSkuNoiseForPrompt(spec.ProductTextFact),
 	} {
 		item = strings.TrimSpace(item)
 		if item != "" && !strings.Contains(item, "严格锁定参考图") {
@@ -940,11 +996,31 @@ func enrichSelectedAssetsFromSnapshot(
 	return sel
 }
 
+func buildJdFallbackLogoLockLine(mv model.JdSkuMultiview) string {
+	lf := sanitizeJdSkuNoiseForPrompt(mv.LogoFact)
+	if mv.HasVisibleLogo != nil {
+		if !*mv.HasVisibleLogo {
+			return "【纯素面零字硬锁】：经上游多视图核实商品表面纯素面无任何外露Logo或文字，全图严禁凭空造字或印制商标印花。"
+		}
+		if lf != "" {
+			return fmt.Sprintf("【固有Logo原位保真锁】：严格按 @图1 原位、原色、原比例 1:1 保留固有标识与商品文字（%s），不漏画、不错拼、不镜像、不跨面克隆。", lf)
+		}
+		return "【固有Logo原位保真锁】：严格按 @图1 原位、原色、原比例 1:1 保留商品固有Logo与文字。"
+	}
+	if lf != "" {
+		if isPlainJdLogoFact(lf) {
+			return "【纯素面零字硬锁】：经上游多视图核实商品表面纯素面无任何外露Logo或文字，全图严禁凭空造字或印制商标印花。"
+		}
+		return fmt.Sprintf("【固有Logo原位保真锁】：严格按 @图1 原位、原色、原比例 1:1 保留固有标识与商品文字（%s），不漏画、不错拼、不镜像、不跨面克隆。", lf)
+	}
+	return "严格保持 @图1 的款式、固有标识与配色细节，不凭空添字。"
+}
+
 func compileJdSingleShotFallbackPrompts(sku model.JdSkuPoolItem, mv model.JdSkuMultiview, slotIndex int, bodyZone string) ([]JdOrchestratorShotPlan, map[string]string) {
 	arch := resolveJdArchetypeBySlot(slotIndex)
-	itemName := strings.TrimSpace(sku.SkuName)
+	itemName := sanitizeJdSkuNoiseForPrompt(sku.SkuName)
 	if itemName == "" {
-		itemName = strings.TrimSpace(sku.CollectedTitle)
+		itemName = sanitizeJdSkuNoiseForPrompt(sku.CollectedTitle)
 	}
 	if itemName == "" {
 		itemName = "核心电商单品"
@@ -953,6 +1029,7 @@ func compileJdSingleShotFallbackPrompts(sku model.JdSkuPoolItem, mv model.JdSkuM
 	if mv.HasBack {
 		backRule = "严格对齐 16:9 多视图的正面/侧面/背面实证外观，严禁新增未出现配件。"
 	}
+	logoRule := buildJdFallbackLogoLockLine(mv)
 
 	type shotSpec struct {
 		scale string
@@ -967,7 +1044,7 @@ func compileJdSingleShotFallbackPrompts(sku model.JdSkuPoolItem, mv model.JdSkuM
 			{"HEAD_CLOSEUP", "头肩45°封面大特写", true, "头肩45°近景实拍，模特自然戴好帽饰占据视觉核心，清晰展示帽型轮廓、织纹与帽檐弧度"},
 			{"CHEST_HALF", "胸上半身扶帽互动", true, "胸上正侧半身构图，一手轻触帽檐自然调整，体现贴合头围与防风保暖质感"},
 			{"THREE_QUARTER", "七分身户外松弛氛围", true, "七分身日常户外站姿，低饱和中性协调外套衬托帽饰主品色"},
-			{"MACRO_DETAIL", "帽檐刺绣/材质微距", false, "近距离微距实拍帽身面料针织/抓绒纹理与刺绣织唛细节（无脸局部）"},
+			{"MACRO_DETAIL", "帽檐刺绣/材质微距", false, "近距离微距实拍帽身面料针织/抓绒纹理与固有细节（无脸局部）"},
 		}
 	case "handwear":
 		specs = [4]shotSpec{
@@ -988,21 +1065,21 @@ func compileJdSingleShotFallbackPrompts(sku model.JdSkuPoolItem, mv model.JdSkuM
 			{"FULL_BODY", "全身直立腿型轮廓", true, "全身正面微侧站姿，完整展示裤装垂坠腿型、裤长与腰臀剪裁"},
 			{"THREE_QUARTER", "户外迈步裤型动态", true, "户外自然迈步抓拍，突出裤腿活动空间与防风抗皱质感"},
 			{"SEATED_FULL", "坐姿屈膝版型实测", true, "户外长椅或石阶自然坐姿，展现膝部余量与裤脚收口细节"},
-			{"MACRO_DETAIL", "腰头/抽绳/面料微距", false, "局部近景微距展示裤腰抽绳/拉链袋口与加绒/防泼水面料肌理"},
+			{"MACRO_DETAIL", "腰头/抽绳/面料微距", false, "局部近景微距展示裤腰抽绳/拉链袋口与面料肌理"},
 		}
 	case "object":
 		specs = [4]shotSpec{
-			{"MACRO_DETAIL", "户外桌面静物陈列", false, "主品置于户外原木桌面或天然岩石上，自然日光照亮机身完整轮廓与接口按键"},
+			{"MACRO_DETAIL", "桌面静物陈列", false, "主品置于原木桌面或天然岩石上，自然日光照亮机身完整轮廓与接口按键"},
 			{"HAND_DETAIL", "户外真实挂载/手持", false, "自然亚洲成年单手轻握或挂载于无标背包织带，呈现真实便携尺寸与使用就绪状态"},
-			{"MACRO_DETAIL", "工艺开关与材质微距", false, "近距特写外壳磨砂质感、透镜/五金卡扣与开关结构细节"},
-			{"MACRO_DETAIL", "黄昏/室内弱光氛围实测", false, "在真实建筑或林荫黄昏环境光下展示贴近实物表面的柔和照明光斑质感"},
+			{"MACRO_DETAIL", "工艺开关与材质微距", false, "近距特写外壳磨砂质感、五金卡扣与开关结构及正面标识细节"},
+			{"MACRO_DETAIL", "黄昏/室内弱光氛围实测", false, "在真实室内桌面或林荫自然环境光下展示贴近实物的立体质感"},
 		}
 	default: // upper_body
 		specs = [4]shotSpec{
-			{"THREE_QUARTER", "七分身户外自然站走", true, "七分身自然漫步，完整展示上装版型轮廓、肩线落位与正面门襟细节"},
-			{"CHEST_HALF", "胸上半身立领近景", true, "胸上半身近景，聚焦领口立领高度、胸标工艺与防风拉链质感"},
-			{"SEATED_FULL", "户外石阶动态坐姿", true, "户外石阶或木椅自然坐姿，展示面料折皱回弹与日常松弛氛围"},
-			{"MACRO_DETAIL", "门襟拉链/袖口微距", false, "局部微距聚焦袖口魔术贴/门襟走线与面料防泼水纹理"},
+			{"THREE_QUARTER", "七分身户外自然站走", true, "七分身自然漫步，完整展示上装版型轮廓、肩线落位与正面设计细节"},
+			{"CHEST_HALF", "胸上半身近景实拍", true, "胸上半身近景，聚焦领口剪裁轮廓、前幅走线与面料肌理细节"},
+			{"SEATED_FULL", "实景石阶动态坐姿", true, "户外石阶或木椅自然坐姿，展示面料折皱回弹与日常松弛氛围"},
+			{"MACRO_DETAIL", "前幅走线/袖口面料微距", false, "局部微距聚焦袖口走线、织物纹理与正侧工艺细节"},
 		}
 	}
 
@@ -1015,13 +1092,15 @@ func compileJdSingleShotFallbackPrompts(sku model.JdSkuPoolItem, mv model.JdSkuM
 				"- @图1：16:9 商品多视图锚点（【%s】唯一外形与材质真值；摘要：%s）\n\n"+
 				"【商品解包与防展板污染】\n"+
 				"- 严格保持 @图1 的款式、配色与纹理细节，严禁将 @图1 的纯白展板边框、灰线或说明文字带入成片。\n"+
+				"- %s\n"+
 				"- %s\n\n"+
 				"【单张 3:4 满画幅实拍 · 镜头%d %s】\n"+
 				"- 方向：Slot %d · %s（%s）。\n"+
 				"- 生成一张完整单一画幅 3:4 真实生活照片（严禁四宫格拼图、分格线或水印）：%s。",
 			itemName,
-			strings.TrimSpace(mv.Summary),
+			sanitizeJdSkuNoiseForPrompt(mv.Summary),
 			backRule,
+			logoRule,
 			i+1, sp.label,
 			arch.SlotIndex, arch.Name, arch.CopyFocus,
 			sp.desc,

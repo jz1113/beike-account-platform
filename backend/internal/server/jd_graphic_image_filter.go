@@ -38,7 +38,7 @@ const (
 	defaultJdImageFilterModel       = "glm-5.3-flash"
 	defaultJdImageFilterConcurrency = 50
 	maxJdImageFilterConcurrency     = 80
-	jdContactSheetCellSize          = 480
+	jdContactSheetCellSize          = 560
 	jdContactSheetGap               = 8
 	jdImageFilterMaxCandidates      = 24
 )
@@ -208,11 +208,17 @@ func (s *Server) loadJdCandidateImage(ctx context.Context, skuPoolID int64, rawU
 		} else {
 			err = errors.New("无效 data URL")
 		}
-	case strings.HasPrefix(u, "/api/jd/graphic/sku-files/"):
+	case strings.HasPrefix(u, "/api/jd/graphic/sku-files/") || strings.HasPrefix(u, "/api/jd/video/sku-files/"):
 		if s == nil || s.store == nil {
 			return nil, nil, errors.New("store 未初始化")
 		}
-		rel := strings.TrimPrefix(u, "/api/jd/graphic/sku-files/")
+		subDir := "jd_sku_pool"
+		prefix := "/api/jd/graphic/sku-files/"
+		if strings.HasPrefix(u, "/api/jd/video/sku-files/") {
+			subDir = "jd_video_sku_pool"
+			prefix = "/api/jd/video/sku-files/"
+		}
+		rel := strings.TrimPrefix(u, prefix)
 		if qIdx := strings.IndexByte(rel, '?'); qIdx >= 0 {
 			rel = rel[:qIdx]
 		}
@@ -225,7 +231,7 @@ func (s *Server) loadJdCandidateImage(ctx context.Context, skuPoolID int64, rawU
 		if idPart == "" && skuPoolID > 0 {
 			idPart = strconv.FormatInt(skuPoolID, 10)
 		}
-		root := filepath.Clean(filepath.Join(s.store.DataDir(), "jd_sku_pool"))
+		root := filepath.Clean(filepath.Join(s.store.DataDir(), subDir))
 		full := filepath.Clean(filepath.Join(root, idPart, safeName))
 		if !strings.HasPrefix(full, root+string(filepath.Separator)) {
 			return nil, nil, errors.New("非法文件路径")
@@ -390,12 +396,13 @@ func (s *Server) loadJdCandidateImage(ctx context.Context, skuPoolID int64, rawU
 }
 
 type jdLoadedCandidate struct {
-	url    string
-	source string // sku | main
-	sha    [20]byte
-	dhash  uint64
-	img    image.Image
-	loaded bool
+	url     string
+	source  string // sku | main
+	sha     [20]byte
+	dhash   uint64
+	img     image.Image
+	loaded  bool
+	loadErr error
 }
 
 func collectMergedSkuCandidates(sku *model.JdSkuPoolItem) []jdLoadedCandidate {
@@ -499,7 +506,8 @@ func (s *Server) preloadJdCandidates(ctx context.Context, skuPoolID int64, items
 			case <-ctx.Done():
 				return
 			}
-			rawBytes, img, _ := s.loadJdCandidateImage(ctx, skuPoolID, items[idx].url)
+			rawBytes, img, lErr := s.loadJdCandidateImage(ctx, skuPoolID, items[idx].url)
+			items[idx].loadErr = lErr
 			if len(rawBytes) > 0 {
 				items[idx].sha = sha1.Sum(rawBytes)
 				items[idx].loaded = true
@@ -519,21 +527,30 @@ func (s *Server) applyRuleAndDHashFilter(ctx context.Context, sku *model.JdSkuPo
 	return f, c
 }
 
-// applyRuleAndDHashFilterLoaded 执行规则层并同时返回已解码图片映射表供 AI 拼图直接复用，彻底避免二次下载。
+// applyRuleAndDHashFilterLoaded 执行规则层并同时返回已解码图片及加载状态映射表供 AI 拼图直接复用，彻底避免二次下载与未加载盲放。
 func (s *Server) applyRuleAndDHashFilterLoaded(ctx context.Context, sku *model.JdSkuPoolItem, siblingExcludeURLs []string) (*model.JdSkuImageFilter, string, map[string]image.Image) {
+	f, c, imgs, _ := s.applyRuleAndDHashFilterWithLoadErrors(ctx, sku, siblingExcludeURLs)
+	return f, c, imgs
+}
+
+func (s *Server) applyRuleAndDHashFilterWithLoadErrors(ctx context.Context, sku *model.JdSkuPoolItem, siblingExcludeURLs []string) (*model.JdSkuImageFilter, string, map[string]image.Image, map[string]error) {
 	candidates := collectMergedSkuCandidates(sku)
 	loadedImgs := make(map[string]image.Image, len(candidates))
+	loadErrs := make(map[string]error, len(candidates))
 	if len(candidates) == 0 {
 		return &model.JdSkuImageFilter{
 			Status:    "rule_cleaned",
 			UpdatedAt: time.Now().UnixMilli(),
 			Entries:   []model.JdFilteredImageEntry{},
-		}, "", loadedImgs
+		}, "", loadedImgs, loadErrs
 	}
 	s.preloadJdCandidates(ctx, sku.ID, candidates)
 	for _, c := range candidates {
 		if c.img != nil {
 			loadedImgs[c.url] = c.img
+		}
+		if c.loadErr != nil {
+			loadErrs[c.url] = c.loadErr
 		}
 	}
 
@@ -647,7 +664,7 @@ func (s *Server) applyRuleAndDHashFilterLoaded(ctx context.Context, sku *model.J
 		Summary:   summary,
 		UpdatedAt: time.Now().UnixMilli(),
 		Entries:   entries,
-	}, nextCover, loadedImgs
+	}, nextCover, loadedImgs, loadErrs
 }
 
 // 5x7 位图数字及 # 字模（纯 Go 零外部字体依赖），用于在拼图左上角清晰标注 #1..#12。
@@ -708,10 +725,10 @@ func buildNumberedContactSheetDataURI(imgs []image.Image, sources []string) (str
 	cellSize := jdContactSheetCellSize
 	if n >= 10 {
 		cols = 4
-		cellSize = 384
+		cellSize = 448
 	} else if n >= 5 {
 		cols = 3
-		cellSize = 440
+		cellSize = 512
 	}
 	rows := (n + cols - 1) / cols
 	w := cols*cellSize + (cols+1)*jdContactSheetGap
@@ -762,7 +779,7 @@ func buildNumberedContactSheetDataURI(imgs []image.Image, sources []string) (str
 	}
 
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, canvas, &jpeg.Options{Quality: 90}); err != nil {
+	if err := jpeg.Encode(&buf, canvas, &jpeg.Options{Quality: 92}); err != nil {
 		return "", err
 	}
 	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(buf.Bytes()), nil
@@ -773,6 +790,59 @@ type jdAiImageDecisionItem struct {
 	Keep   bool   `json:"keep"`
 	Role   string `json:"role"`
 	Reason string `json:"reason"`
+}
+
+func (it *jdAiImageDecisionItem) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Index  any    `json:"index"`
+		Keep   any    `json:"keep"`
+		Role   string `json:"role"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	it.Role = raw.Role
+	it.Reason = raw.Reason
+	switch v := raw.Index.(type) {
+	case float64:
+		it.Index = int(v)
+	case string:
+		s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "#"))
+		if n, err := strconv.Atoi(s); err == nil {
+			it.Index = n
+		}
+	}
+	switch v := raw.Keep.(type) {
+	case bool:
+		it.Keep = v
+	case float64:
+		it.Keep = v != 0
+	case string:
+		lower := strings.ToLower(strings.TrimSpace(v))
+		it.Keep = lower == "true" || lower == "1" || lower == "yes" || lower == "keep"
+	}
+	return nil
+}
+
+func isPermanentDeadImageErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, image.ErrFormat) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, kw := range []string{
+		"http 400", "http 404", "http 410",
+		"图片内容为空", "空图片地址", "无效", "不支持的图片路径格式",
+		"image: unknown format", "invalid jpeg", "invalid png", "no such file",
+	} {
+		if strings.Contains(msg, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 type jdAiImageDecisionResp struct {
@@ -1105,7 +1175,7 @@ func (s *Server) FilterOneJdSkuWithAIForProject(ctx context.Context, projectKey 
 		return nil, "", 0, 0, 0, sErr
 	}
 	started := time.Now()
-	ruleFilter, _, loadedImgs := s.applyRuleAndDHashFilterLoaded(ctx, sku, sku.SiblingExcludeURLs)
+	ruleFilter, _, loadedImgs, loadErrs := s.applyRuleAndDHashFilterWithLoadErrors(ctx, sku, sku.SiblingExcludeURLs)
 
 	type pendingSlot struct {
 		entryIdx int
@@ -1144,13 +1214,32 @@ func (s *Server) FilterOneJdSkuWithAIForProject(ctx context.Context, projectKey 
 	slots := make([]pendingSlot, 0, len(keptEntries))
 	imgs := make([]image.Image, 0, len(keptEntries))
 	sources := make([]string, 0, len(keptEntries))
+	deadCount := 0
 	for _, eIdx := range keptEntries {
-		ent := ruleFilter.Entries[eIdx]
+		ent := &ruleFilter.Entries[eIdx]
 		img := loadedImgs[ent.URL]
 		if img == nil {
-			// 网络抖动偶发未加载出某张候选图时保持原样保留，绝不因加载超时而物理误删
-			continue
+			// 对漏载图片单独补拉 1 次：死链/损坏图自动标记剔除，网络超时则立即中止等待重试，杜绝未过审盲盒图放行
+			_, retryImg, rErr := s.loadJdCandidateImage(ctx, sku.ID, ent.URL)
+			if retryImg != nil {
+				img = retryImg
+				loadedImgs[ent.URL] = retryImg
+			} else {
+				if rErr == nil {
+					rErr = loadErrs[ent.URL]
+				}
+				if isPermanentDeadImageErr(rErr) {
+					ent.Status = "rejected"
+					ent.Role = ""
+					ent.Reason = "图片死链或损坏已自动剔除"
+					deadCount++
+					continue
+				}
+				return nil, "", 0, 0, 0, fmt.Errorf("商品图加载失败 (%v)，已跳过修改等待重试", rErr)
+			}
 		}
+		// 清除规则层预置角色，确保必须经 AI 视觉明确认证才可赋予 primary/detail
+		ent.Role = ""
 		slots = append(slots, pendingSlot{
 			entryIdx: eIdx,
 			url:      ent.URL,
@@ -1161,8 +1250,8 @@ func (s *Server) FilterOneJdSkuWithAIForProject(ctx context.Context, projectKey 
 		sources = append(sources, ent.Source)
 	}
 
-	if len(slots) == 0 || (len(keptEntries) >= 2 && (len(slots) < 2 || len(slots)*2 < len(keptEntries))) {
-		return nil, "", 0, 0, 0, fmt.Errorf("商品图加载超时 (%d/%d)，已跳过修改等待重试", len(slots), len(keptEntries))
+	if len(slots) == 0 {
+		return nil, "", 0, 0, 0, fmt.Errorf("候选商品图全部加载失败 (0/%d，死链 %d)，已跳过修改等待重试", len(keptEntries), deadCount)
 	}
 
 	sheetDataURI, err := buildNumberedContactSheetDataURI(imgs, sources)
@@ -1182,24 +1271,15 @@ func (s *Server) FilterOneJdSkuWithAIForProject(ctx context.Context, projectKey 
 	factAnchor := buildJdSkuFactAnchorText(sku)
 	slotCountStr := strconv.Itoa(len(slots))
 	slotDescsJoined := strings.Join(slotDescs, "、")
-	userPrompt := ""
-	if tpl := s.loadJdSkillResourceText(filterSkill, SkillCodeJdSmartImageFilter, "resources/user_prompt_template.md"); tpl != "" {
-		userPrompt = strings.NewReplacer(
-			"{{slot_count}}", slotCountStr,
-			"{{slot_descs}}", slotDescsJoined,
-			"{{fact_anchor_text}}", factAnchor,
-		).Replace(tpl)
+	tpl := s.loadJdSkillResourceText(filterSkill, SkillCodeJdSmartImageFilter, "resources/user_prompt_template.md")
+	if strings.TrimSpace(tpl) == "" {
+		return nil, "", 0, 0, 0, errors.New("未找到智能筛图技能提示词模板 resources/user_prompt_template.md")
 	}
-	if strings.TrimSpace(userPrompt) == "" {
-		userPrompt = fmt.Sprintf(
-			"请对照下方《当前 SKU 事实锚点》，逐一严格审核网格图中的 %d 张候选图片（%s）。\n"+
-				"【关键下游用途】所有被你判为 keep=true 的图片将全量提交给下游『16:9 物品多视图』生图引擎作为商品外观实证参考，任何异色串图或非商品主体杂图都会直接污染生成结果，请务必严格执行以下规则：\n"+
-				"1. 【唯一同色锁 · 小件配饰部位严查】全组保留图（keep=true）必须属于同一种颜色/花色（与《事实锚点》及绿标首图一致）；若出现同构图/同衣架/同模特姿势的多种颜色（如浅米色 vs 军绿色 vs 深卡其色），必为多色串图，只保留匹配锚点颜色的唯一一种，其余无论绿标或红标一律严厉剔除（keep=false）！**当商品为帽子/冷帽、手套、鞋靴等小件配饰且候选图为模特上身实拍时，严禁被模特身上的外套/裤装颜色迷惑，必须放大聚焦核查模特头上戴的帽子、手上戴的手套或脚上穿的鞋靴本身主色是否与主图一致（例如主图为米白/芥末黄帽，混入模特戴黑色帽子的图片必须直接判 keep=false 剔除）！**\n"+
-				"2. 【非商品主体杂图清零】凡是户外夜景远景光束海报、山水人物背影氛围图（商品本体占比极小 <25%% 或黑暗遮挡看不清结构，如头灯夜钓远景光柱图、情侣湖边拥抱图）、满屏促销大字报、尺码参数对比表、多色平铺合集图、或仅露出无法辨认商品全貌的一角折布+图标拼贴图，一律判 keep=false！若剔除后 0 张合格，请全部判 keep=false，系统将自动进入人工回捞池。\n\n"+
-				"%s\n\n请按编号 1..%d 输出完整 JSON 裁决数组。",
-			len(slots), slotDescsJoined, factAnchor, len(slots),
-		)
-	}
+	userPrompt := strings.NewReplacer(
+		"{{slot_count}}", slotCountStr,
+		"{{slot_descs}}", slotDescsJoined,
+		"{{fact_anchor_text}}", factAnchor,
+	).Replace(tpl)
 
 	targetModel := strings.TrimSpace(requestedModel)
 	if targetModel == "" {
@@ -1249,7 +1329,9 @@ func (s *Server) FilterOneJdSkuWithAIForProject(ctx context.Context, projectKey 
 	decisionByIndex := make(map[int]jdAiImageDecisionItem, len(parsed.Items))
 	for _, it := range parsed.Items {
 		if it.Index >= 1 && it.Index <= len(slots) {
-			decisionByIndex[it.Index] = it
+			if _, exists := decisionByIndex[it.Index]; !exists {
+				decisionByIndex[it.Index] = it
+			}
 		}
 	}
 
@@ -1293,11 +1375,17 @@ func (s *Server) FilterOneJdSkuWithAIForProject(ctx context.Context, projectKey 
 		}
 	}
 
-	// 若 AI 对所有送审图均判定不匹配，彻底放弃自动删图，保留全部采集原图转入人工回捞池
+	// 若 AI 对所有送审图均判定不匹配，或仅保留局部细节而缺少任何完整正面主图，彻底放弃自动删图并转入人工回捞池
 	aiKeptSlots := keptCount
-	if aiKeptSlots == 0 {
+	if aiKeptSlots == 0 || !hasPrimary {
 		salvageSummary := strings.TrimSpace(parsed.Summary)
-		if salvageSummary != "" {
+		if aiKeptSlots > 0 && !hasPrimary {
+			if salvageSummary != "" {
+				salvageSummary += "（AI仅保留局部细节图，缺少完整正面主图，已保留全部采集图待人工回捞）"
+			} else {
+				salvageSummary = "AI仅保留局部细节图，缺少完整正面主图，已保留全部采集图待人工回捞"
+			}
+		} else if salvageSummary != "" {
 			salvageSummary += "（已放弃自动选图，保留全部采集图待人工回捞）"
 		}
 		salvageF, salvageCover, sErr := s.enterJdManualSalvage(sku, chatRes.Model, actorName, salvageSummary)
@@ -1305,34 +1393,6 @@ func (s *Server) FilterOneJdSkuWithAIForProject(ctx context.Context, projectKey 
 			return nil, "", 0, 0, 0, sErr
 		}
 		return salvageF, salvageCover, 0, 0, time.Since(started).Milliseconds(), nil
-	}
-
-	// 已确认至少存在 1 张 AI 匹配图，补齐 primary 主图后物理删除无用图
-	firstKeptIdx := -1
-	hasPrimary = false
-	for i := range ruleFilter.Entries {
-		if ruleFilter.Entries[i].Status == "kept" {
-			if firstKeptIdx < 0 {
-				firstKeptIdx = i
-			}
-			if ruleFilter.Entries[i].Role == "primary" {
-				hasPrimary = true
-			}
-		}
-	}
-	if !hasPrimary && firstKeptIdx >= 0 {
-		ruleFilter.Entries[firstKeptIdx].Role = "primary"
-	}
-
-	nextCover := ""
-	for _, e := range ruleFilter.Entries {
-		if e.Status == "kept" && e.Role == "primary" {
-			nextCover = e.URL
-			break
-		}
-	}
-	if nextCover == "" && firstKeptIdx >= 0 {
-		nextCover = ruleFilter.Entries[firstKeptIdx].URL
 	}
 
 	ruleFilter.Status = "ai_filtered"
@@ -1606,6 +1666,7 @@ func (s *Server) updateJdSkuImageFilterByBiz(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
+	wasSalvage := sku.ImageFilter != nil && strings.EqualFold(strings.TrimSpace(sku.ImageFilter.Status), "manual_salvage")
 	prevModel := ""
 	if sku.ImageFilter != nil {
 		prevModel = sku.ImageFilter.Model
@@ -1629,6 +1690,9 @@ func (s *Server) updateJdSkuImageFilterByBiz(w http.ResponseWriter, r *http.Requ
 	detail, _ := s.store.GetJdSkuPoolWithItemsByBiz(bizType, queryOrg, id, "")
 	if detail != nil && detail.Item != nil {
 		s.enqueueJdSkuPrewarm(detail.Item, false, true)
+		if wasSalvage && finalFilter != nil && strings.EqualFold(strings.TrimSpace(finalFilter.Status), "manual_verified") {
+			s.enqueueJdAutoProduce(detail.Item, uid, orgID, orgName, actorName, extractClientIP(r), isSupplier)
+		}
 	}
 	var rejReasons []string
 	for _, ent := range entries {

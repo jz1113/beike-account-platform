@@ -732,7 +732,11 @@ func (s *Server) uploadJdPostObject(ctx context.Context, item model.JdContentIte
 }
 
 func (s *Server) syncJdPostCopyTxt(ctx context.Context, item model.JdContentItem, localItemDir string) error {
-	raw := formatJdPostCopyTxt(item.Title, item.BodyText)
+	bodyForTxt := item.BodyText
+	if item.BizType != "video" {
+		bodyForTxt = cleanJdGraphicExportBody(item.BodyText)
+	}
+	raw := formatJdPostCopyTxt(item.Title, bodyForTxt)
 	if s != nil {
 		obj, _, configured, _ := s.ResolveEffectiveStorageConfig()
 		if configured && obj.Enabled {

@@ -906,3 +906,66 @@ ol {
 .ant-modal-root .ant-modal-footer {
   margin-top: 16px;
 }
+
+/* 京东图文审核卡片内联文档编辑器：彻底消除浏览器/组件库焦点蓝框，并支持 3px 亮蓝自定义光标 */
+.jd-seed-doc-input,
+.jd-seed-doc-input:hover,
+.jd-seed-doc-input:focus,
+.jd-seed-doc-input:focus-within,
+.jd-seed-doc-input:focus-visible,
+.jd-seed-doc-input.ant-input-affix-wrapper,
+.jd-seed-doc-input.ant-input-affix-wrapper-focused,
+.jd-seed-doc-input .ant-input,
+.jd-seed-doc-input .ant-input:hover,
+.jd-seed-doc-input .ant-input:focus,
+.jd-seed-doc-input .ant-input:focus-visible,
+.jd-seed-doc-input input,
+.jd-seed-doc-input input:focus,
+.jd-seed-doc-input input:focus-visible,
+.jd-seed-doc-input textarea,
+.jd-seed-doc-input textarea:focus,
+.jd-seed-doc-input textarea:focus-visible {
+  border: none !important;
+  outline: none !important;
+  outline-width: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  caret-color: #1677ff !important;
+}
+
+.jd-seed-doc-input-custom-caret,
+.jd-seed-doc-input-custom-caret input,
+.jd-seed-doc-input-custom-caret textarea,
+.jd-seed-doc-input-custom-caret .ant-input {
+  caret-color: transparent !important;
+}
+
+.jd-seed-doc-input ::selection,
+.jd-seed-doc-input input::selection,
+.jd-seed-doc-input textarea::selection {
+  background: rgba(22, 119, 255, 0.2);
+}
+
+@keyframes jdSeedCaretBlink {
+  0%,
+  56% {
+    opacity: 1;
+  }
+  78%,
+  92% {
+    opacity: 0.08;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.jd-seed-custom-caret {
+  width: 3px;
+  border-radius: 2px;
+  background: #1677ff;
+  box-shadow:
+    0 0 0 1px rgba(22, 119, 255, 0.22),
+    0 0 7px rgba(22, 119, 255, 0.36);
+  animation: jdSeedCaretBlink 1.05s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}

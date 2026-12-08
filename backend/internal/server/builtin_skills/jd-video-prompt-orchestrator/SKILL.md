@@ -1,16 +1,17 @@
 ---
 name: 视频Prompt编排
-description: 面向京东种草视频（jd_video）与贝壳 AIGC 平台的纯标准库视频编排技能（v1.0.0），实现 9:16 实景定妆首镜（避让底部20%小黄车遮挡）→ MAGI-2 15s 三段式时间轴直出 + 缺背禁转 + 闭唇画外音锁 + 同 SKU 5 槽位场景/人设/音色全量防重。
+description: 面向京东种草视频（jd_video）与贝壳 AIGC 平台的纯标准库视频编排技能，实现全行业 6 部位域路由、9:16 实景定妆首镜（避让底部 20% 小黄车遮挡）→ MAGI-2 15s 5 槽位差异化三段式时间轴、纯素面/固有文字硬锁、缺背禁转、闭唇画外音锁与同 SKU 人设/场景/性别/音色防重。
 when_to_use: 当需要为京东视频 SKU 编排 9:16 竖版 14～15 秒 MAGI-2 时间轴视频提示词、规划避让底部小黄车的定妆首镜构图或执行视频时间轴防穿帮校对时自动激活
 builtin_tools: [run_skill_script]
 system_bins: [python3]
+version: 1.1.0
 ---
 
-# 视频Prompt编排技能（jd-video-prompt-orchestrator · v1.0.0）
+# 视频提示词编排技能
 
 ## 核心定位
 
-面向 **京东竖版种草流（`9:16` / `1080×1920` / `14～15s`）**，消费共享的 `16:9` 无字商品多视图与动态视觉资产库，为 `MAGI-2`（`POST /v2/generations`，`enhancePrompt: false`）编排零穿帮、高物理真实感的单段 15 秒时间轴视频提示词。
+面向 **京东竖版种草流（`9:16` / `1080×1920` / `14～15s`）**，消费共享的 `16:9` 无字商品多视图与 v7.3 极简动态视觉资产库（`场景/`、`动作/{人物,静物}/`、`色卡/`、`规则/*.json`，支持 `style_vibe` 风格流派与 `camera_height_mode` 机位离地高度同频优选，兼容旧版 `v7.1/v7.2`），为 `MAGI-2`（`POST /v2/generations`，`enhancePrompt: false`）编排零穿帮、高物理真实感的单段 15 秒时间轴视频提示词。
 
 ## 六大硬约束
 
@@ -18,13 +19,15 @@ system_bins: [python3]
 2. **缺背禁转背（`has_back=false`）**：未核实背面视角时，时间轴全程锁定正面至 `45°` 斜侧角度，严禁 `180°` 转身露背。
 3. **画外音闭唇锁**：默认口播模式下，人物保持自然闭唇微笑或垂眸专注神态，**严禁张嘴说话口型或对镜头念词**。
 4. **零内生文字锁**：严禁画面内出现任何字幕、标题花字、价格贴纸、角标或水印（字幕与花字交由后端 FFmpeg 在 `Y≈1440px` 安全区统一压制）。
-5. **单状态服装与道具锁**：拉链开合高度、衣摆塞放、单手配饰在 `0~15s` 内保持唯一确定状态，严禁跨秒突变或凭空多出包袋。
-6. **三拍物理动作因果时间轴**：
-   - `[0.0s-3.5s]`：黄金前 3 秒动态视觉钩子（直接从抓穿/按压/踩压等体感动作切入）；
+5. **单状态服装与道具锁 + 素面/固有文字真值锁**：拉链开合高度、衣摆塞放、单手配饰在 `0~15s` 内保持唯一确定状态；纯素面商品触发零标硬锁，有固有 Logo/瓶身文字（96 字内）原位保真、不改写拼写。
+6. **三拍物理动作因果时间轴（5 槽位差异化 + 全行业 6 部位路由）**：
+   - 自动识别穿戴 5 区与全品类器物 `object`（美妆/3C/家电/食品/箱包/母婴宠物等，带帽衣服不误判帽子），按室内外与当季月份自适应光线；
+   - `[0.0s-3.5s]`：黄金前 3 秒动态视觉钩子（随 `slot_index 1..5` 变换切入动作）；
    - `[3.5s-10.0s]`：核心材质与工艺微距因果特写（轻触 → 施力 → 物理回弹/光影变化 → 短暂停留）；
    - `[10.0s-15.0s]`：实景自然动态展示与末尾 `1.0s` 平稳收势。
 
 ## CLI 契约
 
-- `python3 scripts/video_prompt_orchestrator.py orchestrate --json-stdin`
-- `python3 scripts/video_prompt_orchestrator.py check-timeline --json-stdin`
+- `python3 -B scripts/video_prompt_orchestrator.py orchestrate --json-stdin`（支持 `--json-file`）
+- `python3 -B scripts/video_prompt_orchestrator.py check-timeline --json-stdin`（支持 `--json-file`）
+- `python3 -B scripts/video_prompt_orchestrator.py --self-test`

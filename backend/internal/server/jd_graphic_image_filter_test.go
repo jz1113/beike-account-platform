@@ -582,7 +582,7 @@ func TestJdWanbangUnkeyedPropImgsGoToMainPoolAndHighResContactSheet(t *testing.T
 		}
 	}
 
-	// 3. 验证 Contact Sheet 单元格尺寸提升：<=4 张为 480px、5~9 张为 440px、>=10 张为 384px
+	// 3. 验证 Contact Sheet 单元格尺寸提升：<=4 张为 560px、5~9 张为 512px、>=10 张为 448px
 	decodeSheetBounds := func(count int) image.Rectangle {
 		imgs := make([]image.Image, count)
 		srcs := make([]string, count)
@@ -606,14 +606,14 @@ func TestJdWanbangUnkeyedPropImgsGoToMainPoolAndHighResContactSheet(t *testing.T
 		}
 		return image.Rect(0, 0, cfg.Width, cfg.Height)
 	}
-	if b3 := decodeSheetBounds(3); b3.Dx() != 2*480+3*jdContactSheetGap || b3.Dy() != 2*480+3*jdContactSheetGap {
-		t.Fatalf("3张拼图单元格应为 480px，实际画布=%dx%d", b3.Dx(), b3.Dy())
+	if b3 := decodeSheetBounds(3); b3.Dx() != 2*560+3*jdContactSheetGap || b3.Dy() != 2*560+3*jdContactSheetGap {
+		t.Fatalf("3张拼图单元格应为 560px，实际画布=%dx%d", b3.Dx(), b3.Dy())
 	}
-	if b5 := decodeSheetBounds(5); b5.Dx() != 3*440+4*jdContactSheetGap || b5.Dy() != 2*440+3*jdContactSheetGap {
-		t.Fatalf("5张拼图单元格应为 440px，实际画布=%dx%d", b5.Dx(), b5.Dy())
+	if b5 := decodeSheetBounds(5); b5.Dx() != 3*512+4*jdContactSheetGap || b5.Dy() != 2*512+3*jdContactSheetGap {
+		t.Fatalf("5张拼图单元格应为 512px，实际画布=%dx%d", b5.Dx(), b5.Dy())
 	}
-	if b10 := decodeSheetBounds(10); b10.Dx() != 4*384+5*jdContactSheetGap || b10.Dy() != 3*384+4*jdContactSheetGap {
-		t.Fatalf("10张拼图单元格应为 384px，实际画布=%dx%d", b10.Dx(), b10.Dy())
+	if b10 := decodeSheetBounds(10); b10.Dx() != 4*448+5*jdContactSheetGap || b10.Dy() != 3*448+4*jdContactSheetGap {
+		t.Fatalf("10张拼图单元格应为 448px，实际画布=%dx%d", b10.Dx(), b10.Dy())
 	}
 }
 
@@ -1101,5 +1101,194 @@ func TestJdFilterDefault50ConcurrencyAndAdaptiveThrottleStatus(t *testing.T) {
 			time.Sleep(40 * time.Millisecond)
 		}
 		t.Fatalf("自适应降速批量筛图测试超时未结束")
+	})
+}
+
+func TestJdFilterV23GatesAndFrontmatterVersion(t *testing.T) {
+	t.Run("detail_only_without_primary_enters_manual_salvage", func(t *testing.T) {
+		st, err := store.New(filepath.Join(t.TempDir(), "jd_v23_detail_only.db"))
+		if err != nil {
+			t.Fatalf("初始化临时数据库失败: %v", err)
+		}
+		defer st.Close()
+		srv := New(st, "test-secret-v23-detail", "")
+
+		skuID, _ := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+			SkuID:          "10088001",
+			SkuName:        "防晒冲锋衣 黑色 L",
+			CollectedTitle: "防晒冲锋衣 黑色 L",
+			CatL1:          "运动户外",
+			CatL2:          "户外服饰",
+			CatL3:          "冲锋衣",
+			MaxCount:       2,
+			AssignDate:     "2026-12-06",
+			Props:          map[string]string{"颜色": "黑色"},
+			CollectStatus:  "success",
+		})
+		skuDir := filepath.Join(st.DataDir(), "jd_sku_pool", "1")
+		_ = os.MkdirAll(skuDir, 0o755)
+		_ = os.WriteFile(filepath.Join(skuDir, "fabric_macro.jpg"), makeDistinctPatternJPEG(t, 0, color.RGBA{25, 25, 28, 255}), 0o644)
+		_ = os.WriteFile(filepath.Join(skuDir, "white_other.jpg"), makeDistinctPatternJPEG(t, 1, color.RGBA{240, 240, 240, 255}), 0o644)
+		uMacro := "/api/jd/graphic/sku-files/1/fabric_macro.jpg"
+		uWhite := "/api/jd/graphic/sku-files/1/white_other.jpg"
+
+		_ = st.UpdateJdSkuCollectResult(skuID, model.JdSkuPoolItem{
+			CollectedTitle: "防晒冲锋衣 黑色 L",
+			CoverURL:       uMacro,
+			MainImages:     []string{uMacro, uWhite},
+			Props:          map[string]string{"颜色": "黑色"},
+			CollectStatus:  "success",
+			CollectSource:  "test",
+			CollectedAt:    time.Now().UnixMilli(),
+		})
+
+		mockAiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "chat-mock-detail-only",
+				"choices": []any{
+					map[string]any{
+						"message": map[string]any{
+							"content": `{"summary":"仅剩1张面料微距细节图","items":[{"index":1,"keep":true,"role":"detail","reason":"黑色面料微距"},{"index":2,"keep":false,"reason":"异色白色款"}]}`,
+						},
+					},
+				},
+			})
+		}))
+		defer mockAiSrv.Close()
+		_, _ = st.SaveAiProviderSite(model.AiProviderSite{
+			Name:            "MockVisionDetailOnly",
+			BaseURL:         mockAiSrv.URL,
+			APIKey:          "[REDACTED:SECRET]",
+			ProtocolMode:    "openai_relay",
+			SupportedModels: []string{"gemini-4-hydrogen"},
+			AllowAnyModel:   true,
+			Priority:        1,
+			Enabled:         true,
+		})
+
+		loaded, _ := st.GetJdSkuPoolItem(skuID)
+		filterRes, _, keptCnt, rejCnt, _, fErr := srv.FilterOneJdSkuWithAI(context.Background(), loaded, "gemini-4-hydrogen", "tester", "127.0.0.1")
+		if fErr != nil {
+			t.Fatalf("AI 筛图失败: %v", fErr)
+		}
+		if filterRes == nil || filterRes.Status != "manual_salvage" || keptCnt != 0 || rejCnt != 0 {
+			t.Fatalf("仅剩 detail 无 primary 时必须进入 manual_salvage，实际 status=%+v kept=%d rej=%d", filterRes, keptCnt, rejCnt)
+		}
+		after, _ := st.GetJdSkuPoolItem(skuID)
+		if len(after.MainImages) != 2 {
+			t.Fatalf("进入回捞池应保留全部 2 张原始图，实际=%v", after.MainImages)
+		}
+	})
+
+	t.Run("string_bool_hash_index_and_dead_link_vs_timeout", func(t *testing.T) {
+		st, err := store.New(filepath.Join(t.TempDir(), "jd_v23_dead_and_types.db"))
+		if err != nil {
+			t.Fatalf("初始化临时数据库失败: %v", err)
+		}
+		defer st.Close()
+		srv := New(st, "test-secret-v23-dead", "")
+
+		skuID, _ := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+			SkuID:          "10088002",
+			SkuName:        "户外冷帽 米白色",
+			CollectedTitle: "户外冷帽 米白色",
+			CatL1:          "服饰内衣",
+			CatL2:          "配饰",
+			CatL3:          "帽子",
+			MaxCount:       2,
+			AssignDate:     "2026-12-06",
+			Props:          map[string]string{"颜色": "米白色"},
+			CollectStatus:  "success",
+		})
+		skuDir := filepath.Join(st.DataDir(), "jd_sku_pool", "1")
+		_ = os.MkdirAll(skuDir, 0o755)
+		_ = os.WriteFile(filepath.Join(skuDir, "valid_black.jpg"), makeDistinctPatternJPEG(t, 0, color.RGBA{20, 20, 22, 255}), 0o644)
+		_ = os.WriteFile(filepath.Join(skuDir, "valid_beige.jpg"), makeDistinctPatternJPEG(t, 1, color.RGBA{235, 226, 205, 255}), 0o644)
+
+		uDead := "/api/jd/graphic/sku-files/1/missing_dead.jpg"
+		uBlack := "/api/jd/graphic/sku-files/1/valid_black.jpg"
+		uBeige := "/api/jd/graphic/sku-files/1/valid_beige.jpg"
+
+		_ = st.UpdateJdSkuCollectResult(skuID, model.JdSkuPoolItem{
+			CollectedTitle: "户外冷帽 米白色",
+			CoverURL:       uDead,
+			MainImages:     []string{uDead, uBlack, uBeige},
+			Props:          map[string]string{"颜色": "米白色"},
+			CollectStatus:  "success",
+			CollectSource:  "test",
+			CollectedAt:    time.Now().UnixMilli(),
+		})
+
+		mockAiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "chat-mock-types",
+				"choices": []any{
+					map[string]any{
+						"message": map[string]any{
+							"content": `{"summary":"仅保留#2米白色主图","items":[{"index":"#1","keep":"false","role":"primary","reason":"异色黑色款"},{"index":"2","keep":"true","role":"primary","reason":"米白色正面净图"}]}`,
+						},
+					},
+				},
+			})
+		}))
+		defer mockAiSrv.Close()
+		_, _ = st.SaveAiProviderSite(model.AiProviderSite{
+			Name:            "MockVisionTypes",
+			BaseURL:         mockAiSrv.URL,
+			APIKey:          "[REDACTED:SECRET]",
+			ProtocolMode:    "openai_relay",
+			SupportedModels: []string{"gemini-4-hydrogen"},
+			AllowAnyModel:   true,
+			Priority:        1,
+			Enabled:         true,
+		})
+
+		loaded, _ := st.GetJdSkuPoolItem(skuID)
+		filterRes, nextCover, keptCnt, rejCnt, _, fErr := srv.FilterOneJdSkuWithAI(context.Background(), loaded, "gemini-4-hydrogen", "tester", "127.0.0.1")
+		if fErr != nil {
+			t.Fatalf("死链首图自动剔除场景应正常完成筛图，实际 err=%v", fErr)
+		}
+		if filterRes.Status != "ai_filtered" || keptCnt != 1 || rejCnt != 2 || nextCover != uBeige {
+			t.Fatalf("期望剔除死链与字符串false黑色图并仅留米白图，实际 status=%s kept=%d rej=%d cover=%s", filterRes.Status, keptCnt, rejCnt, nextCover)
+		}
+
+		// 网络 503 超时图不得被当作合格图放行，必须中止修改等待重试
+		timeoutSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer timeoutSrv.Close()
+		skuID2, _ := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+			SkuID:         "10088003",
+			SkuName:       "户外冷帽 黑色",
+			CollectStatus: "success",
+		})
+		uFail503 := timeoutSrv.URL + "/timeout.jpg"
+		_ = st.UpdateJdSkuCollectResult(skuID2, model.JdSkuPoolItem{
+			CoverURL:      uFail503,
+			MainImages:    []string{uFail503, uBlack},
+			CollectStatus: "success",
+			CollectSource: "test",
+			CollectedAt:   time.Now().UnixMilli(),
+		})
+		loaded2, _ := st.GetJdSkuPoolItem(skuID2)
+		if _, _, _, _, _, err2 := srv.FilterOneJdSkuWithAI(context.Background(), loaded2, "gemini-4-hydrogen", "tester", "127.0.0.1"); err2 == nil {
+			t.Fatalf("遇 503 网络失败候选图必须中止本次筛图等待重试，不得跳过审核放行")
+		}
+	})
+
+	t.Run("parse_skill_frontmatter_version_and_strip_cli_section", func(t *testing.T) {
+		fm := parseSkillMarkdown(jdSmartImageFilterSkillMarkdown)
+		if fm.Version != "2.3.0" || fm.Name != "智能筛图" {
+			t.Fatalf("parseSkillMarkdown 未正确解析 version=2.3.0，实际=%+v", fm)
+		}
+		sysPrompt := defaultJdSmartImageFilterSkillBody()
+		if strings.Contains(sysPrompt, "## 配套资源清单") || strings.Contains(sysPrompt, "validate_filter_json.py") {
+			t.Fatalf("defaultJdSmartImageFilterSkillBody 应剥离离线配套资源清单，实际=%s", sysPrompt)
+		}
+		if !strings.Contains(sysPrompt, "分品类候选图甄别细则") {
+			t.Fatalf("defaultJdSmartImageFilterSkillBody 应包含分品类细则")
+		}
 	})
 }

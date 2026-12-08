@@ -51,10 +51,13 @@ def _load_env_file_defaults(extra_paths: list[Path] | None = None) -> dict[str, 
     env_hint = os.environ.get("TOS_ENV_FILE", "").strip()
     if env_hint:
         candidates.append(Path(env_hint).expanduser())
+    beike_root = Path(
+        os.environ.get("BEIKE_PROJECT_ROOT") or (Path.home() / "Downloads" / "贝壳AIGC内容管理平台")
+    ).expanduser()
     candidates.extend([
         Path.home() / ".gemini" / "config" / "ai-media.env",
-        Path("/Users/huayuzulin/Downloads/贝壳AIGC内容管理平台/.env"),
-        Path("/Users/huayuzulin/Downloads/贝壳AIGC内容管理平台/backend/.env"),
+        beike_root / ".env",
+        beike_root / "backend" / ".env",
     ])
     for fp in candidates:
         if not fp.is_file():

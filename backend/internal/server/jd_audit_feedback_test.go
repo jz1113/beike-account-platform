@@ -984,8 +984,8 @@ func TestJdCoreAuditIsolationAndLifecycleFixes(t *testing.T) {
 			break
 		}
 	}
-	if distSk == nil || distSk.Version != "7.0.0" {
-		t.Fatalf("expected jd-seed-asset-distiller v7.0.0, got %+v", distSk)
+	if distSk == nil || distSk.Version != "7.2.0" {
+		t.Fatalf("expected jd-seed-asset-distiller v7.2.0, got %+v", distSk)
 	}
 	// 模拟磁盘旧版 SKILL.md 与未锁定的 DB PromptContent 一致时，EnsureBuiltinCenterSkills 自动刷新为最新内置正文
 	oldMD := "---\nname: 视觉素材提炼\ndescription: 旧版描述\n---\nOLD_UNLOCKED_BODY"

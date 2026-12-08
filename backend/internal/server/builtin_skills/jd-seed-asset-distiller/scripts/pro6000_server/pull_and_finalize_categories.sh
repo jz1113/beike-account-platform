@@ -8,12 +8,14 @@ set -euo pipefail
 
 CATS_ARG="${1:?请传入要拉回的云端目录名，如 \"运动长裤\" 或 \"运动长裤,户外照明\"}"
 if [[ -z "${OUT_ROOT:-}" ]]; then
-  if [[ -d "/Volumes/H/种草图文资产库" ]]; then
-    OUT_ROOT="/Volumes/H/种草图文资产库"
-  elif [[ -d "/Volumes/H/运动户外_精品资产库" ]]; then
-    OUT_ROOT="/Volumes/H/运动户外_精品资产库"
+  if [[ -d "/Volumes/H/种草图文资产库/动作/人物全身" || -d "/Volumes/H/种草图文资产库/场景/室内" ]]; then
+    OUT_ROOT="/Volumes/H/清洗完_成品资产库"
+  elif [[ -d "/Volumes/H/清洗完_成品资产库" ]]; then
+    OUT_ROOT="/Volumes/H/清洗完_成品资产库"
+  elif [[ -d "/Volumes/H/种草图文资产库_v73" ]]; then
+    OUT_ROOT="/Volumes/H/种草图文资产库_v73"
   else
-    OUT_ROOT="/Volumes/H/种草图文资产库"
+    OUT_ROOT="/Volumes/H/清洗完_成品资产库"
   fi
 fi
 SSH_HOST="${SSH_HOST:-autodl-h3}"
@@ -28,9 +30,10 @@ else
   REMOTE_PACK="/root/autodl-tmp/curated_batch/out/03_system_assets_pack"
   IS_ZH_PACK=0
 fi
-POOL_CORE="/Volumes/H/运动户外_精品池/在产类目"
+POOL_CORE="${INPUT_DIR:-${POOL_CORE:-/Volumes/H/运动户外_优质}}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILL_SCRIPTS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+UV_BIN="${UV_BIN:-$(command -v uv || echo "${HOME}/.local/bin/uv")}"
 
 echo "=== [1/4] ${PULL_STREAMS} 路 aes128-gcm 并发 tar 流增量拉回已完工批次 (v7.0 全子目录支持): ${CATS_ARG} ==="
 python3 - "${OUT_PACK}" "${REMOTE_PACK}" "${CATS_ARG}" "${IS_ZH_PACK}" "${SSH_HOST}" "${SSH_CONFIG_FILE}" "${PULL_STREAMS}" <<'PY'
@@ -181,7 +184,7 @@ if [[ "${IS_ZH_PACK}" == "0" ]]; then
   ln -sfn "03_system_assets_pack" "${OUT_ROOT}/system_assets_pack"
 
   echo "=== [2/4] 旧版包本机合并重建 pose_index 与 env_index ==="
-  /Users/huayuzulin/.local/bin/uv run --with pillow --with numpy python3 - "${OUT_ROOT}" "${SKILL_SCRIPTS_DIR}" "${CATS_ARG}" <<'PY'
+  "${UV_BIN}" run --with pillow --with numpy python3 - "${OUT_ROOT}" "${SKILL_SCRIPTS_DIR}" "${CATS_ARG}" <<'PY'
 import json, re, sys
 from pathlib import Path
 
@@ -194,7 +197,14 @@ import v4_common
 
 _, pack_dir, is_zh_pack = dd._resolve_pack_layout(out_root, for_write=False)
 p_info = dd._pack_paths(pack_dir, is_zh=is_zh_pack)
-posts = json.loads(Path("/Volumes/H/运动户外_精品池/.distill_cache/v40_scanned_posts_curated_quota.json").read_text(encoding="utf-8"))
+posts = []
+for cp_cand in (
+    out_root / ".distill_cache" / "v40_scanned_posts_curated_quota.json",
+    Path("/Volumes/H/运动户外_精品池/.distill_cache/v40_scanned_posts_curated_quota.json"),
+):
+    if cp_cand.is_file():
+        posts = json.loads(cp_cand.read_text(encoding="utf-8"))
+        break
 cat_map = dd._build_category_order_map(posts)
 
 mf_path = dd._pick_existing_path(p_info["manifest_file"], p_info["manifest_file_legacy"])
@@ -395,22 +405,32 @@ else
   echo "=== [2/4] v6.2/v7.0 中文纯图结构，跳过旧版 sidecar 重建（规则/*.json 已增量对齐） ==="
 fi
 
-echo "=== [3/4] 本机 macOS PingFang SC 增量渲染色卡 (colors) 与规则 (rules) ==="
-mkdir -p "${POOL_CORE}/.distill_cache"
-if [[ ! -f "${POOL_CORE}/.distill_cache/v40_scanned_posts_curated_quota.json" ]]; then
-  cp -f "/Volumes/H/运动户外_精品池/.distill_cache/v40_scanned_posts_curated_quota.json" "${POOL_CORE}/.distill_cache/"
-fi
+echo "=== [3/4] 本机 macOS PingFang SC 增量渲染色卡 (colors) 与规则 (rules)（输入原目录绝对只读） ==="
 for st in colors rules; do
-  /Users/huayuzulin/.local/bin/uv run --with pillow --with numpy python3 \
-    "${SKILL_SCRIPTS_DIR}/distiller_tool.py" distill-dynamic \
-    --input-dir "${POOL_CORE}" \
-    --out-dir "${OUT_ROOT}" \
-    --categories "${CATS_ARG}" \
-    --scan-preset curated \
-    --step "${st}"
+  if python3 -c "import PIL, numpy" >/dev/null 2>&1; then
+    python3 -B "${SKILL_SCRIPTS_DIR}/distiller_tool.py" distill-dynamic \
+      --input-dir "${POOL_CORE}" \
+      --out-dir "${OUT_ROOT}" \
+      --categories "${CATS_ARG}" \
+      --scan-preset curated \
+      --step "${st}"
+  else
+    "${UV_BIN}" run --with pillow --with numpy python3 -B \
+      "${SKILL_SCRIPTS_DIR}/distiller_tool.py" distill-dynamic \
+      --input-dir "${POOL_CORE}" \
+      --out-dir "${OUT_ROOT}" \
+      --categories "${CATS_ARG}" \
+      --scan-preset curated \
+      --step "${st}"
+  fi
 done
 
 echo "=== [4/4] 终验 validate-dynamic ==="
-/Users/huayuzulin/.local/bin/uv run --with pillow --with numpy python3 \
-  "${SKILL_SCRIPTS_DIR}/distiller_tool.py" \
-  validate-dynamic --out-dir "${OUT_ROOT}"
+if python3 -c "import PIL, numpy" >/dev/null 2>&1; then
+  python3 -B "${SKILL_SCRIPTS_DIR}/distiller_tool.py" \
+    validate-dynamic --out-dir "${OUT_ROOT}"
+else
+  "${UV_BIN}" run --with pillow --with numpy python3 -B \
+    "${SKILL_SCRIPTS_DIR}/distiller_tool.py" \
+    validate-dynamic --out-dir "${OUT_ROOT}"
+fi

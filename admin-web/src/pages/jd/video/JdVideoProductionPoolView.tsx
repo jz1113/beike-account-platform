@@ -5,13 +5,10 @@ import {
   DownloadOutlined,
   LinkOutlined,
   LoadingOutlined,
-  PictureOutlined,
   PlayCircleOutlined,
   ReloadOutlined,
   SearchOutlined,
-  SoundOutlined,
   StopOutlined,
-  ThunderboltOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons';
 import {
@@ -21,7 +18,6 @@ import {
 } from '@tanstack/react-query';
 import { history, useAccess, useSearchParams } from '@umijs/max';
 import {
-  Alert,
   App,
   Badge,
   Button,
@@ -32,15 +28,11 @@ import {
   Flex,
   Image,
   Input,
-  Modal,
-  Progress,
-  Radio,
   Row,
   Segmented,
   Select,
   Space,
   Spin,
-  Switch,
   Table,
   Tag,
   Tooltip,
@@ -51,7 +43,6 @@ import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FilterTabs } from '@/components/FilterTabs';
 import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
-import { downloadWithAuth } from '@/services/manage/transport';
 import type {
   JdContentItem,
   JdCycleNodeSummary,
@@ -71,6 +62,7 @@ import {
 import {
   computeJdProductionTrackCounts,
   filterJdProductionItemsByTrack,
+  isJdSkuActivelyProducing,
   type ProductionTrackKey,
   resolveJdProductionBarColor,
   resolveJdProductionCardStatusMeta,
@@ -173,12 +165,11 @@ interface JdVideoProductionPoolViewProps {
     scheduleNodes?: JdCycleNodeSummary[];
   };
   personas: JdVideoVoicePersona[];
-  onOpenVoicePool: () => void;
 }
 
 export const JdVideoProductionPoolView: React.FC<
   JdVideoProductionPoolViewProps
-> = ({ externalSummary, personas, onOpenVoicePool }) => {
+> = ({ externalSummary, personas }) => {
   const { token } = theme.useToken();
   const { message } = App.useApp();
   const access = useAccess();
@@ -234,17 +225,9 @@ export const JdVideoProductionPoolView: React.FC<
     return parsed >= 12 ? parsed : 24;
   });
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
-
-  // 批量生成视频弹窗 & 多视图弹窗 & 预览重混抽屉
-  const [autoModalOpen, setAutoModalOpen] = useState(false);
-  const [audioMode, setAudioMode] = useState<'voiceover' | 'ambient_bgm'>(
-    'voiceover',
-  );
-  const [selectedVoiceId, setSelectedVoiceId] = useState<string>('');
-  const [autoMultiview, setAutoMultiview] = useState<boolean>(true);
-  const [concurrency, setConcurrency] = useState<number>(2);
-  const [startingBatch, setStartingBatch] = useState(false);
-  const [startingMv, setStartingMv] = useState(false);
+  const [exportingTable, setExportingTable] = useState(false);
+  const [enqueuingAuto, setEnqueuingAuto] = useState(false);
+  const [stoppingAuto, setStoppingAuto] = useState(false);
   const [resumingJobId, setResumingJobId] = useState<number>(0);
   const [previewItem, setPreviewItem] = useState<JdContentItem | null>(null);
 
@@ -308,6 +291,12 @@ export const JdVideoProductionPoolView: React.FC<
     queryKey: ['jd-video-production-skus', queryParams],
     queryFn: () => jdApi.listJdVideoSkus(queryParams),
     placeholderData: keepPreviousData,
+    refetchInterval: (q) =>
+      q.state.data?.items?.some(
+        (it) => it.autoProducing || it.multiview?.status === 'generating',
+      )
+        ? 3000
+        : false,
   });
 
   const { data: multiviewJob, refetch: refetchMultiviewJob } =
@@ -487,38 +476,6 @@ export const JdVideoProductionPoolView: React.FC<
     history.push(`/jd/video/detail?${qs.toString()}`);
   };
 
-  const handleBatchMultiview = async () => {
-    const selectedIds = selectedRowKeys
-      .map((k) => Number(k))
-      .filter((n) => Number.isFinite(n) && n > 0);
-    setStartingMv(true);
-    try {
-      await jdApi.startJdVideoMultiviewJob({
-        ...(selectedIds.length > 0
-          ? { ids: selectedIds }
-          : {
-              startDate: dateRange[0] || undefined,
-              endDate: dateRange[1] || undefined,
-              catL1: catL1Filter !== 'ALL' ? catL1Filter : undefined,
-              catL2: catL2Filter !== 'ALL' ? catL2Filter : undefined,
-              catL3: catL3Filter !== 'ALL' ? catL3Filter : undefined,
-              keyword: appliedKeyword || undefined,
-              onlyFiltered: false,
-            }),
-        labelMode: 'none',
-        concurrency: 2,
-      });
-      message.success('已启动视频池 16:9 无字多视图批量生成');
-      await refetchMultiviewJob();
-    } catch (err) {
-      message.error(
-        err instanceof Error ? err.message : '启动多视图批量任务失败',
-      );
-    } finally {
-      setStartingMv(false);
-    }
-  };
-
   const handleResumeVideoJob = async (job: JdVideoJobItem) => {
     if (!job.skuPoolId || resumingJobId) return;
     setResumingJobId(job.id);
@@ -542,39 +499,102 @@ export const JdVideoProductionPoolView: React.FC<
     }
   };
 
-  const handleStartBatchVideo = async () => {
+  const handleEnqueueRetry = async () => {
+    if (enqueuingAuto) return;
     const selectedIds = selectedRowKeys
       .map((k) => Number(k))
       .filter((n) => Number.isFinite(n) && n > 0);
     const targetIds =
-      selectedIds.length > 0
-        ? selectedIds
-        : filteredItems.slice(0, 10).map((it) => it.id);
+      selectedIds.length > 0 ? selectedIds : filteredItems.map((it) => it.id);
     if (targetIds.length === 0) {
-      message.warning('当前列表暂无可排产的视频商品');
+      message.warning('当前暂无需要重试或补做的视频商品');
       return;
     }
-    setStartingBatch(true);
+    setEnqueuingAuto(true);
     try {
-      await jdApi.startJdVideoBatchJob({
-        skuPoolIds: targetIds,
-        audioMode,
-        voicePoolId: selectedVoiceId || undefined,
-        autoMultiview,
-        concurrency,
-      });
-      message.success(
-        `已启动 ${targetIds.length} 款视频商品的 MAGI-2 15s 自动生产队列`,
-      );
-      setAutoModalOpen(false);
+      const res = await jdApi.enqueueJdVideoAutoProduce(targetIds);
       setSelectedRowKeys([]);
+      if (res.enqueued > 0) {
+        message.success(`已将 ${res.enqueued} 个视频商品排入后台自动制作队列`);
+      } else if (res.alreadyRunning > 0) {
+        message.info(`所选商品中有 ${res.alreadyRunning} 个已在后台制作中`);
+      } else {
+        message.info('当前选定商品暂无待补做或可重做的槽位');
+      }
       await refreshAll();
     } catch (err) {
-      message.error(
-        err instanceof Error ? err.message : '启动批量视频任务失败',
+      message.error(err instanceof Error ? err.message : '排入后台队列失败');
+    } finally {
+      setEnqueuingAuto(false);
+    }
+  };
+
+  const handleStopAutoProduce = async () => {
+    if (stoppingAuto) return;
+    setStoppingAuto(true);
+    try {
+      const res = await jdApi.stopJdVideoAutoProduce();
+      message.info(
+        res.drained > 0
+          ? `已停止排队并清理 ${res.drained} 个待执行任务`
+          : '已请求停止视频自动制作队列',
+      );
+      await refreshAll();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '停止排队失败');
+    } finally {
+      setStoppingAuto(false);
+    }
+  };
+
+  const handleExportTable = async () => {
+    if (exportingTable) return;
+    const selectedIds = selectedRowKeys
+      .map((k) => Number(k))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    const targetAuditStatus =
+      track === 'pending_audit'
+        ? 'pending'
+        : track === 'rejected'
+          ? 'rejected'
+          : 'approved';
+    const selectedSet = new Set(selectedIds);
+    const targetItems =
+      selectedIds.length > 0
+        ? rawItems.filter((r) => selectedSet.has(r.id))
+        : filteredItems;
+    const matchCount = targetItems.reduce((sum, r) => {
+      if (targetAuditStatus === 'pending') return sum + (r.pendingCount || 0);
+      if (targetAuditStatus === 'rejected') return sum + (r.rejectedCount || 0);
+      return sum + (r.approvedCount || 0);
+    }, 0);
+    if (matchCount === 0) {
+      message.warning(
+        targetAuditStatus === 'approved'
+          ? '当前选定范围内暂无已过审成片可导出'
+          : '当前选定范围内暂无对应状态成片可导出',
+      );
+      return;
+    }
+    setExportingTable(true);
+    try {
+      await jdApi.exportJdContentTableXlsx(
+        'video',
+        {
+          skuPoolIds: selectedIds.length > 0 ? selectedIds : undefined,
+          auditStatus: targetAuditStatus,
+          startDate: dateRange[0] || undefined,
+          endDate: dateRange[1] || undefined,
+          catL1: catL1Filter !== 'ALL' ? catL1Filter : undefined,
+          catL2: catL2Filter !== 'ALL' ? catL2Filter : undefined,
+          catL3: catL3Filter !== 'ALL' ? catL3Filter : undefined,
+          maxCount: maxCountFilter > 0 ? maxCountFilter : undefined,
+          keyword: appliedKeyword || undefined,
+        },
+        `京东视频成片表格_${dayjs().format('YYYYMMDD_HHmm')}.xlsx`,
       );
     } finally {
-      setStartingBatch(false);
+      setExportingTable(false);
     }
   };
 
@@ -587,12 +607,100 @@ export const JdVideoProductionPoolView: React.FC<
     { key: 'unproduced', label: '待制作', count: trackCounts.unproduced },
     { key: 'producing', label: '制作中', count: trackCounts.producing },
     { key: 'pending_audit', label: '待审核', count: trackCounts.pending_audit },
-    { key: 'fulfilled', label: '已达标', count: trackCounts.fulfilled },
+    { key: 'fulfilled', label: '已过审', count: trackCounts.fulfilled },
     { key: 'rejected', label: '有驳回', count: trackCounts.rejected },
   ];
 
   const pendingAuditPosts =
     summary?.pendingAuditPosts ?? externalSummary?.pendingAuditPosts ?? 0;
+
+  const renderTrackPrimaryAction = () => {
+    if (track === 'unproduced') {
+      return (
+        <Button
+          type="primary"
+          icon={<ReloadOutlined />}
+          loading={enqueuingAuto}
+          disabled={filteredItems.length === 0}
+          style={{ height: 36, borderRadius: 9 }}
+          onClick={() => void handleEnqueueRetry()}
+        >
+          {selectedRowKeys.length > 0
+            ? `重试 / 补做已选 (${selectedRowKeys.length})`
+            : `一键重试 / 补做 (${filteredItems.length})`}
+        </Button>
+      );
+    }
+    if (track === 'producing') {
+      if (trackCounts.producing === 0) return null;
+      return (
+        <Button
+          danger
+          icon={<StopOutlined />}
+          loading={stoppingAuto}
+          style={{ height: 36, borderRadius: 9 }}
+          onClick={() => void handleStopAutoProduce()}
+        >
+          停止排队 ({trackCounts.producing})
+        </Button>
+      );
+    }
+    if (track === 'pending_audit') {
+      if (!access.canAuditData) return null;
+      return (
+        <Button
+          type="primary"
+          icon={<CheckCircleOutlined />}
+          style={{ height: 36, borderRadius: 9 }}
+          onClick={() => history.push('/jd/video/audit?from=production')}
+        >
+          去审核
+          {pendingAuditPosts > 0 && (
+            <Badge
+              count={pendingAuditPosts}
+              overflowCount={999}
+              style={{
+                marginLeft: 6,
+                backgroundColor: token.colorWarning,
+              }}
+            />
+          )}
+        </Button>
+      );
+    }
+    if (track === 'fulfilled') {
+      return (
+        <Button
+          type="primary"
+          icon={<DownloadOutlined />}
+          loading={exportingTable}
+          style={{ height: 36, borderRadius: 9 }}
+          onClick={() => void handleExportTable()}
+        >
+          {selectedRowKeys.length > 0
+            ? `导出表格 (${selectedRowKeys.length})`
+            : '导出表格'}
+        </Button>
+      );
+    }
+    if (track === 'rejected') {
+      return (
+        <Button
+          type="primary"
+          icon={<ReloadOutlined />}
+          loading={enqueuingAuto}
+          disabled={filteredItems.length === 0}
+          style={{ height: 36, borderRadius: 9 }}
+          onClick={() => void handleEnqueueRetry()}
+        >
+          {selectedRowKeys.length > 0
+            ? `重做已选 (${selectedRowKeys.length})`
+            : `一键重做驳回 (${filteredItems.length})`}
+        </Button>
+      );
+    }
+    return null;
+  };
 
   return (
     <Flex vertical gap={12}>
@@ -601,7 +709,7 @@ export const JdVideoProductionPoolView: React.FC<
         styles={{ body: { padding: '16px 20px' } }}
         style={{ borderRadius: 12 }}
       >
-        {/* 第 1 行：制作池状态胶囊 + 14人音色 / 批量多视图 / 批量自动制作 / 审核 / 导出 */}
+        {/* 第 1 行：制作池状态胶囊 + 一阶段一动作 */}
         <Flex justify="space-between" align="center" wrap="wrap" gap={12}>
           <FilterTabs<ProductionTrackKey>
             value={track}
@@ -609,83 +717,13 @@ export const JdVideoProductionPoolView: React.FC<
             items={trackItems}
             onChange={(nextKey) => {
               setTrack(nextKey);
+              setSelectedRowKeys([]);
               setCurrentPage(1);
             }}
           />
 
           <Space wrap size={8}>
-            <Button
-              icon={<SoundOutlined />}
-              style={{ height: 36, borderRadius: 9 }}
-              onClick={onOpenVoicePool}
-            >
-              14人素人音色
-            </Button>
-            <Button
-              icon={<PictureOutlined />}
-              loading={startingMv}
-              style={{ height: 36, borderRadius: 9 }}
-              onClick={() => void handleBatchMultiview()}
-            >
-              {multiviewJob?.running
-                ? `多视图生成中 (${multiviewJob.done}/${multiviewJob.total})`
-                : selectedRowKeys.length > 0
-                  ? `批量生成多视图 (${selectedRowKeys.length})`
-                  : '批量生成多视图'}
-            </Button>
-            <Button
-              type="primary"
-              icon={<ThunderboltOutlined />}
-              style={{ height: 36, borderRadius: 9 }}
-              onClick={() => setAutoModalOpen(true)}
-            >
-              {selectedRowKeys.length > 0
-                ? `自动制作已选 (${selectedRowKeys.length})`
-                : '批量自动制作'}
-            </Button>
-            {access.canAuditData && (
-              <Button
-                icon={<CheckCircleOutlined />}
-                style={{ height: 36, borderRadius: 9 }}
-                onClick={() => history.push('/jd/video/audit?from=production')}
-              >
-                审核
-                {pendingAuditPosts > 0 && (
-                  <Badge
-                    count={pendingAuditPosts}
-                    overflowCount={999}
-                    style={{
-                      marginLeft: 6,
-                      backgroundColor: token.colorWarning,
-                    }}
-                  />
-                )}
-              </Button>
-            )}
-            <Button
-              icon={<DownloadOutlined />}
-              style={{ height: 36, borderRadius: 9 }}
-              onClick={() =>
-                void downloadWithAuth(
-                  '/api/jd/video/export-selected.zip?auditStatus=approved',
-                  `京东视频过审成片打包_${dayjs().format('YYYYMMDD_HHmm')}.zip`,
-                )
-              }
-            >
-              打包过审 ZIP
-            </Button>
-            <Button
-              icon={<DownloadOutlined />}
-              style={{ height: 36, borderRadius: 9 }}
-              onClick={() =>
-                void downloadWithAuth(
-                  '/api/jd/video/export.xlsx',
-                  `京东视频成片台账_${dayjs().format('YYYYMMDD_HHmm')}.xlsx`,
-                )
-              }
-            >
-              导出成片
-            </Button>
+            {renderTrackPrimaryAction()}
           </Space>
         </Flex>
 
@@ -858,79 +896,6 @@ export const JdVideoProductionPoolView: React.FC<
           </Space>
         </Flex>
       </Card>
-
-      {multiviewJob?.running ? (
-        <Alert
-          type="info"
-          showIcon
-          title={
-            <Flex justify="space-between" align="center" wrap="wrap" gap={8}>
-              <span>
-                16:9 无字多视图批量生成中：{multiviewJob.done} /{' '}
-                {multiviewJob.total}（成功 {multiviewJob.succeeded} · 失败{' '}
-                {multiviewJob.failed}）
-              </span>
-              <Button
-                danger
-                size="small"
-                icon={<StopOutlined />}
-                onClick={() => void jdApi.stopJdVideoMultiviewJob()}
-              >
-                停止多视图队列
-              </Button>
-            </Flex>
-          }
-          description={
-            <Progress
-              size="small"
-              percent={
-                multiviewJob.total > 0
-                  ? Math.round((multiviewJob.done / multiviewJob.total) * 100)
-                  : 0
-              }
-            />
-          }
-        />
-      ) : null}
-
-      {videoBatchJob?.running ? (
-        <Alert
-          type="info"
-          showIcon
-          title={
-            <Flex justify="space-between" align="center" wrap="wrap" gap={8}>
-              <span>
-                MAGI-2 15s 种草视频批量生产中：{videoBatchJob.done} /{' '}
-                {videoBatchJob.total}（成功 {videoBatchJob.succeeded} · 失败{' '}
-                {videoBatchJob.failed}）
-                {videoBatchJob.currentSkuIds?.length
-                  ? ` · 正在处理：${videoBatchJob.currentSkuIds.join(', ')}`
-                  : ''}
-              </span>
-              <Button
-                danger
-                size="small"
-                icon={<StopOutlined />}
-                onClick={() => void jdApi.stopJdVideoBatchJob()}
-              >
-                停止视频队列
-              </Button>
-            </Flex>
-          }
-          description={
-            <Progress
-              size="small"
-              percent={
-                videoBatchJob.total > 0
-                  ? Math.round(
-                      (videoBatchJob.done / videoBatchJob.total) * 100,
-                    )
-                  : 0
-              }
-            />
-          }
-        />
-      ) : null}
 
       {isLoading && filteredItems.length === 0 ? (
         <Card variant="outlined" style={{ borderRadius: 12 }}>
@@ -1209,8 +1174,28 @@ export const JdVideoProductionPoolView: React.FC<
                 title: '15s 视频成片与重混',
                 width: 220,
                 render: (_, r) => {
+                  const activelyProducing = isJdSkuActivelyProducing(r);
                   const slots = r.items || [];
                   if (slots.length === 0) {
+                    if (activelyProducing) {
+                      return (
+                        <Tag
+                          icon={<LoadingOutlined />}
+                          style={softToneStyle('blue', token)}
+                        >
+                          制作中
+                        </Tag>
+                      );
+                    }
+                    if (r.multiview?.status === 'failed') {
+                      return (
+                        <Tooltip title={r.multiview?.error || '多视图生成失败'}>
+                          <Tag style={softToneStyle('red', token)}>
+                            多视图失败
+                          </Tag>
+                        </Tooltip>
+                      );
+                    }
                     return (
                       <Tag style={softToneStyle('neutral', token)}>
                         待 MAGI-2 生成
@@ -1219,6 +1204,14 @@ export const JdVideoProductionPoolView: React.FC<
                   }
                   return (
                     <Space size={4} wrap>
+                      {activelyProducing && (
+                        <Tag
+                          icon={<LoadingOutlined />}
+                          style={softToneStyle('blue', token)}
+                        >
+                          制作中
+                        </Tag>
+                      )}
                       {slots.map((ct) => (
                         <Button
                           key={ct.id}
@@ -1413,83 +1406,6 @@ export const JdVideoProductionPoolView: React.FC<
           />
         </Card>
       )}
-
-      {/* 批量自动生产 15s 种草视频配置弹窗 */}
-      <Modal
-        centered
-        width={620}
-        title="批量自动生成 9:16 种草短视频（MAGI-2 15s 时间轴直出）"
-        open={autoModalOpen}
-        confirmLoading={startingBatch}
-        okText="确认启动视频队列"
-        onCancel={() => setAutoModalOpen(false)}
-        onOk={() => void handleStartBatchVideo()}
-      >
-        <Flex vertical gap={14}>
-          <Alert
-            type="info"
-            showIcon
-            title={
-              selectedRowKeys.length > 0
-                ? `本次将针对已勾选的 ${selectedRowKeys.length} 款视频 SKU 依次补齐空缺槽位`
-                : `未勾选具体行，将默认取当前筛选前 ${Math.min(10, filteredItems.length)} 款待生产 SKU`
-            }
-          />
-          <div>
-            <Text strong style={{ display: 'block', marginBottom: 6 }}>
-              1. 声音与字幕模式：
-            </Text>
-            <Radio.Group
-              value={audioMode}
-              onChange={(e) => setAudioMode(e.target.value)}
-            >
-              <Radio.Button value="voiceover">
-                真人口播 + 安全区字幕 + BGM（默认）
-              </Radio.Button>
-              <Radio.Button value="ambient_bgm">
-                无口播 · 物理同期声 + 轻快配乐花字
-              </Radio.Button>
-            </Radio.Group>
-          </div>
-          {audioMode === 'voiceover' && (
-            <div>
-              <Text strong style={{ display: 'block', marginBottom: 6 }}>
-                2. 14 人混编素人音色：
-              </Text>
-              <Select
-                style={{ width: '100%' }}
-                value={selectedVoiceId}
-                onChange={setSelectedVoiceId}
-                options={[
-                  {
-                    value: '',
-                    label: '自动按类目/性别匹配并同品防撞声轮转（推荐）',
-                  },
-                  ...personas.map((p) => ({
-                    value: p.id,
-                    label: `${p.id} ${p.name}（${p.gender === 'male' ? '男' : '女'} · ${p.categoryHint}）`,
-                  })),
-                ]}
-              />
-            </div>
-          )}
-          <Flex justify="space-between" align="center">
-            <Text>缺 16:9 多视图时自动前置 AI 筛图并补齐净板</Text>
-            <Switch checked={autoMultiview} onChange={setAutoMultiview} />
-          </Flex>
-          <Flex justify="space-between" align="center">
-            <Text>MAGI-2 生成并发数（建议 1～2 保护网关稳定）</Text>
-            <Radio.Group
-              value={concurrency}
-              onChange={(e) => setConcurrency(Number(e.target.value))}
-            >
-              <Radio.Button value={1}>1 路</Radio.Button>
-              <Radio.Button value={2}>2 路（推荐）</Radio.Button>
-              <Radio.Button value={3}>3 路</Radio.Button>
-            </Radio.Group>
-          </Flex>
-        </Flex>
-      </Modal>
 
       <JdVideoPreviewRemuxDrawer
         open={Boolean(previewItem)}

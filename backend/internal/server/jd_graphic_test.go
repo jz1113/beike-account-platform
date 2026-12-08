@@ -1961,6 +1961,11 @@ func TestJdProxyTransportBypassAndTimeouts(t *testing.T) {
 		"https://g.tbcdn.cn/a.png",
 		"https://sns-img-qc.xhscdn.com/a.jpg",
 		"https://p3.byteimg.com/a.jpg",
+		"https://jdtw.tos-cn-beijing.volces.com/demo/1.jpg",
+		"https://cdn.volccdn.com/demo/1.jpg",
+		"https://bucket.oss-cn-beijing.aliyuncs.com/demo/1.jpg",
+		"https://bucket.cos.ap-beijing.myqcloud.com/demo/1.jpg",
+		"https://cdn.qiniucdn.com/demo/1.jpg",
 		"http://localhost:8080/api/health",
 		"http://127.0.0.1:8080/api/health",
 		"http://[::1]:8080/api/health",
@@ -2292,5 +2297,104 @@ func TestJdGraphicDetailPreviewAndRecipeBoundaries(t *testing.T) {
 	recNull, recNullReply := callAs(t, srv.handleGetJdGraphicContentRecipe, lead, http.MethodGet, fmt.Sprintf("/api/jd/graphic/contents/%d/recipe", cid), nil, map[string]string{"id": fmt.Sprintf("%d", cid)})
 	if recNull.Code != http.StatusOK || recNullReply.Data == nil {
 		t.Fatalf("null recipe_meta.json 应安全返回非 nil 对象: code=%d body=%s", recNull.Code, recNull.Body.String())
+	}
+}
+
+func TestJdContentItemsPrewarmWarmsAllMediaThumbCache(t *testing.T) {
+	clearJdProxyMemCache()
+	defer clearJdProxyMemCache()
+
+	srv, st := newWorkOrderTestServer(t)
+	lead := newJdLeadUser(t, st)
+	imgThumb := makePatternJPEG(t, "tos_webp_thumb")
+
+	const host = "jdtw.tos-cn-beijing.volces.com"
+	origLookup := ssrfLookupIPFunc
+	ssrfLookupIPFunc = func(h string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("111.13.100.2")}, nil
+	}
+	ssrfDNSCacheMu.Lock()
+	delete(ssrfDNSCache, host+"|false")
+	ssrfDNSCacheMu.Unlock()
+	defer func() {
+		ssrfLookupIPFunc = origLookup
+		ssrfDNSCacheMu.Lock()
+		delete(ssrfDNSCache, host+"|false")
+		ssrfDNSCacheMu.Unlock()
+	}()
+
+	origTransport := jdImageHTTPClient.Transport
+	defer func() {
+		jdImageHTTPClient.Transport = origTransport
+	}()
+
+	var mu sync.Mutex
+	var fetchedURLs []string
+	jdImageHTTPClient.Transport = mockRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		mu.Lock()
+		fetchedURLs = append(fetchedURLs, req.URL.String())
+		mu.Unlock()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"image/webp"}},
+			Body:       io.NopCloser(bytes.NewReader(imgThumb)),
+		}, nil
+	})
+
+	mediaURLs := []string{
+		"https://" + host + "/post/1/1.jpg",
+		"https://" + host + "/post/1/2.jpg",
+		"https://" + host + "/post/1/3.jpg",
+		"https://" + host + "/post/1/4.jpg",
+	}
+	_, err := st.SaveJdContent(model.JdContentItem{
+		BizType:     "graphic",
+		SkuID:       "100065130876",
+		ProductName: "探路蜂头灯",
+		Title:       "探路蜂黑红头灯林间实测",
+		BodyText:    "林间光线暗时开近光柔和不刺眼。",
+		CoverURL:    mediaURLs[0],
+		MediaFiles: []model.JdMediaFile{
+			{Name: "1.jpg", StoredName: "1.jpg", URL: mediaURLs[0], MimeType: "image/jpeg", Size: 100},
+			{Name: "2.jpg", StoredName: "2.jpg", URL: mediaURLs[1], MimeType: "image/jpeg", Size: 100},
+			{Name: "3.jpg", StoredName: "3.jpg", URL: mediaURLs[2], MimeType: "image/jpeg", Size: 100},
+			{Name: "4.jpg", StoredName: "4.jpg", URL: mediaURLs[3], MimeType: "image/jpeg", Size: 100},
+		},
+		MediaCount:   4,
+		AuditStatus:  "pending",
+		OrgID:        lead.OrgID,
+		OrgName:      lead.OrgName,
+		UploaderID:   lead.ID,
+		UploaderName: lead.Username,
+	})
+	if err != nil {
+		t.Fatalf("保存测试待审成品失败: %v", err)
+	}
+
+	prewarmCtx, cancelPrewarm := context.WithCancel(context.Background())
+	defer cancelPrewarm()
+	srv.StartJdImagePrewarmer(prewarmCtx)
+
+	listRec, _ := callAs(t, srv.handleListJdItems, lead, http.MethodGet, "/api/jd/graphic/items?auditStatus=pending", nil, map[string]string{"bizType": "graphic"})
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/jd/graphic/items 失败: code=%d body=%s", listRec.Code, listRec.Body.String())
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		allCached := true
+		for _, u := range mediaURLs {
+			if _, _, hit := getJdProxyMemCache(jdProxyCacheKey(u, true)); !hit {
+				allCached = false
+				break
+			}
+		}
+		if allCached || time.Now().After(deadline) {
+			if !allCached {
+				t.Fatalf("待审成品 4 张 MediaFiles 缩略图应在列表请求后预热进入内存 LRU，已请求=%v", fetchedURLs)
+			}
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

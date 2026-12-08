@@ -58,6 +58,7 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 	go s.runDailyReportWorker(ctx)
 	s.MaybeAutoStartJdCollectJob(ctx)
 	s.StartJdImagePrewarmer(ctx)
+	s.StartJdAutoProduceWorker(ctx)
 	s.StartJdStorageMaintenanceLoop(ctx)
 }
 

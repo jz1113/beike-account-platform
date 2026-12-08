@@ -1205,3 +1205,123 @@ func TestJdVideoRejectedCleanupOver50AndAmbientLintNoRawSkuName(t *testing.T) {
 		t.Fatalf("expected old rejected content %d to be deleted before saving replacement", rejID)
 	}
 }
+
+func TestJdVideoOrchestratorV110GatesAndHistory(t *testing.T) {
+	srv, _, st, _, cleanup := setupDualSurfaceTestEnv(t)
+	defer cleanup()
+
+	if _, err := EnsureBuiltinCenterSkills(st, "vid-v11-test"); err != nil {
+		t.Fatalf("EnsureBuiltinCenterSkills failed: %v", err)
+	}
+	if _, err := st.UpdateProjectAiConfig("jd_video", true, []string{"multimodal", "image", "video", "tts", "skill_agent"}, "开启视频测试", "admin"); err != nil {
+		t.Fatalf("UpdateProjectAiConfig failed: %v", err)
+	}
+
+	var vidSubmitCalls atomic.Int32
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/images/generations"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"b64_json": base64.StdEncoding.EncodeToString(buildTestPNGBytes(90, 160, color.RGBA{R: 50, G: 60, B: 80, A: 255}))}},
+			})
+		case strings.Contains(r.URL.Path, "/v2/generations"):
+			vidSubmitCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"generation_id": "999001"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstreamSrv.Close()
+
+	_, _ = st.SaveAiProviderSite(model.AiProviderSite{
+		Name: "MockImg", BaseURL: upstreamSrv.URL, APIKey: "sk-img", ProtocolMode: "openai_relay",
+		SupportedModels: []string{"gpt-image-2.6-sunburst"}, Priority: 1, Enabled: true,
+	})
+	_, _ = st.SaveAiProviderSite(model.AiProviderSite{
+		Name: "MockSand", BaseURL: upstreamSrv.URL, APIKey: "sk-sand", ProtocolMode: "sandai_cn",
+		SupportedModels: []string{"magi-2"}, Priority: 1, Enabled: true,
+	})
+
+	mvOutDir := filepath.Join(st.DataDir(), "ai-outputs")
+	_ = os.MkdirAll(mvOutDir, 0o755)
+	_ = os.WriteFile(filepath.Join(mvOutDir, "mv_v110.png"), buildTestPNGBytes(160, 90, color.RGBA{R: 30, G: 40, B: 50, A: 255}), 0o644)
+
+	hasFalse := false
+	skuPoolID, _ := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		BizType: "video", SkuID: "10088997711", SkuName: "男士纯素面软壳夹克 深灰 XL",
+		CatL1: "运动户外", CatL2: "户外服饰", CatL3: "冲锋衣裤",
+		MaxCount: 5, AssignDate: "2026-12-07", CollectStatus: "success", OrgID: 1,
+		Multiview: &model.JdSkuMultiview{
+			Status: "ready", URL: "/api/open/v1/files/mv_v110.png",
+			VerifiedViews: []string{"front"}, HasSide: false, HasBack: false,
+			HasVisibleLogo: &hasFalse, LogoFact: "纯素面无外露印花与胸标",
+		},
+	})
+
+	// 1. 验证停用 jd-video-prompt-orchestrator 后立即拦截，零外部扣费
+	var orchSkill *model.CenterSkill
+	if skills, err := st.ListCenterSkills(); err == nil {
+		for i := range skills {
+			if skills[i].SkillCode == SkillCodeJdVideoPromptOrchestrator {
+				cp := skills[i]
+				orchSkill = &cp
+				break
+			}
+		}
+	}
+	if orchSkill == nil {
+		t.Fatalf("未找到已挂载的 %s", SkillCodeJdVideoPromptOrchestrator)
+	}
+	orchSkill.Enabled = false
+	_, _ = st.SaveCenterSkill(*orchSkill)
+
+	jobDisabledID, _ := st.CreateJdVideoJob(model.JdVideoJob{
+		JobCode: "JDV-V110-DISABLED", SkuPoolID: skuPoolID, SkuID: "10088997711",
+		OrgID: 1, SlotIndex: 1, Status: "PENDING", AudioMode: "voiceover", CreatorID: 1, CreatorName: "tester",
+	})
+	if _, dErr := srv.ExecuteJdVideoJob(context.Background(), jobDisabledID, JdVideoExecOptions{ImageModel: "gpt-image-2.6-sunburst"}); !isSkillDisabledOrForbiddenErr(dErr) {
+		t.Fatalf("停用视频编排技能后应立即拦截任务，实际 err=%v", dErr)
+	}
+	orchSkill.Enabled = true
+	_, _ = st.SaveCenterSkill(*orchSkill)
+
+	// 2. 验证违规 TimelinePrompt（has_back=false 却含露背词）在提交 MAGI-2 前被 check-timeline 零扣费拦截
+	badJobID, _ := st.CreateJdVideoJob(model.JdVideoJob{
+		JobCode: "JDV-V110-BADTL", SkuPoolID: skuPoolID, SkuID: "10088997711",
+		OrgID: 1, SlotIndex: 1, Status: "PENDING", AudioMode: "voiceover",
+		TimelinePrompt: "[0.0s-3.5s] 转身露出后背大印花 [3.5s-10.0s] 面对镜头开口介绍 [10.0s-15.0s] 结束 严禁字幕，垂直 18%～76% 安全区，闭唇",
+		CreatorID:      1, CreatorName: "tester",
+	})
+	_, badErr := srv.ExecuteJdVideoJob(context.Background(), badJobID, JdVideoExecOptions{ImageModel: "gpt-image-2.6-sunburst"})
+	if badErr == nil || !strings.Contains(badErr.Error(), "防穿帮校验未通过") {
+		t.Fatalf("违规时间轴应在提交 MAGI-2 前被阻断，实际 err=%v", badErr)
+	}
+	if vidSubmitCalls.Load() != 0 {
+		t.Fatalf("时间轴未通过前严禁提交 MAGI-2 扣费，实际调用=%d", vidSubmitCalls.Load())
+	}
+
+	// 3. 验证 collectJdVideoSkuHistory 自动释放已驳回槽位的人设、空镜组与音色，而保留已通过/待审槽位占用
+	cidApproved, _ := st.SaveJdContent(model.JdContentItem{
+		BizType: "video", SkuPoolID: skuPoolID, SkuID: "10088997711",
+		SlotIndex: 2, Title: "保留视频", AuditStatus: "approved", OrgID: 1, AspectRatio: "9:16",
+	})
+	cidRejected, _ := st.SaveJdContent(model.JdContentItem{
+		BizType: "video", SkuPoolID: skuPoolID, SkuID: "10088997711",
+		SlotIndex: 3, Title: "驳回视频", AuditStatus: "rejected", OrgID: 1, AspectRatio: "9:16",
+	})
+	_, _ = st.CreateJdVideoJob(model.JdVideoJob{
+		JobCode: "JDV-HIST-KEEP", SkuPoolID: skuPoolID, SkuID: "10088997711", OrgID: 1,
+		SlotIndex: 2, Status: "SUCCEEDED", ContentID: cidApproved, VoicePoolID: "voice-keep",
+		RecipeJSON: `{"personaId":"p-keep","envGroupId":"env-keep"}`,
+	})
+	_, _ = st.CreateJdVideoJob(model.JdVideoJob{
+		JobCode: "JDV-HIST-REJ", SkuPoolID: skuPoolID, SkuID: "10088997711", OrgID: 1,
+		SlotIndex: 3, Status: "SUCCEEDED", ContentID: cidRejected, VoicePoolID: "voice-rej",
+		RecipeJSON: `{"personaId":"p-rej","envGroupId":"env-rej"}`,
+	})
+	usedP, usedE, usedV := srv.collectJdVideoSkuHistory(1, skuPoolID, "10088997711", 4, 0)
+	if len(usedP) != 1 || usedP[0] != "p-keep" || len(usedE) != 1 || usedE[0] != "env-keep" || len(usedV) != 1 || usedV[0] != "voice-keep" {
+		t.Fatalf("应仅保留有效槽位历史并释放 rejected 槽位占用，实际 P=%v E=%v V=%v", usedP, usedE, usedV)
+	}
+}

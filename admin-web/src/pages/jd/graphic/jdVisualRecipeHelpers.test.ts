@@ -157,6 +157,14 @@ describe('jdVisualRecipeHelpers', () => {
   });
 
   it('getRouteBadgeMeta 正确识别 single 与 grid 路由标签而非全部落回单图净板', () => {
+    expect(getRouteBadgeMeta('wearable-9ref')).toEqual({
+      label: '九图精控',
+      color: 'blue',
+    });
+    expect(getRouteBadgeMeta('wearable-5ref')).toEqual({
+      label: '五图精控',
+      color: 'geekblue',
+    });
     expect(getRouteBadgeMeta('wearable-single-4ref')).toEqual({
       label: '四图精控',
       color: 'green',
@@ -714,6 +722,7 @@ describe('jdVisualRecipeHelpers', () => {
       spaceEnvFilter: 'outdoor',
       seasonTagFilter: 'all_season',
       assetStatusFilter: 'needs_adjust' as const,
+      usageFilter: 'unused' as const,
     };
 
     const keepPose = sanitizeVisualAssetFiltersForKind(
@@ -725,6 +734,7 @@ describe('jdVisualRecipeHelpers', () => {
     expect(keepPose.spaceEnvFilter).toBe('ALL');
     expect(keepPose.seasonTagFilter).toBe('ALL');
     expect(keepPose.assetStatusFilter).toBe('needs_adjust');
+    expect(keepPose.usageFilter).toBe('unused');
 
     const toEnv = sanitizeVisualAssetFiltersForKind(withNewFilters, 'env_sheet');
     expect(toEnv.posePoolFilter).toBe('ALL');
@@ -732,5 +742,12 @@ describe('jdVisualRecipeHelpers', () => {
     expect(toEnv.spaceEnvFilter).toBe('outdoor');
     expect(toEnv.seasonTagFilter).toBe('all_season');
     expect(toEnv.assetStatusFilter).toBe('needs_adjust');
+    expect(toEnv.usageFilter).toBe('unused');
+
+    const toColor = sanitizeVisualAssetFiltersForKind(
+      withNewFilters,
+      'color_harmony',
+    );
+    expect(toColor.usageFilter).toBe('ALL');
   });
 });

@@ -2,7 +2,6 @@ import { PictureOutlined, SearchOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { useAccess } from '@umijs/max';
 import {
-  Alert,
   App,
   Button,
   Card,
@@ -16,7 +15,6 @@ import {
   Space,
   Spin,
   Tag,
-  Tooltip,
   Typography,
   theme,
 } from 'antd';
@@ -49,6 +47,7 @@ import {
   SEASON_TAG_OPTIONS,
   SPACE_ENV_OPTIONS,
   UNIFIED_STATUS_OPTIONS,
+  USAGE_FILTER_OPTIONS,
   type UnifiedAssetStatusValue,
   type VisualAssetDisplayEntry,
 } from './jdVisualAssetLibraryMeta';
@@ -145,6 +144,7 @@ export const JdVisualAssetLibraryView: React.FC<
     seasonTagFilter,
     assetStatusFilter,
     enabledFilter,
+    usageFilter,
   } = filters;
 
   const unifiedStatusValue: UnifiedAssetStatusValue =
@@ -244,6 +244,11 @@ export const JdVisualAssetLibraryView: React.FC<
           : undefined,
       assetStatus: assetStatusFilter !== 'ALL' ? assetStatusFilter : undefined,
       enabled: enabledFilter !== 'ALL' ? enabledFilter : undefined,
+      usageFilter:
+        (kindFilter === 'pose_single' || kindFilter === 'env_sheet') &&
+        usageFilter !== 'ALL'
+          ? usageFilter
+          : undefined,
       keyword: appliedKeyword || undefined,
     };
   }, [
@@ -260,6 +265,7 @@ export const JdVisualAssetLibraryView: React.FC<
     seasonTagFilter,
     assetStatusFilter,
     enabledFilter,
+    usageFilter,
     appliedKeyword,
   ]);
 
@@ -308,12 +314,6 @@ export const JdVisualAssetLibraryView: React.FC<
   useEffect(() => {
     onStatsChangeRef.current?.(stats.total);
   }, [stats.total]);
-
-  const colorCount = stats.colorCount ?? 0;
-  const personaCount = stats.personaCount ?? 0;
-  const cameraCount = stats.cameraCount ?? 0;
-  const lightingCount = stats.lightingCount ?? 0;
-  const enabledCount = stats.enabledCount ?? stats.total;
 
   const displayEntries = useMemo<VisualAssetDisplayEntry[]>(() => {
     const entries: VisualAssetDisplayEntry[] = [];
@@ -429,6 +429,7 @@ export const JdVisualAssetLibraryView: React.FC<
     seasonTagFilter !== 'ALL' ||
     assetStatusFilter !== 'ALL' ||
     enabledFilter !== 'ALL' ||
+    usageFilter !== 'ALL' ||
     Boolean(appliedKeyword);
 
   const updateFilter = useCallback(
@@ -594,45 +595,26 @@ export const JdVisualAssetLibraryView: React.FC<
     {
       key: 'pose_single',
       label: '动作线稿',
-      value: stats.poseCount,
-      color: token.colorPrimary,
-      hint: '点击筛选男女/分龄动作线稿',
       activeCard: kindFilter === 'pose_single',
     },
     {
       key: 'env_sheet',
       label: '实景空镜组',
-      value: stats.sceneGroupCount
-        ? `${stats.sceneGroupCount}组`
-        : stats.envCount,
-      subText: stats.sceneGroupCount ? `共 ${stats.envCount} 视角` : undefined,
-      color: token.colorSuccess,
-      hint: '点击筛选多视角实景空镜',
       activeCard: kindFilter === 'env_sheet',
     },
     {
       key: 'color_harmony',
       label: '穿搭色卡',
-      value: colorCount,
-      color: '#722ed1',
-      hint: '点击筛选部位自适应色卡',
       activeCard: kindFilter === 'color_harmony',
     },
     {
       key: 'persona_card',
       label: '素人骨相卡',
-      value: personaCount,
-      color: '#0891b2',
-      hint: '点击筛选分年龄段纯文本素人骨相档案',
       activeCard: kindFilter === 'persona_card',
     },
     {
       key: 'camera_lighting',
       label: '机位与光影规则',
-      value: cameraCount + lightingCount,
-      subText: `机位 ${cameraCount} · 光影 ${lightingCount}`,
-      color: '#d97706',
-      hint: '点击筛选机位规则与自然光影规则',
       activeCard: kindFilter === 'camera_lighting',
     },
   ];
@@ -653,60 +635,6 @@ export const JdVisualAssetLibraryView: React.FC<
   return (
     <>
       <Flex vertical gap={12}>
-        {showToolbar && (
-          <Flex justify="space-between" align="center" wrap="wrap" gap={10}>
-            <Space size={8} wrap>
-              <PictureOutlined style={{ color: token.colorPrimary }} />
-              <Text strong style={{ fontSize: 15 }}>
-                多模态视觉资产库（线稿 · 实景空镜组 · 色卡 · 人设 · 机位光影）
-              </Text>
-              <Tag color="blue" style={{ margin: 0 }}>
-                已启用 {enabledCount} / 共 {stats.total} 项
-              </Tag>
-            </Space>
-            {actionButtons}
-          </Flex>
-        )}
-
-        {(stats.needsAdjustCount || 0) > 0 && (
-          <Alert
-            type="warning"
-            showIcon
-            title={`当前有 ${stats.needsAdjustCount} 项视觉资产处于「待调整」池（已自动暂停生图调度，等待优化或恢复）`}
-            action={
-              <Space size={6}>
-                <Button
-                  size="small"
-                  type="primary"
-                  ghost
-                  onClick={() => {
-                    setFilters((prev) => ({
-                      ...DEFAULT_VISUAL_ASSET_FILTERS,
-                      kindFilter:
-                        prev.kindFilter === 'ALL'
-                          ? 'pose_single'
-                          : prev.kindFilter,
-                      assetStatusFilter: 'needs_adjust',
-                      enabledFilter: 'ALL',
-                    }));
-                    setCurrentPage(1);
-                  }}
-                >
-                  查看待调整池
-                </Button>
-                {assetStatusFilter === 'needs_adjust' && (
-                  <Button
-                    size="small"
-                    onClick={() => handleUnifiedStatusChange('ALL')}
-                  >
-                    返回全部
-                  </Button>
-                )}
-              </Space>
-            }
-          />
-        )}
-
         <div
           style={{
             display: 'grid',
@@ -715,49 +643,43 @@ export const JdVisualAssetLibraryView: React.FC<
           }}
         >
           {summaryCards.map((card) => (
-            <Tooltip
+            <Card
               key={card.key}
-              title={card.activeCard ? '当前正在浏览该板块' : card.hint}
+              size="small"
+              variant="outlined"
+              hoverable
+              onClick={() => handleSelectKind(card.key)}
+              style={{
+                borderRadius: 10,
+                borderColor: card.activeCard
+                  ? token.colorPrimary
+                  : token.colorBorderSecondary,
+                background: card.activeCard
+                  ? token.colorPrimaryBg
+                  : token.colorBgContainer,
+              }}
+              styles={{
+                body: {
+                  padding: '11px 14px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  textAlign: 'center',
+                },
+              }}
             >
-              <Card
-                size="small"
-                variant="outlined"
-                hoverable
-                onClick={() => handleSelectKind(card.key)}
+              <Text
+                strong={card.activeCard}
                 style={{
-                  borderRadius: 10,
-                  borderColor: card.activeCard
-                    ? token.colorPrimary
-                    : token.colorBorderSecondary,
-                  background: card.activeCard
-                    ? token.colorPrimaryBg
-                    : token.colorBgContainer,
+                  fontSize: 13.5,
+                  fontWeight: card.activeCard ? 600 : 500,
+                  color: card.activeCard ? token.colorPrimary : token.colorText,
+                  lineHeight: 1.4,
                 }}
-                styles={{ body: { padding: '10px 14px' } }}
               >
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  {card.label}
-                </Text>
-                <Flex align="baseline" justify="space-between" gap={6}>
-                  <div
-                    style={{
-                      fontSize: 20,
-                      fontWeight: 600,
-                      color: card.color,
-                      fontVariantNumeric: 'tabular-nums',
-                      lineHeight: 1.35,
-                    }}
-                  >
-                    {card.value}
-                  </div>
-                  {card.subText && (
-                    <Text type="secondary" style={{ fontSize: 11 }}>
-                      {card.subText}
-                    </Text>
-                  )}
-                </Flex>
-              </Card>
-            </Tooltip>
+                {card.label}
+              </Text>
+            </Card>
           ))}
         </div>
 
@@ -874,6 +796,14 @@ export const JdVisualAssetLibraryView: React.FC<
                 onChange={handleUnifiedStatusChange}
                 options={UNIFIED_STATUS_OPTIONS}
               />
+              {(kindFilter === 'pose_single' || kindFilter === 'env_sheet') && (
+                <Select
+                  style={{ width: 142, height: 34 }}
+                  value={usageFilter}
+                  onChange={(v) => updateFilter('usageFilter', v)}
+                  options={USAGE_FILTER_OPTIONS}
+                />
+              )}
               <Space.Compact>
                 <Input
                   style={{ width: 204, height: 34 }}
@@ -915,24 +845,89 @@ export const JdVisualAssetLibraryView: React.FC<
                 </Button>
               )}
             </Space>
-            <Text
-              type="secondary"
-              style={{ fontSize: 12.5, whiteSpace: 'nowrap' }}
-            >
-              {kindFilter === 'env_sheet' ? (
-                <>
-                  命中 <Text strong>{envGroupStats.groupCount}</Text> 组（共{' '}
-                  <Text strong>{envGroupStats.viewCount}</Text> 视角）
-                </>
-              ) : (
-                <>
-                  命中 <Text strong>{displayEntries.length}</Text> 项
-                  {displayEntries.length !== items.length && (
-                    <>（共 {items.length} 条记录）</>
-                  )}
-                </>
-              )}
-            </Text>
+            <Space size={10} align="center" wrap>
+              {kindFilter === 'pose_single' &&
+                (stats.poseUsedCount !== undefined ||
+                  stats.poseUnusedCount !== undefined) && (
+                  <Space size={4}>
+                    <Tag color="blue" style={{ margin: 0 }}>
+                      动作覆盖{' '}
+                      {(stats.poseUsedCount ?? 0) +
+                        (stats.poseUnusedCount ?? 0) >
+                      0
+                        ? Math.round(
+                            ((stats.poseUsedCount ?? 0) * 100) /
+                              ((stats.poseUsedCount ?? 0) +
+                                (stats.poseUnusedCount ?? 0)),
+                          )
+                        : 0}
+                      %（已用 {stats.poseUsedCount ?? 0}）
+                    </Tag>
+                    <Tag
+                      color={usageFilter === 'unused' ? 'orange' : 'default'}
+                      style={{ margin: 0, cursor: 'pointer' }}
+                      onClick={() =>
+                        updateFilter(
+                          'usageFilter',
+                          usageFilter === 'unused' ? 'ALL' : 'unused',
+                        )
+                      }
+                    >
+                      闲置 {stats.poseUnusedCount ?? 0}
+                    </Tag>
+                  </Space>
+                )}
+              {kindFilter === 'env_sheet' &&
+                (stats.sceneGroupUsedCount !== undefined ||
+                  stats.sceneGroupUnusedCount !== undefined) && (
+                  <Space size={4}>
+                    <Tag color="green" style={{ margin: 0 }}>
+                      场景覆盖{' '}
+                      {(stats.sceneGroupUsedCount ?? 0) +
+                        (stats.sceneGroupUnusedCount ?? 0) >
+                      0
+                        ? Math.round(
+                            ((stats.sceneGroupUsedCount ?? 0) * 100) /
+                              ((stats.sceneGroupUsedCount ?? 0) +
+                                (stats.sceneGroupUnusedCount ?? 0)),
+                          )
+                        : 0}
+                      %（已用 {stats.sceneGroupUsedCount ?? 0} 组）
+                    </Tag>
+                    <Tag
+                      color={usageFilter === 'unused' ? 'orange' : 'default'}
+                      style={{ margin: 0, cursor: 'pointer' }}
+                      onClick={() =>
+                        updateFilter(
+                          'usageFilter',
+                          usageFilter === 'unused' ? 'ALL' : 'unused',
+                        )
+                      }
+                    >
+                      闲置 {stats.sceneGroupUnusedCount ?? 0} 组
+                    </Tag>
+                  </Space>
+                )}
+              <Text
+                type="secondary"
+                style={{ fontSize: 12.5, whiteSpace: 'nowrap' }}
+              >
+                {kindFilter === 'env_sheet' ? (
+                  <>
+                    命中 <Text strong>{envGroupStats.groupCount}</Text> 组（共{' '}
+                    <Text strong>{envGroupStats.viewCount}</Text> 视角）
+                  </>
+                ) : (
+                  <>
+                    命中 <Text strong>{displayEntries.length}</Text> 项
+                    {displayEntries.length !== items.length && (
+                      <>（共 {items.length} 条记录）</>
+                    )}
+                  </>
+                )}
+              </Text>
+              {showToolbar && actionButtons}
+            </Space>
           </Flex>
         </Card>
 
@@ -946,7 +941,7 @@ export const JdVisualAssetLibraryView: React.FC<
               description={
                 hasFilter
                   ? '当前筛选条件下暂无匹配的视觉资产'
-                  : '资产库暂无数据，可点击「从本机目录同步入库」或上传 .zip 资产包'
+                  : '资产库暂无数据，可点击「导入资产」同步目录或上传 .zip 资产包'
               }
             />
           </Card>
@@ -959,6 +954,7 @@ export const JdVisualAssetLibraryView: React.FC<
                     key={entry.key}
                     entry={entry}
                     canAuditAssets={canAuditAssets}
+                    hotThreshold={stats.hotThreshold}
                     togglingGroupId={togglingGroupId}
                     deletingGroupId={deletingGroupId}
                     onToggleGroupEnabled={(sgid, checked) =>
@@ -976,6 +972,7 @@ export const JdVisualAssetLibraryView: React.FC<
                     key={entry.key}
                     item={entry.item}
                     canAuditAssets={canAuditAssets}
+                    hotThreshold={stats.hotThreshold}
                     togglingId={togglingId}
                     deletingId={deletingId}
                     onToggleEnabled={(item, checked) =>

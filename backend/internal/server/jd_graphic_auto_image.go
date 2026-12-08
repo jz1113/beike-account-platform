@@ -57,6 +57,13 @@ func (s *Server) archiveJdComposedFile(ctx context.Context, savedID int64, srcPa
 			uploadBytes,
 			localFallbackURL,
 		); upErr == nil && uploaded && isHTTPURL(cloudURL) {
+			if strings.Contains(uploadName, "_viewfinder_v2.") && !strings.Contains(cloudURL, "vf=") {
+				sep := "?"
+				if strings.Contains(cloudURL, "?") {
+					sep = "&"
+				}
+				return cloudURL + sep + "vf=3"
+			}
 			return cloudURL
 		}
 	}
@@ -86,9 +93,9 @@ func convertComposedImageToJPEGIfNeeded(raw []byte, origName string, quality int
 // compileJdFourGridPostPrompt 根据唯一 16:9 多视图事实锚点与方向槽位生成 3:4 4K 四宫格防污染提示词。
 func compileJdFourGridPostPrompt(sku model.JdSkuPoolItem, mv model.JdSkuMultiview, slotIndex int) string {
 	arch := resolveJdArchetypeBySlot(slotIndex)
-	itemName := strings.TrimSpace(sku.SkuName)
+	itemName := sanitizeJdSkuNoiseForPrompt(sku.SkuName)
 	if itemName == "" {
-		itemName = strings.TrimSpace(sku.CollectedTitle)
+		itemName = sanitizeJdSkuNoiseForPrompt(sku.CollectedTitle)
 	}
 	if itemName == "" {
 		itemName = "core e-commerce product"
@@ -98,19 +105,22 @@ func compileJdFourGridPostPrompt(sku model.JdSkuPoolItem, mv model.JdSkuMultivie
 	if !mv.HasBack {
 		backRule = "CRITICAL MISSING-BACK RULE: Reference multiview sheet has NO verified back view (hasBack=false). ALL 4 panels MUST capture front, 45-degree three-quarter, side-profile, or partial close-up angles ONLY — STRICTLY FORBIDDEN to generate any rear/back-facing view, back print, rear pocket, or invented back logo."
 	}
+	logoRule := buildJdFallbackLogoLockLine(mv)
 
 	return fmt.Sprintf(
 		"【参考图定序】\n"+
 			"- @图1：16:9 白底商品多视图锚点（【%s】唯一实物外观、配色、材质与结构真值，摘要：%s）\n\n"+
 			"【商品解包与防展板污染】\n"+
 			"- 严禁把 @图1 的白底展板边框、网格线、微距框或说明文字带入成片！四格均为全画幅真实生活实拍。\n"+
+			"- %s\n"+
 			"- %s\n\n"+
 			"【2×2 无缝四宫格实拍任务】\n"+
 			"- 方向（Slot %d · %s）：%s\n"+
 			"- 生成一张 3:4 竖构图 2×2 四宫格实拍种草组图，四格零白边、零黑框、零分割线、零文字与水印；同主体同景同光影自然连拍，35mm/50mm 自然胶片质感。",
 		itemName,
-		strings.TrimSpace(mv.Summary),
+		sanitizeJdSkuNoiseForPrompt(mv.Summary),
 		backRule,
+		logoRule,
 		arch.SlotIndex,
 		arch.Name,
 		arch.VisualScene,

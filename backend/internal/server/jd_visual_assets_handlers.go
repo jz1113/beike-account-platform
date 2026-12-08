@@ -99,6 +99,7 @@ func (s *Server) handleListJdVisualAssets(w http.ResponseWriter, r *http.Request
 		SpaceEnv:    firstVisualQueryParam(q, "spaceEnv", "space_env"),
 		SeasonTag:   firstVisualQueryParam(q, "seasonTag", "season_tag"),
 		AssetStatus: firstVisualQueryParam(q, "assetStatus", "asset_status"),
+		UsageFilter: firstVisualQueryParam(q, "usageFilter", "usage_filter"),
 		Keyword:     strings.TrimSpace(q.Get("keyword")),
 	})
 	if err != nil {
@@ -1078,6 +1079,7 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 	}
 	items := make([]model.JdVisualAssetItem, 0)
 	skipped := 0
+	usedPoseNames := make(map[string]string)
 
 	// 1. 解析 pose_singles
 	type rawPoseMeta struct {
@@ -1106,8 +1108,10 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 		HeadDirection      string `json:"head_direction"`
 		HandGesture        string `json:"hand_gesture"`
 		HasProp            bool   `json:"has_prop"`
-		PropGenericDesc    string `json:"prop_generic_desc"`
-		PropTag            string `json:"prop_tag"`
+		PropGenericDesc    string   `json:"prop_generic_desc"`
+		PropTag            string   `json:"prop_tag"`
+		AccessoryTags      []string `json:"accessory_tags"`
+		AccessoryDescCN    string   `json:"accessory_desc_cn"`
 		PoseFamily         string `json:"pose_family"`
 		GazeMode           string `json:"gaze_mode"`
 		ExpressionVibe     string `json:"expression_vibe"`
@@ -1123,6 +1127,17 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 		PosePool           string `json:"pose_pool"`
 		PoseCategory       string `json:"pose_category"`
 		StrictCatOnly      bool   `json:"strict_cat_only"`
+		IsShapeArchetype   bool   `json:"is_shape_archetype"`
+		ShapeArchetype     string `json:"shape_archetype"`
+		StyleVibe          string   `json:"style_vibe"`
+		CameraHeightMode   string   `json:"camera_height_mode"`
+		ContactPhysicsCN   string   `json:"contact_physics_cn"`
+		ScaleAnchorCN      string   `json:"scale_anchor_cn"`
+		CandidMicroExprCN  string   `json:"candid_micro_expr_cn"`
+		ThirdsAnchor       string   `json:"thirds_anchor"`
+		SubjectHeightRatio *float64 `json:"subject_height_ratio"`
+		HeadroomRatio      *float64 `json:"headroom_ratio"`
+		CompositionCN      string   `json:"composition_cn"`
 		AssetStatus        string `json:"asset_status"`
 		AdjustNote         string `json:"adjust_note"`
 		PassCount          int    `json:"pass_count"`
@@ -1212,7 +1227,22 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 			continue
 		}
 		safeName := sanitizeVisualAssetFileName(uid, srcImg)
-		diskPath, cErr := copyVisualAssetToManagedDir(filepath.Join(managedRoot, model.JdVisualAssetKindPoseSingle), safeName, srcImg)
+		poseDstDir := filepath.Join(managedRoot, model.JdVisualAssetKindPoseSingle)
+		lowSafe := strings.ToLower(safeName)
+		if prevUID, exists := usedPoseNames[lowSafe]; exists && prevUID != uid {
+			safeName = sanitizeVisualAssetFileName(uid, bareID+"_"+filepath.Base(srcImg))
+			lowSafe = strings.ToLower(safeName)
+		} else if stageRoot == finalRoot && s != nil && s.store != nil {
+			candFinal := filepath.Join(finalRoot, model.JdVisualAssetKindPoseSingle, safeName)
+			if _, stErr := os.Stat(candFinal); stErr == nil {
+				if existing, gErr := s.store.GetJdVisualAssetByLocalPath(candFinal); gErr == nil && existing != nil && existing.AssetUID != uid {
+					safeName = sanitizeVisualAssetFileName(uid, bareID+"_"+filepath.Base(srcImg))
+					lowSafe = strings.ToLower(safeName)
+				}
+			}
+		}
+		usedPoseNames[lowSafe] = uid
+		diskPath, cErr := copyVisualAssetToManagedDir(poseDstDir, safeName, srcImg)
 		if cErr != nil {
 			skipped++
 			continue
@@ -1258,10 +1288,25 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 		placement := strings.ToLower(strings.TrimSpace(p.Placement))
 		camPitch := strings.ToLower(strings.TrimSpace(p.CameraPitch))
 		requiresSeating := p.RequiresSeating || placement == "wear_seat"
+		rawFamily := strings.TrimSpace(p.PoseFamily)
+		if strings.EqualFold(shotScale, "MACRO_DETAIL") && prodMode != "object" {
+			if strings.ContainsAny(joinedPoseText, "鞋靴足踝脚踝小腿") && !strings.ContainsAny(joinedPoseText, "上衣领口袖口门襟帽") {
+				bodyZone = "footwear"
+				shotScale = "LOW_ANGLE_SHOE"
+				if strings.TrimSpace(p.PoseCategory) == "" || strings.EqualFold(p.PoseCategory, "human_upper") {
+					p.PoseCategory = "footwear_legs"
+				}
+				if strings.EqualFold(rawFamily, "") {
+					rawFamily = "walk_stride"
+				}
+			} else if strings.EqualFold(rawFamily, "walk_stride") || strings.EqualFold(rawFamily, "step_climb") {
+				rawFamily = "touch_garment"
+			}
+		}
 		poseFamily, gazeMode, exprVibe, propTag := inferPoseSeedingSemanticsGo(
 			title, p.ActionPromptCN, shotScale, slot, hasBack, requiresSeating, camPitch,
 			p.HeadDirection, p.HandGesture, p.ExpressionCue, p.HasProp, p.PropGenericDesc,
-			p.PoseFamily, p.GazeMode, p.ExpressionVibe, p.PropTag,
+			rawFamily, p.GazeMode, p.ExpressionVibe, p.PropTag,
 		)
 		posePool := strings.ToUpper(strings.TrimSpace(p.PosePool))
 		if posePool == "" {
@@ -1290,47 +1335,52 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 		poseCategory := strings.ToLower(strings.TrimSpace(p.PoseCategory))
 		strictCatOnly := p.StrictCatOnly
 		relPoseNorm := strings.ReplaceAll(firstNonEmptySkillText(p.FilePath, p.ImagePath, p.WireframePath, srcImg), "\\", "/")
-		if strings.Contains(relPoseNorm, "动作/手部特写/") || strings.Contains(relPoseNorm, "/手部特写/") {
+		shapeArchetype := strings.ToLower(strings.TrimSpace(p.ShapeArchetype))
+		isShapeArchetype := p.IsShapeArchetype || catL3 == "_通用形态桶" || strings.Contains(relPoseNorm, "/_通用形态桶/")
+		if pcatFromPath, subCatDir, pathShape := extractPoseSubdirFromRelPath(relPoseNorm); pcatFromPath != "" {
 			if poseCategory == "" {
-				poseCategory = "handheld_closeup"
+				poseCategory = pcatFromPath
 			}
-			strictCatOnly = true
-			if catL3 == "" {
-				for _, anchor := range []string{"动作/手部特写/", "/手部特写/"} {
-					if idx := strings.Index(relPoseNorm, anchor); idx >= 0 {
-						rest := relPoseNorm[idx+len(anchor):]
-						if slash := strings.Index(rest, "/"); slash > 0 {
-							catL3 = strings.TrimSpace(rest[:slash])
-							break
-						}
-					}
-				}
+			if pathShape {
+				isShapeArchetype = true
 			}
-		} else if strings.Contains(relPoseNorm, "动作/静物构图/") || strings.Contains(relPoseNorm, "/静物构图/") {
-			if poseCategory == "" {
-				poseCategory = "still_layout"
-			}
-			strictCatOnly = true
-			if catL3 == "" {
-				for _, anchor := range []string{"动作/静物构图/", "/静物构图/"} {
-					if idx := strings.Index(relPoseNorm, anchor); idx >= 0 {
-						rest := relPoseNorm[idx+len(anchor):]
-						if slash := strings.Index(rest, "/"); slash > 0 {
-							catL3 = strings.TrimSpace(rest[:slash])
-							break
-						}
-					}
-				}
+			if catL3 == "" && subCatDir != "" {
+				catL3 = subCatDir
 			}
 		}
-		if poseCategory == "handheld_closeup" || poseCategory == "still_layout" {
+		if isShapeArchetype {
+			catL3 = "_通用形态桶"
+			strictCatOnly = false
+			prodMode = "object"
+			bodyZone = "object"
+		} else if poseCategory == "handheld_closeup" || poseCategory == "still_layout" || poseCategory == "floor_layout" {
 			strictCatOnly = true
+		}
+		if poseCategory == "floor_layout" && placement == "" {
+			placement = "floor_stand"
 		}
 		assetStatus := strings.ToLower(strings.TrimSpace(p.AssetStatus))
 		if assetStatus != "needs_adjust" {
 			assetStatus = "active"
 		}
 		poseEnabled := assetStatus != "needs_adjust"
+		normAccTags := make([]string, 0, len(p.AccessoryTags))
+		seenAccTag := make(map[string]bool, len(p.AccessoryTags))
+		for _, at := range p.AccessoryTags {
+			cleaned := strings.ToLower(strings.TrimSpace(at))
+			if cleaned == "" || cleaned == "none" || seenAccTag[cleaned] {
+				continue
+			}
+			seenAccTag[cleaned] = true
+			normAccTags = append(normAccTags, cleaned)
+		}
+		if len(normAccTags) == 0 && propTag != "" && propTag != "none" {
+			normAccTags = append(normAccTags, propTag)
+		}
+		accDescCN := strings.TrimSpace(p.AccessoryDescCN)
+		if accDescCN == "" {
+			accDescCN = strings.TrimSpace(p.PropGenericDesc)
+		}
 		metaMap := map[string]any{
 			"id":                  strings.TrimSpace(p.ID),
 			"pose_id":             p.PoseID,
@@ -1340,6 +1390,8 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 			"pose_pool":           posePool,
 			"pose_category":       poseCategory,
 			"strict_cat_only":     strictCatOnly,
+			"is_shape_archetype":  isShapeArchetype,
+			"shape_archetype":     shapeArchetype,
 			"asset_status":        assetStatus,
 			"body_zone":           bodyZone,
 			"shot_scale":          shotScale,
@@ -1354,12 +1406,14 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 			"camera_angle":        p.CameraAngle,
 			"head_direction":      p.HeadDirection,
 			"hand_gesture":        p.HandGesture,
-			"has_prop":            p.HasProp || propTag != "none",
+			"has_prop":            p.HasProp || propTag != "none" || len(normAccTags) > 0,
 			"prop_generic_desc":   p.PropGenericDesc,
 			"pose_family":         poseFamily,
 			"gaze_mode":           gazeMode,
 			"expression_vibe":     exprVibe,
 			"prop_tag":            propTag,
+			"accessory_tags":      normAccTags,
+			"accessory_desc_cn":   accDescCN,
 			"expression_cue":      strings.TrimSpace(p.ExpressionCue),
 			"micro_action_cue":    strings.TrimSpace(p.MicroActionCue),
 			"scene_env":           p.SceneEnv,
@@ -1392,6 +1446,33 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 		}
 		if camPitch != "" {
 			metaMap["camera_pitch"] = camPitch
+		}
+		if sv := strings.ToLower(strings.TrimSpace(p.StyleVibe)); sv != "" {
+			metaMap["style_vibe"] = sv
+		}
+		if chm := strings.ToLower(strings.TrimSpace(p.CameraHeightMode)); chm != "" {
+			metaMap["camera_height_mode"] = chm
+		}
+		if cp := strings.TrimSpace(p.ContactPhysicsCN); cp != "" {
+			metaMap["contact_physics_cn"] = cp
+		}
+		if sa := strings.TrimSpace(p.ScaleAnchorCN); sa != "" {
+			metaMap["scale_anchor_cn"] = sa
+		}
+		if cme := strings.TrimSpace(p.CandidMicroExprCN); cme != "" {
+			metaMap["candid_micro_expr_cn"] = cme
+		}
+		if ta := strings.ToLower(strings.TrimSpace(p.ThirdsAnchor)); ta != "" {
+			metaMap["thirds_anchor"] = ta
+		}
+		if p.SubjectHeightRatio != nil && *p.SubjectHeightRatio > 0 {
+			metaMap["subject_height_ratio"] = *p.SubjectHeightRatio
+		}
+		if p.HeadroomRatio != nil && *p.HeadroomRatio >= 0 {
+			metaMap["headroom_ratio"] = *p.HeadroomRatio
+		}
+		if comp := strings.TrimSpace(p.CompositionCN); comp != "" {
+			metaMap["composition_cn"] = comp
 		}
 		metaBytes, _ := json.Marshal(metaMap)
 		items = append(items, model.JdVisualAssetItem{
@@ -1457,6 +1538,9 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 		SceneUsage         string   `json:"scene_usage"`
 		SpaceEnv           string   `json:"space_env"`
 		CarrierType        string   `json:"carrier_type"`
+		SubSurface         string   `json:"sub_surface"`
+		StyleVibe          string   `json:"style_vibe"`
+		CameraHeightMode   string   `json:"camera_height_mode"`
 		SeasonTag          string   `json:"season_tag"`
 		AssetStatus        string   `json:"asset_status"`
 		AdjustNote         string   `json:"adjust_note"`
@@ -1466,6 +1550,8 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 		SingleDeleteCount  int      `json:"single_delete_count"`
 		DHash              string   `json:"dhash"`
 		GreenFoliageRatio  *float64 `json:"green_foliage_ratio"`
+		FloorY             *float64 `json:"floor_y"`
+		CompositionCN      string   `json:"composition_cn"`
 	}
 	envDirPath := filepath.Join(packRoot, "场景")
 	if _, dErr := os.Stat(envDirPath); dErr != nil {
@@ -1643,12 +1729,14 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 		}
 		carrierType := strings.ToLower(strings.TrimSpace(e.CarrierType))
 		relEnvNorm := strings.ReplaceAll(firstNonEmptySkillText(e.FilePath, e.Path, e.ImagePath, srcImg), "\\", "/")
-		if carrierType != "human_space" && carrierType != "tabletop" && carrierType != "handheld_bg" {
+		if carrierType != "human_space" && carrierType != "tabletop" && carrierType != "handheld_bg" && carrierType != "floor_surface" {
 			switch {
 			case strings.Contains(relEnvNorm, "/桌面台面/"):
 				carrierType = "tabletop"
 			case strings.Contains(relEnvNorm, "/手持近景/"):
 				carrierType = "handheld_bg"
+			case strings.Contains(relEnvNorm, "/地面落地/") || placement == "floor_stand":
+				carrierType = "floor_surface"
 			case strings.Contains(relEnvNorm, "/人物空间/"):
 				carrierType = "human_space"
 			case sceneUsage == "still" || placement == "flatlay":
@@ -1657,9 +1745,20 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 				carrierType = "human_space"
 			}
 		}
-		if carrierType == "tabletop" || carrierType == "handheld_bg" {
+		if carrierType == "tabletop" || carrierType == "handheld_bg" || carrierType == "floor_surface" {
 			sceneUsage = "still"
 			prodMode = "object"
+			if placement == "" {
+				if carrierType == "floor_surface" {
+					placement = "floor_stand"
+				} else {
+					placement = "flatlay"
+				}
+			}
+		}
+		subSurface := ""
+		if carrierType == "tabletop" {
+			subSurface = inferVisualEnvSubSurfaceGo(e.SubSurface, spaceEnv, title, e.EnvPromptCN, catL3)
 		}
 		envAssetStatus := strings.ToLower(strings.TrimSpace(e.AssetStatus))
 		if envAssetStatus != "needs_adjust" {
@@ -1697,6 +1796,9 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 			"file_path":           dstPath,
 			"file_url":            fileURL,
 		}
+		if subSurface != "" {
+			metaMap["sub_surface"] = subSurface
+		}
 		if note := strings.TrimSpace(e.AdjustNote); note != "" {
 			metaMap["adjust_note"] = note
 		}
@@ -1723,6 +1825,18 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 		}
 		if camPitch != "" {
 			metaMap["camera_pitch"] = camPitch
+		}
+		if sv := strings.ToLower(strings.TrimSpace(e.StyleVibe)); sv != "" {
+			metaMap["style_vibe"] = sv
+		}
+		if chm := strings.ToLower(strings.TrimSpace(e.CameraHeightMode)); chm != "" {
+			metaMap["camera_height_mode"] = chm
+		}
+		if e.FloorY != nil && *e.FloorY > 0 {
+			metaMap["floor_y"] = *e.FloorY
+		}
+		if comp := strings.TrimSpace(e.CompositionCN); comp != "" {
+			metaMap["composition_cn"] = comp
 		}
 		if envDHash != "" {
 			metaMap["dhash"] = envDHash
@@ -1974,6 +2088,36 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 						}
 					}
 				}
+				if jsonStringField(cardCopy, "prompt_anchor") == "" {
+					paParts := make([]string, 0, 4)
+					if ap := strings.TrimSpace(jsonStringField(cardCopy, "distilled_appearance_cn")); ap != "" {
+						paParts = append(paParts, strings.TrimRight(ap, "。 "))
+					} else {
+						ageStr := strings.TrimSpace(jsonStringField(cardCopy, "age"))
+						gStr := strings.ToLower(strings.TrimSpace(jsonStringField(cardCopy, "gender")))
+						gCN := "东亚女性素人"
+						if gStr == "male" || gStr == "男" {
+							gCN = "东亚男性素人"
+						}
+						if ageStr != "" {
+							paParts = append(paParts, ageStr+gCN)
+						} else {
+							paParts = append(paParts, gCN)
+						}
+						if fb := strings.TrimSpace(jsonStringField(cardCopy, "face_bone")); fb != "" {
+							paParts = append(paParts, fb)
+						}
+						if hr := strings.TrimSpace(jsonStringField(cardCopy, "hair")); hr != "" {
+							paParts = append(paParts, hr)
+						}
+					}
+					if ex := strings.TrimSpace(jsonStringField(cardCopy, "expression")); ex != "" {
+						paParts = append(paParts, ex)
+					}
+					if len(paParts) > 0 {
+						cardCopy["prompt_anchor"] = strings.Join(paParts, "，")
+					}
+				}
 				gender := jsonStringField(cardCopy, "gender")
 				title := jsonStringField(cardCopy, "title")
 				ageGroup := jsonStringField(cardCopy, "age_group")
@@ -2165,6 +2309,22 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 		}
 	}
 
+	// 6.5 解析 规则/类目镜头配方.json（兼容 cards/category_shot_recipes.json）并持久化至托管根目录
+	recipesPath := resolveFirstExistingVisualPackFile(
+		packRoot,
+		filepath.Join("规则", "类目镜头配方.json"),
+		filepath.Join("cards", "category_shot_recipes.json"),
+	)
+	if rawRec, err := os.ReadFile(recipesPath); err == nil && len(rawRec) > 0 {
+		var recipesMap map[string]any
+		if json.Unmarshal(rawRec, &recipesMap) == nil && len(recipesMap) > 0 {
+			if normRec, mErr := json.MarshalIndent(recipesMap, "", "  "); mErr == nil {
+				_ = os.MkdirAll(managedRoot, 0o755)
+				_ = writeFileAtomicBytes(filepath.Join(managedRoot, "category_shot_recipes.json"), normRec)
+			}
+		}
+	}
+
 	// 7. 若开启了平台对象存储，使用 8 并发池确定性上传至云端并回写永久 URL 与 object_key
 	if s != nil && len(items) > 0 {
 		obj, _, configured, _ := s.ResolveEffectiveStorageConfig()
@@ -2279,6 +2439,65 @@ func parseEnvViewIndex(raw any, uid string) int {
 	return 0
 }
 
+func extractPoseSubdirFromRelPath(relNorm string) (poseCategory string, catDir string, isShapeBucket bool) {
+	anchors := []struct {
+		token string
+		pcat  string
+	}{
+		{"/手部特写/", "handheld_closeup"},
+		{"动作/手部特写/", "handheld_closeup"},
+		{"/静物构图/", "still_layout"},
+		{"动作/静物构图/", "still_layout"},
+		{"/地面构图/", "floor_layout"},
+		{"动作/地面构图/", "floor_layout"},
+	}
+	for _, a := range anchors {
+		if idx := strings.Index(relNorm, a.token); idx >= 0 {
+			rest := relNorm[idx+len(a.token):]
+			if slash := strings.Index(rest, "/"); slash > 0 {
+				sub := strings.TrimSpace(rest[:slash])
+				return a.pcat, sub, sub == "_通用形态桶"
+			}
+			return a.pcat, "", false
+		}
+	}
+	return "", "", false
+}
+
+func inferVisualEnvSubSurfaceGo(rawSub, spaceEnv, title, envPrompt, catL3 string) string {
+	explicit := strings.ToLower(strings.TrimSpace(rawSub))
+	switch explicit {
+	case "desk_office", "kitchen_dining", "vanity_bath", "tea_living", "bed_fabric", "outdoor_table":
+		return explicit
+	}
+	txt := strings.ToLower(strings.Join([]string{title, envPrompt, catL3}, " "))
+	if spaceEnv == "outdoor" || stringsContainsAny(txt, "外摆", "蛋卷桌", "石桌", "野餐", "露营桌", "营地桌", "outdoor_table") {
+		return "outdoor_table"
+	}
+	if stringsContainsAny(txt, "书桌", "办公桌", "电脑桌", "键盘", "鼠标", "显示器", "笔记本", "平板", "手机", "图书", "文具", "潮玩", "积木", "desk") {
+		return "desk_office"
+	}
+	if stringsContainsAny(txt, "餐桌", "厨房", "岛台", "灶台", "厨具", "餐具", "砧板", "菜板", "生鲜", "粮油", "调料", "零食", "酒", "饮品", "水果", "kitchen", "dining") {
+		return "kitchen_dining"
+	}
+	if stringsContainsAny(txt, "梳妆台", "洗漱台", "浴室柜", "镜台", "大理石台", "护肤", "美妆", "口红", "面霜", "香水", "首饰", "珠宝", "腕表", "眼镜", "vanity") {
+		return "vanity_bath"
+	}
+	if stringsContainsAny(txt, "床单", "床面", "被褥", "布艺", "沙发面", "毛绒", "枕头", "bed_fabric", "sofa") {
+		return "bed_fabric"
+	}
+	return "tea_living"
+}
+
+func stringsContainsAny(haystack string, subs ...string) bool {
+	for _, s := range subs {
+		if strings.Contains(haystack, s) {
+			return true
+		}
+	}
+	return false
+}
+
 func joinNonEmptyVisualFields(parts ...string) string {
 	filtered := make([]string, 0, len(parts))
 	for _, p := range parts {
@@ -2298,25 +2517,51 @@ func inferPoseSeedingSemanticsGo(
 	propGenericDesc, rawFamily, rawGaze, rawExpr, rawPropTag string,
 ) (string, string, string, string) {
 	blob := strings.Join([]string{title, actionCN, handGesture, propGenericDesc}, " ")
+	cleanBlob := blob
+	for _, noise := range []string{"靠近", "走势", "走线", "平行", "同步"} {
+		cleanBlob = strings.ReplaceAll(cleanBlob, noise, "")
+	}
 
-	poseFamily := strings.TrimSpace(rawFamily)
+	normFamily := func(raw string) string {
+		f := strings.ToLower(strings.TrimSpace(raw))
+		switch f {
+		case "standing_casual":
+			return "stand_casual"
+		case "walking_stride":
+			return "walk_stride"
+		case "seated_casual":
+			return "seated_chill"
+		case "garment_adjust", "upper_detail_interact":
+			return "touch_garment"
+		default:
+			return f
+		}
+	}
+
+	poseFamily := normFamily(rawFamily)
+	upperScale := strings.ToUpper(strings.TrimSpace(shotScale))
 	if poseFamily == "" {
 		switch {
-		case strings.ContainsAny(blob, "攀登扶踩护栏栏杆台阶石阶靠倚"):
-			poseFamily = "env_interact"
-		case requiresSeating || strings.ToUpper(strings.TrimSpace(shotScale)) == "SEATED_FULL" || strings.ToUpper(strings.TrimSpace(slot)) == "DYNAMIC_SEATED":
-			poseFamily = "seated_casual"
-		case strings.ContainsAny(blob, "拉链衣领领口袖口整理插兜叉腰"):
-			poseFamily = "garment_adjust"
-		case strings.ContainsAny(blob, "走步迈逛奔跨踢"):
-			poseFamily = "walking_stride"
-		case strings.ToUpper(strings.TrimSpace(shotScale)) == "CHEST_HALF":
-			poseFamily = "upper_detail_interact"
-		case strings.ContainsAny(blob, "仰俯高挑低机"):
-			poseFamily = "dynamic_angle"
+		case requiresSeating || upperScale == "SEATED_FULL" || strings.ToUpper(strings.TrimSpace(slot)) == "DYNAMIC_SEATED":
+			poseFamily = "seated_chill"
+		case strings.Contains(cleanBlob, "攀") || strings.Contains(cleanBlob, "登") || strings.Contains(cleanBlob, "踏阶") || strings.Contains(cleanBlob, "台阶"):
+			poseFamily = "step_climb"
+		case strings.Contains(cleanBlob, "倚靠") || strings.Contains(cleanBlob, "靠墙") || strings.Contains(cleanBlob, "靠栏") || strings.Contains(cleanBlob, "倚栏") || strings.Contains(cleanBlob, "扶栏") || strings.Contains(cleanBlob, "护栏"):
+			poseFamily = "lean_rest"
+		case strings.Contains(cleanBlob, "插兜") || strings.Contains(cleanBlob, "叉腰"):
+			poseFamily = "pocket_casual"
+		case strings.ContainsAny(cleanBlob, "拉链衣领领口袖口整理") || upperScale == "CHEST_HALF":
+			poseFamily = "touch_garment"
+		case strings.Contains(cleanBlob, "迈步") || strings.Contains(cleanBlob, "行走") || strings.Contains(cleanBlob, "步行") || strings.Contains(cleanBlob, "大步") || strings.Contains(cleanBlob, "走路") || strings.Contains(cleanBlob, "回头") || strings.Contains(cleanBlob, "回眸") || upperScale == "LOW_ANGLE_SHOE":
+			poseFamily = "walk_stride"
 		default:
-			poseFamily = "standing_casual"
+			poseFamily = "stand_casual"
 		}
+	}
+	if (upperScale == "MACRO_DETAIL" || upperScale == "HAND_DETAIL") && (poseFamily == "walk_stride" || poseFamily == "step_climb" || poseFamily == "lean_rest") {
+		poseFamily = "touch_garment"
+	} else if upperScale == "LOW_ANGLE_SHOE" {
+		poseFamily = "walk_stride"
 	}
 
 	gazeMode := strings.TrimSpace(rawGaze)
@@ -2350,18 +2595,36 @@ func inferPoseSeedingSemanticsGo(
 		}
 	}
 
-	propTag := strings.TrimSpace(rawPropTag)
+	propTag := strings.ToLower(strings.TrimSpace(rawPropTag))
 	if propTag == "" {
 		if !hasProp && strings.TrimSpace(propGenericDesc) == "" {
 			propTag = "none"
-		} else if strings.ContainsAny(blob, "背包双肩包斜挎包挎包手提包") {
-			propTag = "bag"
-		} else if strings.ContainsAny(blob, "手机拍摄拍照看手机") {
-			propTag = "phone"
-		} else if strings.ContainsAny(blob, "咖啡杯水杯保温杯水壶奶茶") {
-			propTag = "drink"
-		} else if strings.ContainsAny(blob, "登山杖手杖树枝拐杖") {
-			propTag = "trekking_pole"
+		} else if strings.Contains(blob, "帽") {
+			propTag = "cap_or_hat"
+		} else if strings.Contains(blob, "口罩") {
+			propTag = "face_mask"
+		} else if strings.Contains(blob, "墨镜") || strings.Contains(blob, "太阳镜") {
+			if strings.Contains(blob, "头顶") || strings.Contains(blob, "发顶") || strings.Contains(blob, "领口") || strings.Contains(blob, "挂") {
+				propTag = "sunglasses_perched"
+			} else {
+				propTag = "sunglasses_worn"
+			}
+		} else if strings.Contains(blob, "眼镜") || strings.Contains(blob, "平光镜") {
+			propTag = "clear_glasses"
+		} else if strings.Contains(blob, "帆布包") || strings.Contains(blob, "托特") {
+			propTag = "canvas_tote"
+		} else if strings.Contains(blob, "斜挎") || strings.Contains(blob, "腰包") {
+			propTag = "crossbody_or_waist_bag"
+		} else if strings.Contains(blob, "健身包") || strings.Contains(blob, "运动包") {
+			propTag = "sport_duffel"
+		} else if strings.Contains(blob, "背包") || strings.Contains(blob, "双肩包") || strings.Contains(blob, "肩带") {
+			propTag = "backpack_strap"
+		} else if strings.Contains(blob, "咖啡") || strings.Contains(blob, "热饮") {
+			propTag = "coffee_cup"
+		} else if strings.Contains(blob, "水壶") || strings.Contains(blob, "水杯") || strings.Contains(blob, "耳机") || strings.Contains(blob, "球拍") || strings.Contains(blob, "登山杖") {
+			propTag = "water_bottle_or_gear"
+		} else if strings.Contains(blob, "护栏") || strings.Contains(blob, "栏杆") || strings.Contains(blob, "岩石") {
+			propTag = "rail_or_rock_touch"
 		} else {
 			propTag = "none"
 		}

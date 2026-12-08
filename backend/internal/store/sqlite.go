@@ -37,9 +37,11 @@ type Store struct {
 	dataDir       string
 	sysMon        *systemMonitor
 	cache         *perfCache
-	quarkAuthMu   sync.Mutex
-	aiTaskMu      sync.RWMutex
-	onAiTaskSaved func(model.AiTask)
+	quarkAuthMu       sync.Mutex
+	aiTaskMu          sync.RWMutex
+	jdUsageBackfillMu sync.Mutex
+	jdUsageChecked    bool
+	onAiTaskSaved     func(model.AiTask)
 }
 
 // InvalidateStatsCache 手动递增数据库写代际，使全部统计/列表缓存立即失效
@@ -1141,6 +1143,24 @@ CREATE TABLE IF NOT EXISTS jd_visual_assets (
 );
 CREATE INDEX IF NOT EXISTS idx_jd_visual_assets_kind_cat ON jd_visual_assets(asset_kind, cat_l3, enabled);
 CREATE INDEX IF NOT EXISTS idx_jd_visual_assets_slot_mode ON jd_visual_assets(slot, product_mode, enabled);
+
+-- 京东图文视觉资产持久化使用频次账本（支持全库均衡调度、7日滑动窗口与组合冷却）
+CREATE TABLE IF NOT EXISTS jd_visual_asset_usage_events (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	content_id INTEGER NOT NULL DEFAULT 0,
+	sku_pool_id INTEGER NOT NULL DEFAULT 0,
+	sku_id TEXT NOT NULL DEFAULT '',
+	slot_index INTEGER NOT NULL DEFAULT 0,
+	asset_uid TEXT NOT NULL,
+	asset_kind TEXT NOT NULL DEFAULT '',
+	scene_group_id TEXT NOT NULL DEFAULT '',
+	paired_scene_group_id TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_jd_va_usage_asset ON jd_visual_asset_usage_events(asset_uid, created_at);
+CREATE INDEX IF NOT EXISTS idx_jd_va_usage_group ON jd_visual_asset_usage_events(scene_group_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_jd_va_usage_content ON jd_visual_asset_usage_events(content_id);
+CREATE INDEX IF NOT EXISTS idx_jd_va_usage_pair ON jd_visual_asset_usage_events(paired_scene_group_id, asset_uid);
 
 -- 云卡算力实时状态、异步任务进度与异步日志流
 CREATE TABLE IF NOT EXISTS cloud_gpu_nodes (

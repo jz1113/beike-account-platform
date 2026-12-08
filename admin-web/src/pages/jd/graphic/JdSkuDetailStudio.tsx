@@ -1,4 +1,8 @@
-import { LeftOutlined, RightOutlined } from '@ant-design/icons';
+import {
+  LeftOutlined,
+  RightOutlined,
+  SlidersOutlined,
+} from '@ant-design/icons';
 import {
   keepPreviousData,
   useQuery,
@@ -16,7 +20,7 @@ import {
   JdGraphicSplitView,
   type JdSalvageResolvedPayload,
 } from './JdGraphicSplitView';
-import { preloadJdSkuImages } from './JdSafeImage';
+import { preloadJdPostImages, preloadJdSkuImages } from './JdSafeImage';
 
 const { Text } = Typography;
 
@@ -124,6 +128,13 @@ export const JdSkuDetailStudio: React.FC = () => {
         : '/jd/graphic';
 
   const [advancingSalvage, setAdvancingSalvage] = useState(false);
+  const [manualComposeMode, setManualComposeMode] = useState(false);
+
+  useEffect(() => {
+    if (rawId !== undefined) {
+      setManualComposeMode(false);
+    }
+  }, [rawId]);
 
   const {
     data: detailData,
@@ -203,7 +214,10 @@ export const JdSkuDetailStudio: React.FC = () => {
 
   useEffect(() => {
     if (!sku) return;
-    preloadJdSkuImages(sku, { includeFull: true, priority: 'low' });
+    // 优先高优预热当前 SKU 成品图缩略图，避免左栏原图抢占首屏连接池
+    for (const post of sku.items || []) {
+      preloadJdPostImages(post, { priority: 'high' });
+    }
 
     const scheduleIdle =
       typeof window !== 'undefined' &&
@@ -217,26 +231,35 @@ export const JdSkuDetailStudio: React.FC = () => {
         : (id: number) => window.clearTimeout(id);
 
     const idleHandle = scheduleIdle(() => {
+      preloadJdSkuImages(sku, { includeFull: false, priority: 'low' });
       if (detailData?.prevId) {
         const prevHit = findCachedSkuPoolItem(queryClient, detailData.prevId);
         if (prevHit?.item) {
-          preloadJdSkuImages(prevHit.item, { priority: 'low' });
+          preloadJdSkuImages(prevHit.item, {
+            includeFull: false,
+            priority: 'low',
+          });
         }
       }
       if (detailData?.nextId) {
         const nextHit = findCachedSkuPoolItem(queryClient, detailData.nextId);
         if (nextHit?.item) {
-          preloadJdSkuImages(nextHit.item, { priority: 'low' });
+          preloadJdSkuImages(nextHit.item, {
+            includeFull: false,
+            priority: 'low',
+          });
         }
       }
       if (isSalvageContext && salvageCurrentIdx >= 0) {
         if (salvageItems[salvageCurrentIdx - 1]) {
           preloadJdSkuImages(salvageItems[salvageCurrentIdx - 1], {
+            includeFull: false,
             priority: 'low',
           });
         }
         if (salvageItems[salvageCurrentIdx + 1]) {
           preloadJdSkuImages(salvageItems[salvageCurrentIdx + 1], {
+            includeFull: false,
             priority: 'low',
           });
         }
@@ -367,6 +390,10 @@ export const JdSkuDetailStudio: React.FC = () => {
     );
   }
 
+  const hasProducedPosts = (sku?.items?.length || 0) > 0;
+  const useCleanAuditView =
+    !isSalvageContext && hasProducedPosts && !manualComposeMode;
+
   const headerExtra =
     isSalvageContext && salvageItems.length > 0 ? (
       <Space size={4} align="center">
@@ -410,12 +437,40 @@ export const JdSkuDetailStudio: React.FC = () => {
           />
         )}
       </Space>
+    ) : hasProducedPosts && manualComposeMode ? (
+      <Button
+        size="small"
+        icon={<LeftOutlined />}
+        style={{ borderRadius: 999, fontSize: 12 }}
+        onClick={() => setManualComposeMode(false)}
+      >
+        返回纯净审核
+      </Button>
     ) : undefined;
 
   return (
     <JdGraphicSplitView
+      auditMode={useCleanAuditView}
+      editableCopy={useCleanAuditView}
+      auditLeftBottomExtra={
+        useCleanAuditView ? (
+          <Button
+            icon={<SlidersOutlined />}
+            style={{
+              flex: 1,
+              height: 34,
+              borderRadius: 8,
+              fontSize: 12.5,
+              fontWeight: 500,
+            }}
+            onClick={() => setManualComposeMode(true)}
+          >
+            制作编排
+          </Button>
+        ) : undefined
+      }
       sku={sku}
-      editableImages
+      editableImages={!useCleanAuditView}
       headerExtra={headerExtra}
       transitioning={advancingSalvage || isSwitchingSku}
       onSalvageResolved={handleSalvageResolved}

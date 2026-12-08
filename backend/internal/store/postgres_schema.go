@@ -959,6 +959,23 @@ CREATE TABLE IF NOT EXISTS jd_visual_assets (
 CREATE INDEX IF NOT EXISTS idx_jd_visual_assets_kind_cat ON jd_visual_assets(asset_kind, cat_l3, enabled);
 CREATE INDEX IF NOT EXISTS idx_jd_visual_assets_slot_mode ON jd_visual_assets(slot, product_mode, enabled);
 
+CREATE TABLE IF NOT EXISTS jd_visual_asset_usage_events (
+	id BIGSERIAL PRIMARY KEY,
+	content_id BIGINT NOT NULL DEFAULT 0,
+	sku_pool_id BIGINT NOT NULL DEFAULT 0,
+	sku_id TEXT NOT NULL DEFAULT '',
+	slot_index BIGINT NOT NULL DEFAULT 0,
+	asset_uid TEXT NOT NULL,
+	asset_kind TEXT NOT NULL DEFAULT '',
+	scene_group_id TEXT NOT NULL DEFAULT '',
+	paired_scene_group_id TEXT NOT NULL DEFAULT '',
+	created_at BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_jd_va_usage_asset ON jd_visual_asset_usage_events(asset_uid, created_at);
+CREATE INDEX IF NOT EXISTS idx_jd_va_usage_group ON jd_visual_asset_usage_events(scene_group_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_jd_va_usage_content ON jd_visual_asset_usage_events(content_id);
+CREATE INDEX IF NOT EXISTS idx_jd_va_usage_pair ON jd_visual_asset_usage_events(paired_scene_group_id, asset_uid);
+
 CREATE TABLE IF NOT EXISTS cloud_gpu_nodes (
 	node_id TEXT PRIMARY KEY,
 	node_name TEXT NOT NULL DEFAULT '',
@@ -1090,7 +1107,7 @@ func (s *Store) syncPostgresSerials() {
 		"quark_auth_library", "quark_auth_events", "quark_high_value", "quark_hv_events",
 		"quark_batches", "center_skills", "center_materials", "tech_api_keys",
 		"jd_contents", "jd_sku_pool", "jd_video_jobs", "jd_audit_feedback", "biz_operation_logs", "biz_databank_batches", "biz_databank_items",
-		"ai_provider_sites", "ai_model_catalog", "daily_report_sends", "biz_work_orders", "jd_visual_assets", "cloud_gpu_logs", "quota_approval_requests",
+		"ai_provider_sites", "ai_model_catalog", "daily_report_sends", "biz_work_orders", "jd_visual_assets", "jd_visual_asset_usage_events", "cloud_gpu_logs", "quota_approval_requests",
 	}
 	for _, tbl := range tables {
 		_, _ = s.db.Exec(`SELECT setval(pg_get_serial_sequence('` + tbl + `', 'id'), GREATEST((SELECT COALESCE(MAX(id), 1) FROM ` + tbl + `), 1), true)`)

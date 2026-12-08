@@ -44,6 +44,7 @@ from PIL import Image, ImageOps
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TEMPLATE_PATH = SKILL_ROOT / "resources" / "prompt_template_16x9.txt"
+DEFAULT_QA_AUDIT_TEMPLATE_PATH = SKILL_ROOT / "resources" / "qa_audit_prompt.md"
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 ALLOWED_ROLES = {"FRONT", "SIDE", "BACK", "DETAIL", "TEXTURE"}
@@ -486,7 +487,8 @@ def validate_spec_and_build_prompt(
     colors_fact = str(vf.get("colors") or "").strip()
     structure_fact = str(vf.get("structure") or "").strip()
     materials_fact = str(vf.get("materials") or "").strip()
-    logo_fact = str(vf.get("logo_or_markings") or vf.get("logo") or "").strip()
+    logo_fact = str(vf.get("logo_or_markings") or vf.get("logo") or spec.get("logoFact") or "").strip()
+    product_text = str(vf.get("product_text") or vf.get("product_text_fact") or spec.get("productTextFact") or spec.get("product_text_fact") or "").strip()
     exclude_artifacts = str(vf.get("exclude_artifacts") or "参考图中的模特、人物手部、宠物、衣架、杂乱背景与促销水印").strip()
     if not (colors_fact and structure_fact and materials_fact):
         raise ValueError("visual_facts 必须包含完整的 colors、structure 与 materials")
@@ -501,7 +503,7 @@ def validate_spec_and_build_prompt(
     views = spec.get("views") or {}
     front_view = str(views.get("front") or "").strip()
     side_view = str(views.get("side") or "").strip()
-    angle_45_view = str(views.get("angle_45") or "").strip()
+    angle_45_view = str(views.get("angle_45") or views.get("angle45") or "").strip()
     back_view = str(views.get("back") or "").strip()
     if not front_view:
         raise ValueError("views.front 为必填项，不能为空")
@@ -512,6 +514,50 @@ def validate_spec_and_build_prompt(
             "参考图实证门禁拦截：views.back 非空，但 reference_images 中没有任何 role == 'BACK' 的背面参考图"
             "（且未显式传入 allow_back_from_multi_angle: true）。无背面实证严禁凭空编造背面视图，请清空 views.back 或补充 BACK 参考图。"
         )
+
+    def is_plain_marking_desc(text: str) -> bool:
+        t = text.strip()
+        if not t:
+            return True
+        pos_markers = (
+            "带有", "印有", "绣有", "配有", "饰有", "刻有", "贴有",
+            "丝印", "刺绣", "胶印", "压印", "浮雕", "织唛", "皮牌",
+            "铭牌", "徽章", "胸标", "袖标", "鞋舌标", "鞋侧标", "字样", "字母", "品名",
+        )
+        neg_words = ("无", "不含", "没有", "未见", "非")
+        for m in pos_markers:
+            pos = 0
+            while True:
+                idx = t.find(m, pos)
+                if idx < 0:
+                    break
+                clause = t[max(0, idx - 12):idx]
+                for sep in ("，", ",", "。", "；", ";", "（", "(", "\n"):
+                    s_i = clause.rfind(sep)
+                    if s_i >= 0:
+                        clause = clause[s_i + 1:]
+                if not any(nw in clause for nw in neg_words):
+                    return False
+                pos = idx + len(m)
+        return any(k in t for k in ("纯素面", "无外露", "无Logo", "无logo", "无商标", "无标志", "无印花", "无核心商品文字", "无任何标识"))
+
+    has_positive_markings = (bool(logo_fact) and not is_plain_marking_desc(logo_fact)) or (bool(product_text) and not is_plain_marking_desc(product_text))
+
+    def ensure_face_isolation(view_desc: str) -> str:
+        desc = view_desc.strip()
+        if not desc or not has_positive_markings:
+            return desc
+        if "严禁将正面" in desc:
+            return desc
+        has_face_mark = any(k in desc for k in ("Logo", "logo", "LOGO", "标", "刺绣", "印花", "丝印", "胶印", "字", "图案", "背标", "铭牌", "字母"))
+        explicit_plain = any(k in desc for k in ("纯素", "无标", "无Logo", "无logo", "无印", "素面", "无文字"))
+        if explicit_plain or not has_face_mark:
+            return desc + "（本视角实证无正面主标与主印字，严禁将正面Logo或正面文字镜像/复制到本面）"
+        return desc
+
+    side_view = ensure_face_isolation(side_view)
+    angle_45_view = ensure_face_isolation(angle_45_view)
+    back_view = ensure_face_isolation(back_view)
 
     # 组装动态实证视角列表（顺序：正面 -> 侧面/45°斜侧 -> 背面）
     verified_views: list[tuple[str, str, str, str]] = [
@@ -568,7 +614,7 @@ def validate_spec_and_build_prompt(
 
     detail_items = []
     for i, d in enumerate(details, start=1):
-        focus = str((d or {}).get("focus") or "").strip()
+        focus = str((d or {}).get("focus") or (d or {}).get("desc") or "").strip()
         if not focus:
             raise ValueError(f"details[{i - 1}].focus 不能为空")
         lbl = check_short_label((d or {}).get("label", ""), f"details[{i - 1}].label")
@@ -576,14 +622,31 @@ def validate_spec_and_build_prompt(
 
     texture_items = []
     for i, t in enumerate(textures, start=1):
-        focus = str((t or {}).get("focus") or "").strip()
+        focus = str((t or {}).get("focus") or (t or {}).get("desc") or "").strip()
         if not focus:
             raise ValueError(f"textures[{i - 1}].focus 不能为空")
         lbl = check_short_label((t or {}).get("label", ""), f"textures[{i - 1}].label")
         texture_items.append((lbl, focus))
 
     # 防自相矛盾门禁：已声明原图不含的部件，禁止出现在细节标签或非否定描述中
-    negation_prefixes = ("无", "不含", "没有", "非", "取消", "去", "严禁", "禁止")
+    negation_prefixes = ("无", "不含", "没有", "未见", "取消", "严禁", "禁止", "不带", "并非")
+
+    def has_unnegated_term(field_text: str, term: str) -> bool:
+        start = 0
+        while True:
+            pos = field_text.find(term, start)
+            if pos == -1:
+                return False
+            window_start = max(0, pos - 16)
+            clause_prefix = field_text[window_start:pos]
+            for sep in ("，", ",", "。", "；", ";", "！", "!", "？", "?", "（", "(", "）", ")", "\n"):
+                s_idx = clause_prefix.rfind(sep)
+                if s_idx >= 0:
+                    clause_prefix = clause_prefix[s_idx + 1:]
+            if not any(neg in clause_prefix for neg in negation_prefixes):
+                return True
+            start = pos + len(term)
+
     for raw_absent_item in absent_items:
         trimmed_core = re.sub(r"^(?:外露|未见|多余|假|新增)+", "", raw_absent_item).strip()
         probe_terms: list[str] = [raw_absent_item]
@@ -614,33 +677,30 @@ def validate_spec_and_build_prompt(
             if not field_text:
                 continue
             for term in probe_terms:
-                start = 0
-                while True:
-                    pos = field_text.find(term, start)
-                    if pos == -1:
-                        break
-                    ctx = field_text[max(0, pos - 4):pos]
-                    if not any(neg in ctx for neg in negation_prefixes):
-                        raise ValueError(
-                            f"防脑补校验失败：visual_facts.verified_absent 已声明无 '{raw_absent_item}'，"
-                            f"但 {field_name} 以非否定方式提及 '{term}'，请移除或明确写明 '无{term}'。"
-                        )
-                    start = pos + len(term)
+                if has_unnegated_term(field_text, term):
+                    raise ValueError(
+                        f"防脑补校验失败：visual_facts.verified_absent 已声明无 '{raw_absent_item}'，"
+                        f"但 {field_name} 以非否定方式提及 '{term}'，请移除或明确写明 '无{term}'。"
+                    )
 
-    if logo_fact:
+    combined_mark_facts = "；".join(x for x in (logo_fact, product_text) if x)
+    if combined_mark_facts and has_positive_markings:
         logo_fact_sentence = (
-            f"【商品本体固有标识锁】{logo_fact}（凡原图商品表面已有的刺绣、印花、丝印、胶印、织唛或铭牌标识，"
-            "必须在对应视角原位、原色、原比例精准保留，严禁擦除成纯色素面；若原图该标识较小且无微距参考图，"
-            "仅在主视图按原微小比例保留，不强行放大猜笔画）。"
+            f"【商品本体固有标识锁】{combined_mark_facts}（含商品文字逐字锁：仅在原图实证存在该标识或文字的对应视角按原位置、配色、逐字拼写与原比例 1:1 锐利保留，严禁擦除成纯色素面或误拼乱码；"
+            "原图看不清笔画的极小密集成分说明字仅保持微缩排版块面肌理，严禁放大猜假字；实证纯素无标的侧面与背面严禁跨面复制正面胸标或正标）。"
+        )
+    elif combined_mark_facts:
+        logo_fact_sentence = (
+            f"【纯素面零字硬锁】{combined_mark_facts}（全板所有视图与特写框严禁凭空造字或添画任何英文/中文商标印花）。"
         )
     else:
         logo_fact_sentence = (
-            "【商品本体固有标识保真】参考图中商品表面原有的真实刺绣、印花、丝印、织唛或铭牌 Logo 必须按原位置与原比例忠实保留，"
-            "严禁当成背景水印或展板文字误擦；原图素面无标区域严禁凭空添标。"
+            "【商品本体固有标识保真】参考图中商品表面原有的真实刺绣、印花、丝印、织唛或铭牌 Logo 及清晰商品品名规格字仅在对应实证视角按原位置与原比例忠实保留，"
+            "严禁当成背景水印或展板文字误擦；原图素面无标区域严禁凭空添标或跨视角复制正标。"
         )
     logo_constraint = (
-        "商品本体标识保真硬约束：严格区分『外部促销贴纸/店铺角落水印（必须剥离）』与『商品实物表面固有的品牌Logo/图形徽章/字母刺绣/瓶身丝印（必须按原图位置、颜色与比例 1:1 保留）』，"
-        "严禁将商品自身的胸标、袖标、鞋标、包标或机身铭牌抹除成空白纯色；微小低清标识保持原微小比例，严禁畸变成小人或怪物。"
+        "商品本体标识与文字保真硬约束：严格区分『外部促销贴纸/店铺角落水印（必须剥离）』与『商品实物表面固有的品牌Logo/图形徽章/字母刺绣/包装品名规格字（仅在原图实证有标的对应视角按原位置、颜色、逐字拼写与比例 1:1 保留）』；"
+        "实证纯素无标的侧面/背面严禁跨面克隆正面胸标或正标；微小密集说明字保持微缩排版肌理，严禁放大成大号乱码鬼画符。"
     )
 
     if absent_items:
@@ -883,6 +943,7 @@ def validate_spec_and_build_prompt(
         "detail_count": len(detail_items),
         "texture_count": len(texture_items),
         "logo_or_markings": logo_fact,
+        "product_text": product_text,
         "verified_absent": absent_items,
         "reference_paths": ref_paths,
         "prompt_sha256": hashlib.sha256(rendered.encode("utf-8")).hexdigest(),
@@ -1204,6 +1265,7 @@ def verify_single_output(image_path: Path, expected_size: str | None = None) -> 
         "aspect_ratio": 0.0,
         "is_16_9": False,
         "corner_luma_mean": 0.0,
+        "corner_tint_spread": 0.0,
         "sharpness_score": 0.0,
         "issues": [],
     }
@@ -1217,7 +1279,7 @@ def verify_single_output(image_path: Path, expected_size: str | None = None) -> 
             rgb = im.convert("RGB")
             ratio = round(w / max(1, h), 4)
             is_16_9 = abs(ratio - (16.0 / 9.0)) <= 0.03
-            # 采样四角 16x16 区域平均亮度，检查是否异常深暗或非浅色展板底
+            # 采样四角 16x16 区域平均亮度与 RGB 通道极差，拦截灰暗底、米黄底与偏色背景
             corners = [
                 (0, 0, min(16, w), min(16, h)),
                 (max(0, w - 16), 0, w, min(16, h)),
@@ -1225,11 +1287,20 @@ def verify_single_output(image_path: Path, expected_size: str | None = None) -> 
                 (max(0, w - 16), max(0, h - 16), w, h),
             ]
             lumas: list[float] = []
+            spreads: list[float] = []
             for box in corners:
-                patch = rgb.crop(box).convert("L")
-                vals = patch.tobytes()
+                patch_rgb = rgb.crop(box)
+                vals = patch_rgb.convert("L").tobytes()
                 lumas.append(sum(vals) / max(1, len(vals)))
+                rgb_bytes = patch_rgb.tobytes()
+                pix_cnt = max(1, len(rgb_bytes) // 3)
+                spread_sum = 0
+                for idx_p in range(0, len(rgb_bytes), 3):
+                    r_v, g_v, b_v = rgb_bytes[idx_p], rgb_bytes[idx_p + 1], rgb_bytes[idx_p + 2]
+                    spread_sum += max(r_v, g_v, b_v) - min(r_v, g_v, b_v)
+                spreads.append(spread_sum / pix_cnt)
             corner_mean = round(sum(lumas) / len(lumas), 2)
+            corner_tint_spread = round(sum(spreads) / len(spreads), 2)
             sharp = compute_sharpness_score(rgb)
 
         issues: list[str] = []
@@ -1240,8 +1311,10 @@ def verify_single_output(image_path: Path, expected_size: str | None = None) -> 
                 issues.append(f"size_mismatch:{w}x{h}!={expected_size}")
         elif w < 1536 or h < 864:
             issues.append(f"resolution_too_low:{w}x{h}")
-        if corner_mean < 160.0:
+        if corner_mean < 215.0:
             issues.append(f"background_too_dark_luma:{corner_mean}")
+        if corner_tint_spread > 22.0:
+            issues.append(f"background_tinted_or_yellowish:{corner_tint_spread}")
         if sharp < 0.4:
             issues.append("image_nearly_blank")
 
@@ -1253,6 +1326,7 @@ def verify_single_output(image_path: Path, expected_size: str | None = None) -> 
                 "aspect_ratio": ratio,
                 "is_16_9": is_16_9,
                 "corner_luma_mean": corner_mean,
+                "corner_tint_spread": corner_tint_spread,
                 "sharpness_score": sharp,
                 "issues": issues,
             }
@@ -1270,6 +1344,77 @@ def select_credential_source(sources: list[CredentialSource], preferred_name: st
     return matched + others
 
 
+def image_path_to_data_uri(path: Path) -> str:
+    mime, _ = mimetypes.guess_type(str(path))
+    if not mime or not mime.startswith("image/"):
+        mime = "image/png"
+    b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
+def run_vlm_qa_audit(
+    src: CredentialSource,
+    audit_model: str,
+    generated_png: Path,
+    ref_paths: list[Path],
+    spec: dict[str, Any],
+    meta: dict[str, Any],
+) -> dict[str, Any]:
+    """调用多模态视觉模型对照参考图终审 16:9 成图的 Logo、文字与分面防串扰。"""
+    vf = spec.get("visual_facts") or {}
+    logo_fact = str(vf.get("logo_or_markings") or vf.get("logo") or spec.get("logoFact") or "请以参考图为准").strip()
+    product_text = str(vf.get("product_text") or vf.get("product_text_fact") or spec.get("productTextFact") or "请以参考图为准").strip()
+    verified_views = meta.get("verified_views") or ["front"]
+    has_back = bool(meta.get("has_back", False))
+    label_mode = str(meta.get("label_mode") or "zh")
+    item_name = str(spec.get("item_name") or meta.get("item_name") or "").strip()
+
+    if DEFAULT_QA_AUDIT_TEMPLATE_PATH.is_file():
+        tpl = DEFAULT_QA_AUDIT_TEMPLATE_PATH.read_text(encoding="utf-8")
+    else:
+        tpl = (
+            "请对照原始参考图核查图1（16:9多视图成图）的Logo/商品文字保真、防跨面串标、实证视角（has_back={{has_back}}）、"
+            "净身剥离与排版模式（{{label_mode}}）。只输出JSON：{\"pass\":true,\"issues\":[],\"fixInstruction\":\"\"}\n"
+            "商品：{{item_name}}；logoFact：{{logo_fact}}；productTextFact：{{product_text_fact}}；实证视角：{{verified_views}}"
+        )
+    prompt = (
+        tpl.replace("{{item_name}}", item_name)
+        .replace("{{logo_fact}}", logo_fact)
+        .replace("{{product_text_fact}}", product_text)
+        .replace("{{verified_views}}", ", ".join(str(v) for v in verified_views))
+        .replace("{{has_back}}", "true" if has_back else "false")
+        .replace("{{label_mode}}", label_mode)
+    )
+
+    content_parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+    content_parts.append({"type": "image_url", "image_url": {"url": image_path_to_data_uri(generated_png)}})
+    for rp in ref_paths[:2]:
+        if rp.is_file():
+            content_parts.append({"type": "image_url", "image_url": {"url": image_path_to_data_uri(rp)}})
+
+    payload = {
+        "model": audit_model,
+        "temperature": 0.1,
+        "max_tokens": 1024,
+        "messages": [{"role": "user", "content": content_parts}],
+    }
+    _, resp = http_json("POST", f"{src.origin}/v1/chat/completions", src.api_key, payload=payload, timeout=120)
+    raw_msg = ""
+    choices = resp.get("choices") if isinstance(resp, dict) else None
+    if isinstance(choices, list) and choices:
+        msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+        if isinstance(msg, dict):
+            raw_msg = str(msg.get("content") or "")
+    s_i, e_i = raw_msg.find("{"), raw_msg.rfind("}")
+    if s_i < 0 or e_i <= s_i:
+        raise RuntimeError(f"VLM 成图终审未返回有效 JSON: {raw_msg[:200]}")
+    parsed = json.loads(raw_msg[s_i : e_i + 1])
+    passed = bool(parsed.get("pass", False))
+    issues = [str(x).strip() for x in (parsed.get("issues") or []) if str(x).strip()]
+    fix_inst = str(parsed.get("fixInstruction") or "").strip()
+    return {"pass": passed, "issues": issues, "fixInstruction": fix_inst}
+
+
 def generate_one_sku(
     sku_dir: Path,
     out_dir: Path,
@@ -1283,6 +1428,8 @@ def generate_one_sku(
     allow_extra_retry: bool = False,
     enforce_exact_size: bool = False,
     clean_anchor: bool = False,
+    vlm_audit: bool = False,
+    vlm_model: str = "gemini-4-argon",
 ) -> dict[str, Any]:
     if not sources:
         raise RuntimeError("未找到可用的生图 API 凭证，请检查 ai-media.env 或 platform.env")
@@ -1346,7 +1493,9 @@ def generate_one_sku(
     ref_paths = [Path(str(r["path"])).expanduser().resolve() for r in (spec.get("reference_images") or [])]
     if not (1 <= len(ref_paths) <= MAX_REFS):
         raise ValueError(f"{sku_id}: reference_images 数量非法 ({len(ref_paths)})")
-    files = [("image", rp) for rp in ref_paths]
+    img_field_name = "image[]" if (len(ref_paths) > 1 and model.startswith("gpt-image")) else "image"
+    files = [(img_field_name, rp) for rp in ref_paths]
+    fallback_files = [("image", rp) for rp in ref_paths]
 
     prev_submit: dict[str, Any] = {}
     if submit_file.is_file():
@@ -1420,172 +1569,215 @@ def generate_one_sku(
             "请先在平台核查任务列表后，如确认未生成再加 --force-resubmit 重试。"
         )
 
-    # 3. 发起新的 POST /v1/images/edits?async=true 前检查单品最多整板重试 1 次上限
-    if items is None:
-        if existing_status in ("SUCCESS", "QA_TECH_FAILED"):
-            visual_retry_count += 1
-            if visual_retry_count > 1 and not allow_extra_retry:
-                raise RuntimeError(
-                    f"{sku_id}: 已触发整板重试上限（最多重试 1 次）。如确需额外重试，请显式传入 --allow-extra-retry。"
-                )
+    # 3. 发起新的 POST /v1/images/edits?async=true 与可选成图质检自动纠偏重绘闭环（最多 1 次纠偏）
+    base_prompt_text = prompt_text
+    raw_path = sku_dir / "raw_result.png"
+    verify_res: dict[str, Any] = {}
+    audit_res: dict[str, Any] | None = None
+    qa_healed_once = False
+    cur_force_resubmit = force_resubmit
 
-        save_atomic_json(
-            submit_file,
-            {
-                "sku_id": sku_id,
-                "status": "SUBMITTING",
-                "prompt_sha256": prompt_sha,
-                "model": model,
-                "size": size,
-                "visual_retry_count": visual_retry_count,
-                "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-            },
-        )
-        last_err: Exception | None = None
-        resp_obj: dict[str, Any] | None = None
+    for qa_round in range(2):
+        prompt_sha = hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()
+        if qa_round > 0 or items is None:
+            items = None
+            task_id = ""
+            if existing_status in ("SUCCESS", "QA_TECH_FAILED", "QA_VISUAL_FAILED") and qa_round == 0:
+                visual_retry_count += 1
+                if visual_retry_count > 1 and not allow_extra_retry:
+                    raise RuntimeError(
+                        f"{sku_id}: 已触发整板重试上限（最多重试 1 次）。如确需额外重试，请显式传入 --allow-extra-retry。"
+                    )
 
-        for src in sources:
-            auth_failed_for_src = False
-            for q in quality_candidates(model, quality):
-                fields = [
-                    ("model", model),
-                    ("prompt", prompt_text),
-                    ("size", size),
-                    ("quality", q),
-                    ("n", "1"),
-                ]
-                if model.startswith("gpt-image-2.6"):
-                    fields.append(("output_format", "png"))
-                elif not model.startswith("gpt-image-2.5"):
-                    fields.append(("response_format", "url"))
-
-                endpoint = f"{src.origin}/v1/images/edits?async=true"
-                try:
-                    try:
-                        resp_obj = http_multipart(endpoint, src.api_key, fields, files, timeout=300)
-                    except HttpApiError as e1:
-                        if is_unknown_param_error(e1, "output_format"):
-                            resp_obj = http_multipart(
-                                endpoint, src.api_key, [kv for kv in fields if kv[0] != "output_format"], files, timeout=300
-                            )
-                        elif is_unknown_param_error(e1, "response_format"):
-                            resp_obj = http_multipart(
-                                endpoint, src.api_key, [kv for kv in fields if kv[0] != "response_format"], files, timeout=300
-                            )
-                        else:
-                            raise
-                    active_src = src
-                    effective_quality = q
-                    break
-                except HttpApiError as e:
-                    last_err = e
-                    if e.status in (401, 403):
-                        auth_failed_for_src = True
-                        break
-                    if is_quality_error(e):
-                        continue
-                    raise
-            if resp_obj is not None:
-                break
-            if auth_failed_for_src:
-                continue
-
-        if resp_obj is None or active_src is None:
-            err_msg = sanitize_text(str(last_err or "所有凭证源均提交失败"), secrets)
             save_atomic_json(
                 submit_file,
                 {
                     "sku_id": sku_id,
-                    "status": "FAILURE",
+                    "status": "SUBMITTING",
                     "prompt_sha256": prompt_sha,
-                    "visual_retry_count": visual_retry_count,
-                    "error": err_msg,
-                    "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                },
-            )
-            return {"sku_id": sku_id, "status": "FAILURE", "error": err_msg}
-
-        sync_items = extract_image_items(resp_obj)
-        if sync_items:
-            items = sync_items
-        else:
-            task_id = extract_task_id(resp_obj)
-            if not task_id:
-                raise RuntimeError(sanitize_text(f"{sku_id}: 接口既未直接返回图像也未返回 task_id: {resp_obj}", secrets))
-            save_atomic_json(
-                submit_file,
-                {
-                    "sku_id": sku_id,
-                    "status": "IN_PROGRESS",
-                    "task_id": task_id,
-                    "credential_source": active_src.source_name,
                     "model": model,
-                    "effective_quality": effective_quality,
                     "size": size,
-                    "prompt_sha256": prompt_sha,
                     "visual_retry_count": visual_retry_count,
+                    "qa_heal_round": qa_round,
                     "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 },
             )
-            poll_res = poll_task_until_done(active_src, task_id, max_wait_sec, poll_interval)
-            if poll_res.get("status") == "SUCCESS":
-                items = poll_res["items"]
-            elif poll_res.get("status") == "FAILURE":
+            last_err: Exception | None = None
+            resp_obj: dict[str, Any] | None = None
+
+            for src in sources:
+                auth_failed_for_src = False
+                for q in quality_candidates(model, quality):
+                    fields = [
+                        ("model", model),
+                        ("prompt", prompt_text),
+                        ("size", size),
+                        ("quality", q),
+                        ("n", "1"),
+                    ]
+                    if model.startswith("gpt-image-2.6"):
+                        fields.append(("output_format", "png"))
+                    elif not model.startswith("gpt-image-2.5"):
+                        fields.append(("response_format", "url"))
+
+                    endpoint = f"{src.origin}/v1/images/edits?async=true"
+                    try:
+                        try:
+                            resp_obj = http_multipart(endpoint, src.api_key, fields, files, timeout=300)
+                        except HttpApiError as e1:
+                            if img_field_name == "image[]" and is_unknown_param_error(e1, "image"):
+                                resp_obj = http_multipart(endpoint, src.api_key, fields, fallback_files, timeout=300)
+                            elif is_unknown_param_error(e1, "output_format"):
+                                resp_obj = http_multipart(
+                                    endpoint, src.api_key, [kv for kv in fields if kv[0] != "output_format"], files, timeout=300
+                                )
+                            elif is_unknown_param_error(e1, "response_format"):
+                                resp_obj = http_multipart(
+                                    endpoint, src.api_key, [kv for kv in fields if kv[0] != "response_format"], files, timeout=300
+                                )
+                            else:
+                                raise
+                        active_src = src
+                        effective_quality = q
+                        break
+                    except HttpApiError as e:
+                        last_err = e
+                        if e.status in (401, 403):
+                            auth_failed_for_src = True
+                            break
+                        if is_quality_error(e):
+                            continue
+                        raise
+                if resp_obj is not None:
+                    break
+                if auth_failed_for_src:
+                    continue
+
+            if resp_obj is None or active_src is None:
+                err_msg = sanitize_text(str(last_err or "所有凭证源均提交失败"), secrets)
                 save_atomic_json(
                     submit_file,
                     {
                         "sku_id": sku_id,
                         "status": "FAILURE",
-                        "task_id": task_id,
-                        "credential_source": active_src.source_name,
                         "prompt_sha256": prompt_sha,
                         "visual_retry_count": visual_retry_count,
-                        "error": poll_res.get("error"),
+                        "error": err_msg,
                         "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                     },
                 )
-                return {"sku_id": sku_id, "status": "FAILURE", "task_id": task_id, "error": poll_res.get("error")}
+                return {"sku_id": sku_id, "status": "FAILURE", "error": err_msg}
+
+            sync_items = extract_image_items(resp_obj)
+            if sync_items:
+                items = sync_items
             else:
-                return {
-                    "sku_id": sku_id,
-                    "status": poll_res.get("status", "IN_PROGRESS"),
-                    "task_id": task_id,
-                    "message": "任务仍在处理中，可重新运行命令恢复轮询。",
-                }
+                task_id = extract_task_id(resp_obj)
+                if not task_id:
+                    raise RuntimeError(sanitize_text(f"{sku_id}: 接口既未直接返回图像也未返回 task_id: {resp_obj}", secrets))
+                save_atomic_json(
+                    submit_file,
+                    {
+                        "sku_id": sku_id,
+                        "status": "IN_PROGRESS",
+                        "task_id": task_id,
+                        "credential_source": active_src.source_name,
+                        "model": model,
+                        "effective_quality": effective_quality,
+                        "size": size,
+                        "prompt_sha256": prompt_sha,
+                        "visual_retry_count": visual_retry_count,
+                        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                    },
+                )
+                poll_res = poll_task_until_done(active_src, task_id, max_wait_sec, poll_interval)
+                if poll_res.get("status") == "SUCCESS":
+                    items = poll_res["items"]
+                elif poll_res.get("status") == "FAILURE":
+                    save_atomic_json(
+                        submit_file,
+                        {
+                            "sku_id": sku_id,
+                            "status": "FAILURE",
+                            "task_id": task_id,
+                            "credential_source": active_src.source_name,
+                            "prompt_sha256": prompt_sha,
+                            "visual_retry_count": visual_retry_count,
+                            "error": poll_res.get("error"),
+                            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                        },
+                    )
+                    return {"sku_id": sku_id, "status": "FAILURE", "task_id": task_id, "error": poll_res.get("error")}
+                else:
+                    return {
+                        "sku_id": sku_id,
+                        "status": poll_res.get("status", "IN_PROGRESS"),
+                        "task_id": task_id,
+                        "message": "任务仍在处理中，可重新运行命令恢复轮询。",
+                    }
 
-    # 4. 下载原图至工作目录校验并原子落盘唯一 PNG 到交付目录
-    raw_bytes = download_image_bytes(items[0], secrets)
-    raw_path = sku_dir / "raw_result.png"
-    tmp_raw = sku_dir / "raw_result.png.partial"
-    tmp_raw.write_bytes(raw_bytes)
-    with Image.open(io.BytesIO(raw_bytes)) as im:
-        im.load()
-        if im.format != "PNG":
-            im.save(tmp_raw, format="PNG")
-    tmp_raw.replace(raw_path)
+        raw_bytes = download_image_bytes(items[0], secrets)
+        tmp_raw = sku_dir / "raw_result.png.partial"
+        tmp_raw.write_bytes(raw_bytes)
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            im.load()
+            if im.format != "PNG":
+                im.save(tmp_raw, format="PNG")
+        tmp_raw.replace(raw_path)
 
-    verify_res = verify_single_output(raw_path, expected_size=(size if enforce_exact_size else None))
-    if not verify_res["pass"]:
+        verify_res = verify_single_output(raw_path, expected_size=(size if enforce_exact_size else None))
+        audit_res = None
+        if verify_res["pass"] and vlm_audit and active_src is not None:
+            audit_res = run_vlm_qa_audit(active_src, vlm_model, raw_path, ref_paths, spec, meta)
+
+        qa_ok = verify_res["pass"] and (audit_res is None or audit_res.get("pass", False))
+        if qa_ok:
+            break
+
+        # 首轮质检不通过 -> 注入具体缺陷纠偏重绘 1 次；第 2 轮仍不过则坚决拦截
+        if qa_round == 0:
+            qa_healed_once = True
+            defect_notes: list[str] = []
+            if not verify_res["pass"]:
+                defect_notes.append("技术/白底检测缺陷：" + "、".join(verify_res.get("issues") or []))
+            if audit_res and not audit_res.get("pass", False):
+                if audit_res.get("issues"):
+                    defect_notes.append("视觉核验问题：" + "、".join(audit_res["issues"]))
+                if audit_res.get("fixInstruction"):
+                    defect_notes.append("纠偏要求：" + audit_res["fixInstruction"])
+            prompt_text = (
+                base_prompt_text
+                + "\n\n【成图质检纠偏重绘硬指令（必须严格修正上一版问题）】\n- "
+                + "\n- ".join(defect_notes)
+            )
+            cur_force_resubmit = True
+            continue
+
+        fail_status = "QA_TECH_FAILED" if not verify_res["pass"] else "QA_VISUAL_FAILED"
         save_atomic_json(
             submit_file,
             {
                 "sku_id": sku_id,
-                "status": "QA_TECH_FAILED",
+                "status": fail_status,
                 "task_id": task_id or None,
                 "credential_source": active_src.source_name if active_src else None,
                 "prompt_sha256": prompt_sha,
                 "visual_retry_count": visual_retry_count,
+                "qa_healed_once": qa_healed_once,
                 "raw_path": str(raw_path),
                 "verify": verify_res,
+                "vlm_audit": audit_res,
                 "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             },
         )
         return {
             "sku_id": sku_id,
-            "status": "QA_TECH_FAILED",
+            "status": fail_status,
             "task_id": task_id or None,
+            "qa_healed_once": qa_healed_once,
             "raw_path": str(raw_path),
             "verify": verify_res,
+            "vlm_audit": audit_res,
         }
 
     tmp_final = final_png.with_suffix(".png.partial")
@@ -1604,8 +1796,10 @@ def generate_one_sku(
             "size": size,
             "prompt_sha256": prompt_sha,
             "visual_retry_count": visual_retry_count,
+            "qa_healed_once": qa_healed_once,
             "output_path": str(final_png),
             "verify": verify_res,
+            "vlm_audit": audit_res,
             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         },
     )
@@ -1614,8 +1808,10 @@ def generate_one_sku(
         "status": "SUCCESS",
         "task_id": task_id or None,
         "credential_source": active_src.source_name if active_src else None,
+        "qa_healed_once": qa_healed_once,
         "output_path": str(final_png),
         "verify": verify_res,
+        "vlm_audit": audit_res,
     }
 
 
@@ -1639,6 +1835,8 @@ def cmd_generate(args: argparse.Namespace) -> int:
         allow_extra_retry=bool(args.allow_extra_retry),
         enforce_exact_size=bool(args.enforce_exact_size),
         clean_anchor=bool(args.clean_anchor),
+        vlm_audit=bool(getattr(args, "vlm_audit", False)),
+        vlm_model=str(getattr(args, "vlm_model", "gemini-4-argon") or "gemini-4-argon"),
     )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0 if res.get("status") in ("SUCCESS", "SKIPPED_ALREADY_DONE") else 1
@@ -1812,6 +2010,8 @@ def cmd_batch(args: argparse.Namespace) -> int:
                     bool(args.allow_extra_retry),
                     bool(args.enforce_exact_size),
                     bool(args.clean_anchor),
+                    bool(getattr(args, "vlm_audit", False)),
+                    str(getattr(args, "vlm_model", "gemini-4-argon") or "gemini-4-argon"),
                 )
             except Exception as e:
                 reason = classify_adaptive_backoff_error(e)
@@ -1958,6 +2158,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--allow-extra-retry", action="store_true", help="突破单品最多整板重试1次限制")
     p_gen.add_argument("--enforce-exact-size", action="store_true", help="严格要求输出像素等于目标档位（如 3840x2160）")
     p_gen.add_argument("--clean-anchor", action="store_true", help="防展板串字净板模式（强制无字 + 极简弱分隔留白）")
+    p_gen.add_argument("--vlm-audit", action="store_true", help="成图后调用多模态视觉模型终审 Logo/文字/防串标，不通过自动纠偏重绘 1 次")
+    p_gen.add_argument("--vlm-model", default="gemini-4-argon", help="VLM 视觉终审模型（默认 gemini-4-argon）")
     p_gen.set_defaults(func=cmd_generate)
 
     p_bat = sub.add_parser("batch", help="批量并发执行多商品生成（每批最多 50 个，默认 50 并发含自适应降速）")
@@ -1976,6 +2178,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_bat.add_argument("--allow-extra-retry", action="store_true")
     p_bat.add_argument("--enforce-exact-size", action="store_true")
     p_bat.add_argument("--clean-anchor", action="store_true", help="防展板串字净板模式（强制无字 + 极简弱分隔留白）")
+    p_bat.add_argument("--vlm-audit", action="store_true", help="成图后调用多模态视觉模型终审 Logo/文字/防串标，不通过自动纠偏重绘 1 次")
+    p_bat.add_argument("--vlm-model", default="gemini-4-argon", help="VLM 视觉终审模型（默认 gemini-4-argon）")
     p_bat.set_defaults(func=cmd_batch)
 
     p_ver = sub.add_parser("verify", help="对成品图执行 16:9、底色与交付目录纯净度校验")

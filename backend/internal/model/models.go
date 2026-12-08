@@ -1100,6 +1100,7 @@ type JdSkuPoolItem struct {
 	CreatedAt          int64                        `json:"createdAt"`
 	UpdatedAt          int64                        `json:"updatedAt"`
 	// 聚合统计字段（查询列表时填充）
+	AutoProducing  bool            `json:"autoProducing,omitempty"`
 	ProducedCount  int             `json:"producedCount"`
 	ApprovedCount  int             `json:"approvedCount"`
 	ExcellentCount int             `json:"excellentCount"`
@@ -2005,6 +2006,10 @@ type JdVisualAssetItem struct {
 	ExcellentCount     int    `json:"excellentCount"`         // 累计优质通过次数
 	RejectCount        int    `json:"rejectCount"`            // 累计整组驳回关联次数
 	SingleDeleteCount  int    `json:"singleDeleteCount"`      // 累计单图删除关联次数
+	UsageCount         int    `json:"usageCount"`             // 累计实际生图使用次数
+	Recent7dUsageCount int    `json:"recent7dUsageCount"`     // 近 7 天实际生图使用次数
+	GroupUsageCount    int    `json:"groupUsageCount,omitempty"` // 所属场景组累计被整帖选用次数（仅 env_sheet）
+	LastUsedAt         int64  `json:"lastUsedAt,omitempty"`   // 最近一次使用 Unix 秒时间戳
 	HasBackPose        bool   `json:"hasBackPose"`            // 是否含背面/背影视角
 	PromptText   string `json:"promptText"`             // action_prompt_cn 或 env_prompt_cn 等
 	MetaJSON     string `json:"metaJson"`               // 完整结构化元数据 JSON
@@ -2038,19 +2043,27 @@ type JdVisualAssetFilter struct {
 	SpaceEnv    string
 	SeasonTag   string
 	AssetStatus string
+	UsageFilter string // all | unused | used | hot
 	Keyword     string
 }
 
 // JdVisualAssetStats 定义视觉资产库聚合统计摘要。
 type JdVisualAssetStats struct {
-	Total               int            `json:"total"`
-	EnabledCount        int            `json:"enabledCount"`
-	NeedsAdjustCount    int            `json:"needsAdjustCount"`
-	PoseCount           int            `json:"poseCount"`
-	PosePools           map[string]int `json:"posePools,omitempty"`
-	EnvCount            int            `json:"envCount"`
-	SceneGroupCount     int      `json:"sceneGroupCount"`
-	CardCount           int      `json:"cardCount"`
+	Total                 int            `json:"total"`
+	EnabledCount          int            `json:"enabledCount"`
+	NeedsAdjustCount      int            `json:"needsAdjustCount"`
+	PoseCount             int            `json:"poseCount"`
+	PoseUsedCount         int            `json:"poseUsedCount"`
+	PoseUnusedCount       int            `json:"poseUnusedCount"`
+	PosePools             map[string]int `json:"posePools,omitempty"`
+	EnvCount              int            `json:"envCount"`
+	EnvUsedCount          int            `json:"envUsedCount"`
+	EnvUnusedCount        int            `json:"envUnusedCount"`
+	SceneGroupCount       int            `json:"sceneGroupCount"`
+	SceneGroupUsedCount   int            `json:"sceneGroupUsedCount"`
+	SceneGroupUnusedCount int            `json:"sceneGroupUnusedCount"`
+	HotThreshold          int            `json:"hotThreshold"`
+	CardCount             int            `json:"cardCount"`
 	ColorCount          int      `json:"colorCount"`
 	PersonaCount        int      `json:"personaCount"`
 	CameraCount         int      `json:"cameraCount"`
@@ -2073,6 +2086,7 @@ type JdVisualAssetSnapshotPose struct {
 	AssetUID           string `json:"asset_uid"`
 	Title              string `json:"title,omitempty"`
 	Slot               string `json:"slot"`
+	Placement          string `json:"placement,omitempty"`
 	BodyZone           string `json:"body_zone,omitempty"`
 	ShotScale          string `json:"shot_scale,omitempty"`
 	CameraPitch        string `json:"camera_pitch,omitempty"`
@@ -2084,6 +2098,8 @@ type JdVisualAssetSnapshotPose struct {
 	PosePool           string `json:"pose_pool,omitempty"`
 	PoseCategory       string `json:"pose_category,omitempty"`
 	StrictCatOnly      bool   `json:"strict_cat_only,omitempty"`
+	IsShapeArchetype   bool   `json:"is_shape_archetype,omitempty"`
+	ShapeArchetype     string `json:"shape_archetype,omitempty"`
 	AssetStatus        string `json:"asset_status,omitempty"`
 	AgeGroup           string `json:"age_group,omitempty"`
 	HasBackPose        bool   `json:"has_back_pose"`
@@ -2092,16 +2108,29 @@ type JdVisualAssetSnapshotPose struct {
 	ExpressionVibe     string `json:"expression_vibe,omitempty"`
 	HeadDirection      string `json:"head_direction"`
 	HandGesture        string `json:"hand_gesture"`
-	PropTag            string `json:"prop_tag,omitempty"`
-	PropGenericDesc    string `json:"prop_generic_desc"`
+	PropTag            string   `json:"prop_tag,omitempty"`
+	PropGenericDesc    string   `json:"prop_generic_desc"`
+	AccessoryTags      []string `json:"accessory_tags,omitempty"`
+	AccessoryDescCN    string   `json:"accessory_desc_cn,omitempty"`
 	ExpressionCue      string `json:"expression_cue,omitempty"`
 	MicroActionCue     string `json:"micro_action_cue,omitempty"`
 	RequiresSeating    bool   `json:"requires_seating,omitempty"`
 	HasBakedBench      bool   `json:"has_baked_bench,omitempty"`
-	SceneTags          any    `json:"scene_tags,omitempty"`
-	ActionPromptCN     string `json:"action_prompt_cn"`
-	FilePath           string `json:"file_path"`
-	FileURL            string `json:"file_url"`
+	StyleVibe          string  `json:"style_vibe,omitempty"`
+	CameraHeightMode   string  `json:"camera_height_mode,omitempty"`
+	ContactPhysicsCN   string  `json:"contact_physics_cn,omitempty"`
+	ScaleAnchorCN      string  `json:"scale_anchor_cn,omitempty"`
+	CandidMicroExprCN  string  `json:"candid_micro_expr_cn,omitempty"`
+	ThirdsAnchor       string  `json:"thirds_anchor,omitempty"`
+	SubjectHeightRatio float64 `json:"subject_height_ratio,omitempty"`
+	HeadroomRatio      float64 `json:"headroom_ratio,omitempty"`
+	CompositionCN      string  `json:"composition_cn,omitempty"`
+	SceneTags          any     `json:"scene_tags,omitempty"`
+	ActionPromptCN     string  `json:"action_prompt_cn"`
+	PassCount          int     `json:"pass_count,omitempty"`
+	RejectCount        int     `json:"reject_count,omitempty"`
+	FilePath           string  `json:"file_path"`
+	FileURL            string  `json:"file_url"`
 }
 
 // JdVisualAssetSnapshotEnv 是 index_snapshot.json 中单条启用态空镜组图/纯净空镜结构。
@@ -2114,9 +2143,15 @@ type JdVisualAssetSnapshotEnv struct {
 	LightingTag        string  `json:"lighting_tag,omitempty"`
 	EnvVariant         string  `json:"env_variant,omitempty"`
 	SpaceType          string  `json:"space_type,omitempty"`
+	Placement          string  `json:"placement,omitempty"`
 	SceneUsage         string  `json:"scene_usage,omitempty"`
 	SpaceEnv           string  `json:"space_env,omitempty"`
 	CarrierType        string  `json:"carrier_type,omitempty"`
+	SubSurface         string  `json:"sub_surface,omitempty"`
+	StyleVibe          string  `json:"style_vibe,omitempty"`
+	CameraHeightMode   string  `json:"camera_height_mode,omitempty"`
+	FloorY             float64 `json:"floor_y,omitempty"`
+	CompositionCN      string  `json:"composition_cn,omitempty"`
 	SeasonTag          string  `json:"season_tag,omitempty"`
 	AssetStatus        string  `json:"asset_status,omitempty"`
 	CameraPitch        string  `json:"camera_pitch,omitempty"`
@@ -2137,6 +2172,8 @@ type JdVisualAssetSnapshotEnv struct {
 	EnvPromptCN        string  `json:"env_prompt_cn"`
 	EnvVisualFacts     string  `json:"env_visual_facts,omitempty"`
 	DisallowSeated     *bool   `json:"disallow_seated,omitempty"`
+	PassCount          int     `json:"pass_count,omitempty"`
+	RejectCount        int     `json:"reject_count,omitempty"`
 	FilePath           string  `json:"file_path"`
 	FileURL            string  `json:"file_url"`
 }
@@ -2144,6 +2181,7 @@ type JdVisualAssetSnapshotEnv struct {
 // JdVisualAssetSnapshot 为供 prompt_orchestrator.py 与后端共同读取的系统实时快照文件结构。
 type JdVisualAssetSnapshot struct {
 	UpdatedAt           int64                       `json:"updated_at"`
+	SchemaVersion       string                      `json:"schema_version,omitempty"`
 	Poses               []JdVisualAssetSnapshotPose `json:"poses"`
 	EnvSheets           []JdVisualAssetSnapshotEnv  `json:"env_sheets"`
 	ColorHarmonyMatrix  map[string]any              `json:"color_harmony_matrix"`
@@ -2151,6 +2189,7 @@ type JdVisualAssetSnapshot struct {
 	CameraRules         []map[string]any            `json:"camera_rules"`
 	LightingRules       []map[string]any            `json:"lighting_rules"`
 	CameraLightingCards []map[string]any            `json:"camera_lighting_cards"`
+	CategoryShotRecipes map[string]any              `json:"category_shot_recipes,omitempty"`
 }
 
 // JdVideoVoiceoverSegment 记录 15 秒种草口播单段文案与时间区间。

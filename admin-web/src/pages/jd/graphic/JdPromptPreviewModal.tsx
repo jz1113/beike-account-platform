@@ -452,29 +452,30 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
       return items;
     }
 
-    // Grid 模式（最多 @图1 多视图 + @图2 2×2动作线稿 + @图3 2×2空镜）
+    // Grid 模式（按 @图1 多视图 + @图2～@图5 独立动作/构图线稿(左上→右下) + @图6～@图9 独立空镜(左上→右下) 直传）
     if (
       useVisualAssets &&
-      !isObjectMode &&
       shotsPlan.some((s) => Boolean(s.poseUrl))
     ) {
       items.push({
-        tag: `@图${nextIdx}`,
-        title: '2×2 动作线稿拼图',
-        role: `${shotsPlan.length} 格人体骨架方位参考`,
+        tag: `@图${nextIdx}～@图${nextIdx + 3}`,
+        title: isObjectMode
+          ? '构图线稿 4 图（左上→右下）'
+          : '动作线稿 4 图（左上→右下）',
+        role: `对应左上(@图${nextIdx})、右上(@图${nextIdx + 1})、左下(@图${nextIdx + 2})、右下(@图${nextIdx + 3})`,
         aspectRatio: '3 / 4',
-        imageUrl: shotsPlan[0]?.poseUrl,
+        imageUrl: shotsPlan[0]?.recomposedPoseUrl || shotsPlan[0]?.poseUrl,
         badgeColor: 'purple',
       });
-      nextIdx += 1;
+      nextIdx += 4;
     }
     if (useVisualAssets && envUrl) {
       items.push({
-        tag: `@图${nextIdx}`,
-        title: `2×2 空镜参考 · ${envSheet?.title || envSheet?.catL3 || '场景'}`,
-        role: '四视角真实空间光影底色',
+        tag: `@图${nextIdx}～@图${nextIdx + 3}`,
+        title: `场景空镜 4 图 · ${envSheet?.title || envSheet?.catL3 || '场景'}`,
+        role: `对应左上(@图${nextIdx})、右上(@图${nextIdx + 1})、左下(@图${nextIdx + 2})、右下(@图${nextIdx + 3})`,
         aspectRatio: '3 / 4',
-        imageUrl: envUrl,
+        imageUrl: shotsPlan[0]?.zoomedEnvUrl || envUrl,
         badgeColor: 'green',
       });
     }

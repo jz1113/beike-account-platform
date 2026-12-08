@@ -49,7 +49,7 @@ func TestPostgresSchemaStaticCheck(t *testing.T) {
 	}
 	for _, tbl := range []string{
 		"users", "books", "chapters", "quark_orgs", "quark_accounts",
-		"quark_dedup_keys", "quark_authorizations", "jd_contents", "jd_sku_pool", "jd_visual_assets", "biz_operation_logs",
+		"quark_dedup_keys", "quark_authorizations", "jd_contents", "jd_sku_pool", "jd_visual_assets", "jd_visual_asset_usage_events", "biz_operation_logs",
 		"biz_project_registry", "biz_import_templates", "biz_databank_batches", "biz_databank_items", "biz_databank_keys", "platform_pull_configs",
 	} {
 		if !strings.Contains(postgresSchemaSQL, "CREATE TABLE IF NOT EXISTS "+tbl+" ") {

@@ -1529,6 +1529,7 @@ export interface VisualAssetFilterState {
   seasonTagFilter: string;
   assetStatusFilter: 'ALL' | 'active' | 'needs_adjust';
   enabledFilter: 'ALL' | 'true' | 'false';
+  usageFilter: 'ALL' | 'unused' | 'used' | 'hot';
 }
 
 export const DEFAULT_VISUAL_ASSET_FILTERS: VisualAssetFilterState = {
@@ -1552,6 +1553,7 @@ export const DEFAULT_VISUAL_ASSET_FILTERS: VisualAssetFilterState = {
   seasonTagFilter: 'ALL',
   assetStatusFilter: 'ALL',
   enabledFilter: 'ALL',
+  usageFilter: 'ALL',
 };
 
 const POSE_ALLOWED_GENDERS = new Set([
@@ -1768,6 +1770,10 @@ export function sanitizeVisualAssetFiltersForKind(
     kindFilter === 'env_sheet' ? prev.spaceEnvFilter || 'ALL' : 'ALL';
   const seasonTagFilter =
     kindFilter === 'env_sheet' ? prev.seasonTagFilter || 'ALL' : 'ALL';
+  const usageFilter =
+    kindFilter === 'pose_single' || kindFilter === 'env_sheet'
+      ? prev.usageFilter || 'ALL'
+      : 'ALL';
 
   return {
     kindFilter,
@@ -1790,5 +1796,6 @@ export function sanitizeVisualAssetFiltersForKind(
     seasonTagFilter,
     assetStatusFilter: prev.assetStatusFilter || 'ALL',
     enabledFilter: prev.enabledFilter || 'ALL',
+    usageFilter,
   };
 }

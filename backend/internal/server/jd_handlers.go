@@ -218,6 +218,9 @@ func (s *Server) handleListJdItems(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "查询京东内容列表失败")
 		return
 	}
+	if bizType == "graphic" && len(list) > 0 {
+		s.enqueueJdContentItemsPrewarm(list, 20)
+	}
 	writeOK(w, list)
 }
 
@@ -344,6 +347,9 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 			OrgName:         orgName,
 			AuditStatus:     nextAuditStatus,
 			PublishedOnline: nextPublishedOnline,
+		}
+		if bizType == "graphic" {
+			item.BodyText = cleanJdGraphicExportBody(item.BodyText)
 		}
 
 		// 先校验附件扩展名合法性与业务规则
@@ -505,6 +511,10 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 	req.OrgName = orgName
 	req.AuditStatus = nextAuditStatus
 	req.PublishedOnline = nextPublishedOnline
+	req.Title = strings.TrimSpace(req.Title)
+	if bizType == "graphic" {
+		req.BodyText = cleanJdGraphicExportBody(req.BodyText)
+	}
 	mediaCnt := 0
 	checkDatabank := id == 0
 	if id > 0 && prev != nil {
@@ -2440,6 +2450,140 @@ func (s *Server) hydrateAndSanitizeJdRecipeMeta(contentID int64, recipe map[stri
 			}
 		}
 	}
+	upgradeLegacyJdGrid3RefPromptInRecipe(recipe)
+}
+
+var legacyGridHigherPicRe = regexp.MustCompile(`(?:<Picture\s*|@图)[4-9]>?`)
+
+// upgradeLegacyJdGrid3RefPromptInRecipe 将历史落盘配方中旧版 3-ref 四宫格 Prompt（@图2 拼合线稿 + @图3 拼合空镜）无损升级为 1～9 独立序号映射，确保按左上/右上/左下/右下精准展示与对齐。
+func upgradeLegacyJdGrid3RefPromptInRecipe(recipe map[string]any) {
+	if len(recipe) == 0 {
+		return
+	}
+	rawShots, ok := recipe["shots_plan"].([]any)
+	if !ok || len(rawShots) < 4 {
+		return
+	}
+	has4Poses := true
+	hasEnv := false
+	for i := 0; i < 4; i++ {
+		sm, ok2 := rawShots[i].(map[string]any)
+		if !ok2 {
+			has4Poses = false
+			break
+		}
+		if firstNonEmptyRecipeStr(sm["recomposed_pose_url"], sm["recomposedPoseUrl"], sm["pose_url"], sm["poseUrl"]) == "" {
+			has4Poses = false
+		}
+		if firstNonEmptyRecipeStr(sm["zoomed_env_url"], sm["zoomedEnvUrl"], sm["env_url"], sm["envUrl"]) != "" {
+			hasEnv = true
+		}
+	}
+	if !has4Poses && !hasEnv {
+		return
+	}
+
+	upgradeText := func(src string) string {
+		trimmed := strings.TrimSpace(src)
+		if trimmed == "" || legacyGridHigherPicRe.MatchString(trimmed) {
+			return src
+		}
+		if !strings.Contains(trimmed, "@图2") && !strings.Contains(trimmed, "<Picture 2>") {
+			return src
+		}
+		out := strings.ReplaceAll(trimmed, "<Picture 1>", "@图1")
+		out = strings.ReplaceAll(out, "<Picture 2>", "@图2")
+		out = strings.ReplaceAll(out, "<Picture 3>", "@图3")
+
+		if has4Poses && hasEnv {
+			out = strings.ReplaceAll(out,
+				"@图2 为 2×2 四象限动作骨骼与三分构图导引（四象限分别锁死对应格子的全身/半身画幅占比与四肢骨骼姿态，成片绝不保留黑线条或取景框）",
+				"@图2、@图3、@图4、@图5 依次对应左上格、右上格、左下格、右下格的 4 张独立构图与动作线稿（分别锁死对应格子的画幅占比与姿态构图，成片绝不保留黑线条或取景框）",
+			)
+			out = strings.ReplaceAll(out,
+				"@图3 为同一真实地点的 2×2 四视角纯净户外空镜（四象限分别对齐对应格子的实景地形透视、背景材质与自然光线方向，严禁出现白边文字）",
+				"@图6、@图7、@图8、@图9 依次对应左上格、右上格、左下格、右下格的 4 张独立实景纯净空镜（分别对齐对应格子的实景地形透视、背景材质与自然光线方向，严禁出现白边文字）",
+			)
+			out = strings.ReplaceAll(out, "严格对齐@图3（", "严格对齐 @图6～@图9（")
+			out = strings.ReplaceAll(out,
+				"四格分镜严格对应 @图2 与 @图3 的四个象限位置（100% 满幅铺满至格子最边缘）：",
+				"四格分镜严格按【左上 → 右上 → 左下 → 右下】顺序逐格一对一锁定对应线稿（@图2～@图5）与实景空镜（@图6～@图9），100% 满幅铺满至格子最边缘：",
+			)
+			quadShorts := [4]string{"左上", "右上", "左下", "右下"}
+			quadHeaders := [4]string{"1. 左上格", "2. 右上格", "3. 左下格", "4. 右下格"}
+			lines := strings.Split(out, "\n")
+			for li, line := range lines {
+				for qi := 0; qi < 4; qi++ {
+					if strings.HasPrefix(line, quadHeaders[qi]) {
+						line = strings.ReplaceAll(line, "@图2 对应象限骨架", fmt.Sprintf("@图%d（%s线稿）构图骨架", 2+qi, quadShorts[qi]))
+						line = strings.ReplaceAll(line, "@图3 对应象限背景", fmt.Sprintf("@图%d（%s空镜）实景背景", 6+qi, quadShorts[qi]))
+						lines[li] = line
+						break
+					}
+				}
+			}
+			out = strings.Join(lines, "\n")
+		} else if has4Poses {
+			out = strings.ReplaceAll(out,
+				"@图2 为 2×2 四象限动作骨骼与三分构图导引（四象限分别锁死对应格子的全身/半身画幅占比与四肢骨骼姿态，成片绝不保留黑线条或取景框）",
+				"@图2、@图3、@图4、@图5 依次对应左上格、右上格、左下格、右下格的 4 张独立构图与动作线稿（分别锁死对应格子的画幅占比与姿态构图，成片绝不保留黑线条或取景框）",
+			)
+			out = strings.ReplaceAll(out,
+				"四格分镜严格对应 @图2 的四个象限位置（100% 满幅铺满至格子最边缘）：",
+				"四格分镜严格按【左上 → 右上 → 左下 → 右下】顺序逐格一对一锁定对应线稿（@图2～@图5），100% 满幅铺满至格子最边缘：",
+			)
+			quadShorts := [4]string{"左上", "右上", "左下", "右下"}
+			quadHeaders := [4]string{"1. 左上格", "2. 右上格", "3. 左下格", "4. 右下格"}
+			lines := strings.Split(out, "\n")
+			for li, line := range lines {
+				for qi := 0; qi < 4; qi++ {
+					if strings.HasPrefix(line, quadHeaders[qi]) {
+						lines[li] = strings.ReplaceAll(line, "@图2 对应象限骨架", fmt.Sprintf("@图%d（%s线稿）构图骨架", 2+qi, quadShorts[qi]))
+						break
+					}
+				}
+			}
+			out = strings.Join(lines, "\n")
+		} else if hasEnv {
+			out = strings.ReplaceAll(out,
+				"@图2 为同一真实地点的 2×2 四视角纯净户外空镜（四象限分别对齐对应格子的实景地形透视、背景材质与自然光线方向，严禁出现白边文字）",
+				"@图2、@图3、@图4、@图5 依次对应左上格、右上格、左下格、右下格的 4 张独立实景纯净空镜（分别对齐对应格子的实景地形透视、背景材质与自然光线方向，严禁出现白边文字）",
+			)
+			out = strings.ReplaceAll(out, "严格对齐@图2（", "严格对齐 @图2～@图5（")
+			out = strings.ReplaceAll(out,
+				"四格分镜严格对应 @图2 的四个象限背景位置（100% 满幅铺满至格子最边缘）：",
+				"四格分镜严格按【左上 → 右上 → 左下 → 右下】顺序逐格一对一锁定对应实景空镜（@图2～@图5），100% 满幅铺满至格子最边缘：",
+			)
+			quadShorts := [4]string{"左上", "右上", "左下", "右下"}
+			quadHeaders := [4]string{"1. 左上格", "2. 右上格", "3. 左下格", "4. 右下格"}
+			lines := strings.Split(out, "\n")
+			for li, line := range lines {
+				for qi := 0; qi < 4; qi++ {
+					if strings.HasPrefix(line, quadHeaders[qi]) {
+						lines[li] = strings.ReplaceAll(line, "@图2 对应象限背景", fmt.Sprintf("@图%d（%s空镜）实景背景", 2+qi, quadShorts[qi]))
+						break
+					}
+				}
+			}
+			out = strings.Join(lines, "\n")
+		}
+		return out
+	}
+
+	for _, gpKey := range []string{"grid_prompt", "gridPrompt"} {
+		if rawGP, okGP := recipe[gpKey].(string); okGP && rawGP != "" {
+			recipe[gpKey] = upgradeText(rawGP)
+		}
+	}
+	for _, rmKey := range []string{"route_mode", "routeMode"} {
+		if rm, okRM := recipe[rmKey].(string); okRM {
+			if rm == "wearable-3ref" && has4Poses && hasEnv {
+				recipe[rmKey] = "wearable-9ref"
+			} else if rm == "object-3ref" && has4Poses && hasEnv {
+				recipe[rmKey] = "object-9ref"
+			}
+		}
+	}
 }
 
 func jdImportTemplateKind(bizType string) (string, string) {
@@ -2565,31 +2709,206 @@ func (s *Server) handleJdImportXlsx(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]int{"imported": imported, "skipped": skipped, "duplicates": duplicates})
 }
 
-func (s *Server) handleJdExportXlsx(w http.ResponseWriter, r *http.Request) {
-	bizType := r.PathValue("bizType")
-	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
-	if !isSupplier {
-		if qOrg, _ := strconv.ParseInt(r.URL.Query().Get("orgId"), 10, 64); qOrg > 0 {
-			orgID = qOrg
+type jdExportXlsxFilterReq struct {
+	SkuPoolIDs  []int64 `json:"skuPoolIds"`
+	AuditStatus string  `json:"auditStatus"`
+	Online      string  `json:"online"`
+	Channel     string  `json:"channel"`
+	Keyword     string  `json:"keyword"`
+	StartDate   string  `json:"startDate"`
+	EndDate     string  `json:"endDate"`
+	CatL1       string  `json:"catL1"`
+	CatL2       string  `json:"catL2"`
+	CatL3       string  `json:"catL3"`
+	MaxCount    int     `json:"maxCount"`
+}
+
+func parseJdExportXlsxFilter(r *http.Request) jdExportXlsxFilterReq {
+	q := r.URL.Query()
+	req := jdExportXlsxFilterReq{
+		AuditStatus: strings.TrimSpace(q.Get("auditStatus")),
+		Online:      strings.TrimSpace(q.Get("online")),
+		Channel:     strings.TrimSpace(q.Get("channel")),
+		Keyword:     strings.TrimSpace(q.Get("keyword")),
+		StartDate:   strings.TrimSpace(q.Get("startDate")),
+		EndDate:     strings.TrimSpace(q.Get("endDate")),
+		CatL1:       strings.TrimSpace(q.Get("catL1")),
+		CatL2:       strings.TrimSpace(q.Get("catL2")),
+		CatL3:       strings.TrimSpace(q.Get("catL3")),
+	}
+	if mc, err := strconv.Atoi(strings.TrimSpace(q.Get("maxCount"))); err == nil && mc > 0 {
+		req.MaxCount = mc
+	}
+	if rawIDs := strings.TrimSpace(q.Get("skuPoolIds")); rawIDs != "" {
+		for _, part := range strings.Split(rawIDs, ",") {
+			if id, pErr := strconv.ParseInt(strings.TrimSpace(part), 10, 64); pErr == nil && id > 0 {
+				req.SkuPoolIDs = append(req.SkuPoolIDs, id)
+			}
 		}
 	}
-	q := r.URL.Query()
-	list, err := s.store.ListJdContentsScoped(
-		bizType,
-		strings.TrimSpace(q.Get("auditStatus")),
-		strings.TrimSpace(q.Get("online")),
-		strings.TrimSpace(q.Get("channel")),
-		strings.TrimSpace(q.Get("keyword")),
-		orgID,
-		0,
-	)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "查询导出数据失败")
-		return
+	if r.Method == http.MethodPost {
+		var body jdExportXlsxFilterReq
+		if decodeJSON(r, &body) == nil {
+			if len(body.SkuPoolIDs) > 0 {
+				req.SkuPoolIDs = append(req.SkuPoolIDs, body.SkuPoolIDs...)
+			}
+			if strings.TrimSpace(body.AuditStatus) != "" {
+				req.AuditStatus = strings.TrimSpace(body.AuditStatus)
+			}
+			if strings.TrimSpace(body.Online) != "" {
+				req.Online = strings.TrimSpace(body.Online)
+			}
+			if strings.TrimSpace(body.Channel) != "" {
+				req.Channel = strings.TrimSpace(body.Channel)
+			}
+			if strings.TrimSpace(body.Keyword) != "" {
+				req.Keyword = strings.TrimSpace(body.Keyword)
+			}
+			if strings.TrimSpace(body.StartDate) != "" {
+				req.StartDate = strings.TrimSpace(body.StartDate)
+			}
+			if strings.TrimSpace(body.EndDate) != "" {
+				req.EndDate = strings.TrimSpace(body.EndDate)
+			}
+			if strings.TrimSpace(body.CatL1) != "" {
+				req.CatL1 = strings.TrimSpace(body.CatL1)
+			}
+			if strings.TrimSpace(body.CatL2) != "" {
+				req.CatL2 = strings.TrimSpace(body.CatL2)
+			}
+			if strings.TrimSpace(body.CatL3) != "" {
+				req.CatL3 = strings.TrimSpace(body.CatL3)
+			}
+			if body.MaxCount > 0 {
+				req.MaxCount = body.MaxCount
+			}
+		}
+	}
+	if strings.EqualFold(req.CatL1, "ALL") {
+		req.CatL1 = ""
+	}
+	if strings.EqualFold(req.CatL2, "ALL") {
+		req.CatL2 = ""
+	}
+	if strings.EqualFold(req.CatL3, "ALL") {
+		req.CatL3 = ""
+	}
+	return req
+}
+
+func (s *Server) filterJdExportItems(bizType string, orgID int64, list []model.JdContentItem, req jdExportXlsxFilterReq) ([]model.JdContentItem, error) {
+	hasSkuFilter := len(req.SkuPoolIDs) > 0 ||
+		req.StartDate != "" ||
+		req.EndDate != "" ||
+		req.CatL1 != "" ||
+		req.CatL2 != "" ||
+		req.CatL3 != "" ||
+		req.MaxCount > 0
+	if !hasSkuFilter {
+		return list, nil
 	}
 
+	skuList, err := s.store.ListJdSkuPoolRangeByBiz(store.NormalizeJdSkuBizType(bizType), orgID, "", "", "", "", "", "", "", "", "", "", 0)
+	if err != nil {
+		return nil, err
+	}
+	skuByID := make(map[int64]model.JdSkuPoolItem, len(skuList))
+	skuByCode := make(map[string]model.JdSkuPoolItem, len(skuList))
+	for _, sk := range skuList {
+		skuByID[sk.ID] = sk
+		if code := strings.TrimSpace(sk.SkuID); code != "" {
+			if _, exists := skuByCode[code]; !exists {
+				skuByCode[code] = sk
+			}
+		}
+	}
+
+	selectedIDs := make(map[int64]bool, len(req.SkuPoolIDs))
+	selectedSkuCodes := make(map[string][]string)
+	for _, id := range req.SkuPoolIDs {
+		if id <= 0 {
+			continue
+		}
+		selectedIDs[id] = true
+		if sk, ok := skuByID[id]; ok {
+			if code := strings.TrimSpace(sk.SkuID); code != "" {
+				selectedSkuCodes[code] = append(selectedSkuCodes[code], strings.TrimSpace(sk.AssignDate))
+			}
+		}
+	}
+
+	resolveSku := func(it model.JdContentItem) (model.JdSkuPoolItem, bool) {
+		if it.SkuPoolID > 0 {
+			if sk, ok := skuByID[it.SkuPoolID]; ok {
+				return sk, true
+			}
+		}
+		if code := strings.TrimSpace(it.SkuID); code != "" {
+			if sk, ok := skuByCode[code]; ok {
+				return sk, true
+			}
+		}
+		return model.JdSkuPoolItem{}, false
+	}
+
+	filtered := make([]model.JdContentItem, 0, len(list))
+	for _, it := range list {
+		sk, hasSku := resolveSku(it)
+		if len(selectedIDs) > 0 {
+			matchedID := it.SkuPoolID > 0 && selectedIDs[it.SkuPoolID]
+			if !matchedID && it.SkuPoolID == 0 {
+				if dates, ok := selectedSkuCodes[strings.TrimSpace(it.SkuID)]; ok {
+					itemDate := strings.TrimSpace(it.AssignDate)
+					for _, sd := range dates {
+						if itemDate == "" || sd == "" || itemDate == sd {
+							matchedID = true
+							break
+						}
+					}
+				}
+			}
+			if !matchedID {
+				continue
+			}
+		}
+
+		effDate := strings.TrimSpace(it.AssignDate)
+		if effDate == "" && hasSku {
+			effDate = strings.TrimSpace(sk.AssignDate)
+		}
+		if req.StartDate != "" && (effDate == "" || effDate < req.StartDate) {
+			continue
+		}
+		if req.EndDate != "" && (effDate == "" || effDate > req.EndDate) {
+			continue
+		}
+
+		if req.CatL1 != "" {
+			if hasSku {
+				if !strings.EqualFold(strings.TrimSpace(sk.CatL1), req.CatL1) {
+					continue
+				}
+			} else if !strings.EqualFold(strings.TrimSpace(it.Category), req.CatL1) {
+				continue
+			}
+		}
+		if req.CatL2 != "" && (!hasSku || !strings.EqualFold(strings.TrimSpace(sk.CatL2), req.CatL2)) {
+			continue
+		}
+		if req.CatL3 != "" && (!hasSku || !strings.EqualFold(strings.TrimSpace(sk.CatL3), req.CatL3)) {
+			continue
+		}
+		if req.MaxCount > 0 && (!hasSku || store.ClampJdMaxCount(sk.MaxCount) != req.MaxCount) {
+			continue
+		}
+		filtered = append(filtered, it)
+	}
+	return filtered, nil
+}
+
+// buildJdExportWorkbook 构建京东内容导出工作簿；后续接入客户正式表格模板时直接替换此函数内表头与样式映射即可。
+func buildJdExportWorkbook(bizType string, list []model.JdContentItem) (*excelize.File, error) {
 	f := excelize.NewFile()
-	defer f.Close()
 	sheet := "京东内容台账"
 	f.SetSheetName("Sheet1", sheet)
 
@@ -2664,9 +2983,11 @@ func (s *Server) handleJdExportXlsx(w http.ResponseWriter, r *http.Request) {
 				onlineStr, it.OnlineContentID, updatedStr,
 			}
 		} else {
+			exportTitle := strings.TrimSpace(it.Title)
+			exportBody := cleanJdGraphicExportBody(it.BodyText)
 			vals = []interface{}{
 				it.ItemCode, it.SkuID, slotStr, it.AssignDate, it.ProductName, it.Category, it.Channel,
-				it.Title, it.BodyText, it.MediaCount, mediaLinksStr,
+				exportTitle, exportBody, it.MediaCount, mediaLinksStr,
 				it.UploaderName, auditLabel(it.AuditStatus), it.AuditNote, it.AuditorName,
 				onlineStr, it.OnlineContentID, updatedStr,
 			}
@@ -2682,6 +3003,43 @@ func (s *Server) handleJdExportXlsx(w http.ResponseWriter, r *http.Request) {
 	} else {
 		_ = f.SetColWidth(sheet, "K", "K", 44)
 	}
+	return f, nil
+}
+
+func (s *Server) handleJdExportXlsx(w http.ResponseWriter, r *http.Request) {
+	bizType := r.PathValue("bizType")
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
+	if !isSupplier {
+		if qOrg, _ := strconv.ParseInt(r.URL.Query().Get("orgId"), 10, 64); qOrg > 0 {
+			orgID = qOrg
+		}
+	}
+	req := parseJdExportXlsxFilter(r)
+	list, err := s.store.ListJdContentsScoped(
+		bizType,
+		req.AuditStatus,
+		req.Online,
+		req.Channel,
+		req.Keyword,
+		orgID,
+		0,
+	)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "查询导出数据失败")
+		return
+	}
+	list, err = s.filterJdExportItems(bizType, orgID, list, req)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "筛选导出数据失败")
+		return
+	}
+
+	f, err := buildJdExportWorkbook(bizType, list)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "构建导出表格失败")
+		return
+	}
+	defer f.Close()
 
 	var buf bytes.Buffer
 	if err := f.Write(&buf); err != nil {
@@ -2796,8 +3154,13 @@ func (s *Server) handleJdExportSelectedZip(w http.ResponseWriter, r *http.Reques
 			folder = fmt.Sprintf("%s(%d)", baseName, usedFolders[baseName])
 		}
 
+		exportTitle := strings.TrimSpace(it.Title)
+		exportBody := it.BodyText
+		if bizType == "graphic" {
+			exportBody = cleanJdGraphicExportBody(it.BodyText)
+		}
 		copyTxt := fmt.Sprintf("内容编号：%s\n京东SKU：%s\n槽位：#%d\n归属日期：%s\n商品名称：%s\n类目：%s\n标题：%s\n正文/口播：\n%s\n",
-			it.ItemCode, it.SkuID, it.SlotIndex, it.AssignDate, it.ProductName, it.Category, it.Title, it.BodyText)
+			it.ItemCode, it.SkuID, it.SlotIndex, it.AssignDate, it.ProductName, it.Category, exportTitle, exportBody)
 		if fw, fErr := zw.Create(folder + "/文案.txt"); fErr == nil {
 			_, _ = fw.Write([]byte(copyTxt))
 		}

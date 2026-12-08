@@ -1,12 +1,24 @@
 import {
+  ArrowLeftOutlined,
   CheckOutlined,
+  CodeOutlined,
   DeleteOutlined,
   FileTextOutlined,
-  StarOutlined,
 } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { history, useAccess } from '@umijs/max';
-import { App, Button, Row, Space } from 'antd';
+import {
+  App,
+  Button,
+  Drawer,
+  Flex,
+  Grid,
+  Row,
+  Segmented,
+  Space,
+  Typography,
+  theme,
+} from 'antd';
 import React, {
   useCallback,
   useEffect,
@@ -23,6 +35,7 @@ import type {
 import { JdAuditFeedbackLogDrawer } from './JdAuditFeedbackLogDrawer';
 import { JdGraphicDeletePanelModal } from './JdGraphicDeletePanelModal';
 import { JdGraphicLeftPane } from './JdGraphicLeftPane';
+import { JdGraphicPromptWorkspaceCard } from './JdGraphicPromptWorkspaceCard';
 import {
   JdGraphicRejectModal,
   type JdGraphicRejectConfirmPayload,
@@ -39,10 +52,13 @@ import {
   partitionCollectedImages,
   reduceRecipeSkipState,
   resolvePanelIndex,
+  shouldIgnoreAuditHotkey,
 } from './jdGraphicSplitHelpers';
 import { JdPromptPreviewModal } from './JdPromptPreviewModal';
 import { buildCleanJdSpecRows } from './jdSkuSpecCleaner';
 import { JdVisualAssetLibraryDrawer } from './JdVisualAssetLibraryDrawer';
+
+const { Text } = Typography;
 
 export {
   extractFinishedImages,
@@ -61,6 +77,25 @@ export interface JdSalvageResolvedPayload {
 }
 
 export interface JdGraphicSplitViewProps {
+  /** 纯净审核模式：一屏双栏独立滚动、顶部全局工具栏、右栏内嵌吸底审核栏、生成溯源抽屉 */
+  auditMode?: boolean;
+  /** 允许审核态页内微调文案 */
+  editableCopy?: boolean;
+  /** 纯净审核模式全局顶栏左侧区（返回 + 待审翻页 + 质检指标） */
+  auditToolbarLeft?: React.ReactNode;
+  /** 纯净审核模式全局顶栏右侧扩展 */
+  auditToolbarExtra?: React.ReactNode;
+  /** 纯净审核模式右栏内嵌吸底审核操作栏 */
+  auditDecisionBar?: React.ReactNode;
+  /** 纯净审核模式打开审核日志抽屉（不传时使用内置抽屉） */
+  onOpenAuditLog?: () => void;
+  /** 审核日志角标数量 */
+  auditLogCount?: number;
+  /** 左栏底部辅助工具栏扩展按钮 */
+  auditLeftBottomExtra?: React.ReactNode;
+  /** 受控「生成溯源」抽屉打开状态 */
+  traceDrawerOpen?: boolean;
+  onTraceDrawerOpenChange?: (open: boolean) => void;
   sku?: JdSkuPoolItem | null;
   /** 指定要展示的稿件（审核页传入当前待审稿件并隐藏多成品切换） */
   forcedPost?: JdContentItem | null;
@@ -86,6 +121,16 @@ export interface JdGraphicSplitViewProps {
  * 京东图文极简左右分栏视图（详情查看与极简审核共用）。
  */
 export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
+  auditMode = false,
+  editableCopy = false,
+  auditToolbarLeft,
+  auditToolbarExtra,
+  auditDecisionBar,
+  onOpenAuditLog,
+  auditLogCount,
+  auditLeftBottomExtra,
+  traceDrawerOpen,
+  onTraceDrawerOpenChange,
   sku,
   forcedPost,
   fallbackItem,
@@ -98,6 +143,9 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
   onSalvageResolved,
   onBack,
 }) => {
+  const { token } = theme.useToken();
+  const screens = Grid.useBreakpoint();
+  const isDesktopSplit = Boolean(screens.lg);
   const { message, modal } = App.useApp();
   const access = useAccess();
   const queryClient = useQueryClient();
@@ -153,6 +201,12 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
   >({});
   const [promptPreviewOpen, setPromptPreviewOpen] = useState(false);
   const [feedbackLogOpen, setFeedbackLogOpen] = useState(false);
+  const [internalTraceOpen, setInternalTraceOpen] = useState(false);
+  const effectiveTraceOpen = traceDrawerOpen ?? internalTraceOpen;
+  const setTraceOpen = (next: boolean) => {
+    setInternalTraceOpen(next);
+    onTraceDrawerOpenChange?.(next);
+  };
   const [assetDrawerState, setAssetDrawerState] = useState<{
     open: boolean;
     kind?: string;
@@ -741,36 +795,12 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
     setDeletePanelModal({
       target,
       panelIndex,
-      loading: true,
+      loading: false,
       poseUid: '',
       poseAsset: null,
       disposition: 'keep',
       adjustNote: '',
     });
-    jdApi
-      .getJdItemRecipeAssets(activePost.id)
-      .then((res) => {
-        const hit =
-          (res.panels || []).find((p) => p.panelIndex === panelIndex) ||
-          (res.panels || [])[panelIndex - 1];
-        setDeletePanelModal((prev) =>
-          prev && prev.target.key === target.key
-            ? {
-                ...prev,
-                loading: false,
-                poseUid: hit?.poseUid || hit?.poseAsset?.assetUid || '',
-                poseAsset: hit?.poseAsset || null,
-              }
-            : prev,
-        );
-      })
-      .catch(() => {
-        setDeletePanelModal((prev) =>
-          prev && prev.target.key === target.key
-            ? { ...prev, loading: false }
-            : prev,
-        );
-      });
   };
 
   const handleInlineAudit = async (
@@ -870,10 +900,7 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
           color="green"
           variant="solid"
           loading={auditingPost}
-          disabled={
-            activePost.auditStatus === 'approved' &&
-            activePost.qualityGrade !== 'excellent'
-          }
+          disabled={activePost.auditStatus === 'approved'}
           style={{
             minWidth: 84,
             height: 36,
@@ -883,29 +910,6 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
           onClick={() => void handleInlineAudit('approved', undefined, 'normal')}
         >
           {activePost.auditStatus === 'approved' ? '已通过' : '通过'}
-        </Button>
-
-        <Button
-          type="primary"
-          icon={<StarOutlined />}
-          loading={auditingPost}
-          disabled={
-            activePost.auditStatus === 'approved' &&
-            activePost.qualityGrade === 'excellent'
-          }
-          style={{
-            minWidth: 108,
-            height: 36,
-            borderRadius: 8,
-            fontWeight: 600,
-            background: '#d97706',
-            borderColor: '#d97706',
-          }}
-          onClick={() =>
-            void handleInlineAudit('approved', undefined, 'excellent')
-          }
-        >
-          {activePost.qualityGrade === 'excellent' ? '已优质通过' : '优质通过'}
         </Button>
       </Space>
     ) : null;
@@ -958,16 +962,324 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
       inlineAuditFooter
     ));
 
-  return (
+  const resolvedAuditActivePostIdx = forcedPost
+    ? Math.max(
+        0,
+        sortedPosts.findIndex((p) => p.id === forcedPost.id),
+      )
+    : safePostIdx;
+
+  const handleInlineAuditRef = useRef(handleInlineAudit);
+  handleInlineAuditRef.current = handleInlineAudit;
+
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      !auditMode ||
+      auditDecisionBar ||
+      isSalvageMode ||
+      !access.canAuditData ||
+      !activePost?.id
+    ) {
+      return undefined;
+    }
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      const target = ev.target as HTMLElement | null;
+      const hasDomOverlay = Boolean(
+        document.querySelector(
+          '.ant-modal-wrap:not([style*="display: none"]), .ant-image-preview-operations, .ant-image-preview-body',
+        ),
+      );
+      if (
+        shouldIgnoreAuditHotkey({
+          metaKey: ev.metaKey,
+          ctrlKey: ev.ctrlKey,
+          altKey: ev.altKey,
+          targetTagName: target?.tagName,
+          isContentEditable: Boolean(target?.isContentEditable),
+          isInsideInputLike: Boolean(
+            target?.closest?.(
+              'input, textarea, select, [contenteditable="true"]',
+            ),
+          ),
+          modalOrDrawerOpen:
+            rejectModalOpen ||
+            feedbackLogOpen ||
+            effectiveTraceOpen ||
+            promptPreviewOpen ||
+            assetDrawerState.open ||
+            Boolean(deletePanelModal),
+          hasDomOverlay,
+          submitting: auditingPost,
+        })
+      ) {
+        return;
+      }
+      const lower = ev.key.toLowerCase();
+      if (lower === 'r') {
+        if (activePost.auditStatus !== 'rejected') {
+          ev.preventDefault();
+          setRejectModalOpen(true);
+        }
+      } else if (lower === 'a') {
+        if (activePost.auditStatus !== 'approved') {
+          ev.preventDefault();
+          void handleInlineAuditRef.current('approved', undefined, 'normal');
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    auditMode,
+    auditDecisionBar,
+    isSalvageMode,
+    access.canAuditData,
+    activePost?.id,
+    activePost?.auditStatus,
+    auditingPost,
+    rejectModalOpen,
+    feedbackLogOpen,
+    effectiveTraceOpen,
+    promptPreviewOpen,
+    assetDrawerState.open,
+    deletePanelModal,
+  ]);
+
+  const resolvedAuditToolbarLeft =
+    auditToolbarLeft ??
+    (auditMode && onBack ? (
+      <Button
+        size="small"
+        type="text"
+        icon={<ArrowLeftOutlined />}
+        style={{ paddingInline: 4, fontSize: 12.5 }}
+        onClick={onBack}
+      >
+        制作池
+      </Button>
+    ) : undefined);
+
+  const resolvedAuditDecisionBar =
+    auditDecisionBar ??
+    (auditMode && !isSalvageMode && access.canAuditData && activePost?.id ? (
+      <Flex justify="space-between" align="center" wrap="wrap" gap={10}>
+        <Text type="secondary" style={{ fontSize: 11.5 }}>
+          快捷键：R 驳回 · A 通过
+        </Text>
+
+        <Space size={10}>
+          <Button
+            color="red"
+            variant="solid"
+            disabled={auditingPost || activePost.auditStatus === 'rejected'}
+            style={{ minWidth: 86, height: 34, borderRadius: 8, fontWeight: 500 }}
+            onClick={() => setRejectModalOpen(true)}
+          >
+            {activePost.auditStatus === 'rejected' ? '已驳回' : '驳回'}
+          </Button>
+
+          <Button
+            color="green"
+            variant="solid"
+            loading={auditingPost}
+            disabled={activePost.auditStatus === 'approved'}
+            style={{ minWidth: 86, height: 34, borderRadius: 8, fontWeight: 500 }}
+            onClick={() => void handleInlineAudit('approved', undefined, 'normal')}
+          >
+            {activePost.auditStatus === 'approved' ? '已通过' : '通过'}
+          </Button>
+        </Space>
+      </Flex>
+    ) : undefined);
+
+  const auditModeBottomBar =
+    auditMode && resolvedAuditDecisionBar ? (
+      <div
+        style={{
+          flexShrink: 0,
+          marginTop: isDesktopSplit ? 10 : 14,
+          padding: '10px 14px',
+          borderRadius: 10,
+          border: `1px solid ${token.colorBorderSecondary}`,
+          background: token.colorBgContainer,
+          boxShadow: isDesktopSplit
+            ? '0 -4px 14px rgba(15, 23, 42, 0.04)'
+            : '0 6px 20px rgba(15, 23, 42, 0.08)',
+          ...(isDesktopSplit ? {} : { position: 'sticky', bottom: 8, zIndex: 20 }),
+        }}
+      >
+        {resolvedAuditDecisionBar}
+      </div>
+    ) : undefined;
+
+  const resolvedOpenAuditLog =
+    onOpenAuditLog ?? (() => setFeedbackLogOpen(true));
+
+  const auditModeLeftBottomBar = auditMode ? (
     <div
       style={{
-        width: '100%',
-        marginTop: -12,
-        padding: effectiveFooterExtra ? '0 4px 88px' : '0 4px 36px',
+        flexShrink: 0,
+        marginTop: isDesktopSplit ? 10 : 12,
+        padding: '10px 12px',
+        borderRadius: 10,
+        border: `1px solid ${token.colorBorderSecondary}`,
+        background: token.colorBgContainer,
+        boxShadow: isDesktopSplit
+          ? '0 -4px 14px rgba(15, 23, 42, 0.04)'
+          : undefined,
       }}
     >
-      <Row gutter={[24, 24]}>
+      <Flex align="center" gap={8}>
+        {sku?.id && (
+          <Button
+            icon={<CodeOutlined />}
+            style={{
+              flex: 1,
+              height: 34,
+              borderRadius: 8,
+              fontSize: 12.5,
+              fontWeight: 500,
+            }}
+            onClick={() => {
+              handleTriggerOrchestrate();
+              setTraceOpen(true);
+            }}
+          >
+            提示词与母版
+          </Button>
+        )}
+        <Button
+          icon={<FileTextOutlined />}
+          style={{
+            flex: 1,
+            height: 34,
+            borderRadius: 8,
+            fontSize: 12.5,
+            fontWeight: 500,
+          }}
+          onClick={resolvedOpenAuditLog}
+        >
+          审核日志
+          {(auditLogCount ?? 0) > 0 ? ` (${auditLogCount})` : ''}
+        </Button>
+        {auditLeftBottomExtra}
+      </Flex>
+    </div>
+  ) : undefined;
+
+  return (
+    <div
+      style={
+        auditMode
+          ? isDesktopSplit
+            ? {
+                width: '100%',
+                height: 'calc(100vh - 104px)',
+                minHeight: 560,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+                padding: '0 2px',
+              }
+            : {
+                width: '100%',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+                padding: '0 2px 16px',
+              }
+          : {
+              width: '100%',
+              marginTop: -12,
+              padding: effectiveFooterExtra ? '0 4px 88px' : '0 4px 36px',
+            }
+      }
+    >
+      {auditMode && (
+        <Flex
+          justify="space-between"
+          align="center"
+          wrap="wrap"
+          gap={8}
+          style={{
+            flexShrink: 0,
+            padding: '7px 12px',
+            borderRadius: 10,
+            border: `1px solid ${token.colorBorderSecondary}`,
+            background: token.colorBgContainer,
+          }}
+        >
+          <Flex align="center" gap={8} wrap="wrap">
+            {resolvedAuditToolbarLeft}
+          </Flex>
+
+          <Flex align="center" gap={8} wrap="wrap">
+            {sortedPosts.length > 1 && (
+              <Segmented
+                size="small"
+                value={resolvedAuditActivePostIdx}
+                onChange={(val) => {
+                  const targetPost = sortedPosts[Number(val)];
+                  if (forcedPost !== undefined) {
+                    if (targetPost) onSelectPost?.(targetPost);
+                  } else {
+                    setActivePostIdx(Number(val));
+                  }
+                }}
+                options={sortedPosts.map((p, idx) => ({
+                  label: `槽位 ${p.slotIndex || idx + 1}`,
+                  value: idx,
+                }))}
+              />
+            )}
+            {sortedPosts.length > 0 && (
+              <Segmented
+                size="small"
+                value={rightViewMode}
+                onChange={(val) =>
+                  setRightViewMode(val as 'single' | 'gallery')
+                }
+                options={[
+                  { label: '单篇精审', value: 'single' },
+                  {
+                    label: `穿搭画廊 (${sortedPosts.length}/${maxSlots})`,
+                    value: 'gallery',
+                  },
+                ]}
+              />
+            )}
+            {auditToolbarExtra}
+          </Flex>
+        </Flex>
+      )}
+
+      <Row
+        gutter={[20, 16]}
+        style={
+          auditMode && isDesktopSplit
+            ? { flex: 1, minHeight: 0, overflow: 'hidden' }
+            : undefined
+        }
+      >
         <JdGraphicLeftPane
+          auditMode={auditMode}
+          leftColStyle={
+            auditMode && isDesktopSplit
+              ? { height: '100%', minHeight: 0 }
+              : undefined
+          }
+          leftScrollStyle={
+            auditMode && isDesktopSplit
+              ? {
+                  minHeight: 0,
+                  overflowY: 'auto',
+                  overflowX: 'hidden',
+                  paddingRight: 2,
+                }
+              : undefined
+          }
+          leftBottomBar={auditModeLeftBottomBar}
           sku={sku}
           fallbackItem={fallbackItem}
           headerExtra={headerExtra}
@@ -1036,6 +1348,17 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
         />
 
         <JdGraphicRightPane
+          auditMode={auditMode}
+          editableCopy={editableCopy}
+          rightColStyle={
+            auditMode && isDesktopSplit ? { height: '100%', minHeight: 0 } : undefined
+          }
+          rightScrollStyle={
+            auditMode && isDesktopSplit
+              ? { overflowY: 'auto', minHeight: 0, paddingRight: 4 }
+              : undefined
+          }
+          rightBottomBar={auditModeBottomBar}
           sku={sku}
           forcedPost={forcedPost}
           activePost={activePost}
@@ -1102,7 +1425,7 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
         />
       </Row>
 
-      {effectiveFooterExtra && (
+      {!auditMode && effectiveFooterExtra && (
         <div
           style={{
             position: 'fixed',
@@ -1113,6 +1436,33 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
         >
           {effectiveFooterExtra}
         </div>
+      )}
+
+      {auditMode && sku?.id && (
+        <Drawer
+          open={effectiveTraceOpen}
+          onClose={() => setTraceOpen(false)}
+          size={760}
+          destroyOnHidden
+          title="提示词与母版"
+        >
+          {effectiveTraceOpen && (
+            <JdGraphicPromptWorkspaceCard
+              skuId={sku.id}
+              contentId={activePost?.id}
+              slotIndex={
+                activePost?.slotIndex ||
+                (forcedPost !== undefined ? 1 : selectedSlot)
+              }
+              postMode={postGenMode}
+              envMode={envMode}
+              multiviewUrl={sku.multiview?.url}
+              cleanTraceMode
+              orchestrateTriggered={isRecipeOrchestrated}
+              onTriggerOrchestrate={handleTriggerOrchestrate}
+            />
+          )}
+        </Drawer>
       )}
 
       <JdPromptPreviewModal

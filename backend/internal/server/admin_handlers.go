@@ -157,6 +157,16 @@ type Server struct {
 	jdPrewarmHighCh       chan jdProxyPrewarmReq
 	jdPrewarmLowCh        chan jdProxyPrewarmReq
 	jdPrewarmOnce         sync.Once
+	jdAutoProduceActive        atomic.Bool
+	jdAutoProduceMu            sync.Mutex
+	jdAutoProduceGraphicCtx    context.Context
+	jdAutoProduceGraphicCancel context.CancelFunc
+	jdAutoProduceVideoCtx      context.Context
+	jdAutoProduceVideoCancel   context.CancelFunc
+	jdAutoProduceGraphic       chan jdAutoProduceReq
+	jdAutoProduceVideo         chan jdAutoProduceReq
+	jdAutoProduceQueued        sync.Map
+	jdAutoProduceOnce          sync.Once
 	jdCache               *jdLocalAssetCacheManager
 	jdCacheOnce           sync.Once
 	hostUserResolverMu    sync.RWMutex

@@ -20,7 +20,7 @@ import (
 var builtinSkillsFS embed.FS
 
 const (
-	// SkillCodeJdSeedCopywriting 京东种草标题与文案生成 Skill 编码（仅限 jd_graphic）
+	// SkillCodeJdSeedCopywriting 京东种草标题与文案生成 Skill 编码（仅限 jd_graphic、jd_video）
 	SkillCodeJdSeedCopywriting = "jd-seed-copywriting"
 	// SkillCodeJdSmartImageFilter 京东商品池智能筛图 Skill 编码（仅限 jd_graphic、jd_video）
 	SkillCodeJdSmartImageFilter = "jd-smart-image-filter"
@@ -98,9 +98,33 @@ var (
 	jdGraphicPromptOrchestratorFallbackMarkdown = mustReadEmbeddedSkillFile(SkillCodeJdGraphicPromptOrchestrator, "SKILL.md")
 )
 
+func stripOfflineSkillResourceSection(body string) string {
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return ""
+	}
+	earliest := -1
+	for _, marker := range []string{
+		"\n## 四阶段标准工作流",
+		"\n### 4. 机器终检与自动修复闭环",
+		"\n## 五步标准作业流程",
+		"\n## 最终交付格式规范",
+		"\n## 脚本与配套资源清单",
+		"\n## 配套资源清单",
+	} {
+		if idx := strings.Index(trimmed, marker); idx >= 0 && (earliest < 0 || idx < earliest) {
+			earliest = idx
+		}
+	}
+	if earliest >= 0 {
+		return strings.TrimSpace(trimmed[:earliest])
+	}
+	return trimmed
+}
+
 func defaultJdSmartImageFilterSkillBody() string {
 	fm := parseSkillMarkdown(jdSmartImageFilterSkillMarkdown)
-	return strings.TrimSpace(fm.Body) + "\n\n" + strings.TrimSpace(jdSmartImageFilterCategoryRefMarkdown)
+	return stripOfflineSkillResourceSection(fm.Body) + "\n\n" + strings.TrimSpace(jdSmartImageFilterCategoryRefMarkdown)
 }
 
 func resolveNormalizedSkillDir(st *store.Store, code string) string {
@@ -246,78 +270,78 @@ func EnsureBuiltinCenterSkills(st *store.Store, actor string) (int64, error) {
 			SkillCode:             SkillCodeJdSmartImageFilter,
 			DefaultName:           "智能筛图",
 			ProjectKeys:           append([]string(nil), jdSmartImageFilterAllowedProjects...),
-			Version:               "2.2.0",
+			Version:               "2.3.0",
 			Capabilities:          []string{"multimodal", "skill_agent"},
 			MountOnlyIfDiskExists: false,
 			FallbackFiles:         filterFiles,
 			DriftSyncPaths:        filterSync,
-			EnvLog:                "Python 3 标准库筛图裁决校验脚本（scripts/validate_filter_json.py）与分品类规则已全量内置就绪（v2.2.0），仅限京东图文与京东视频项目隔离调用。",
+			EnvLog:                "Python 3 标准库筛图裁决校验脚本（scripts/validate_filter_json.py）与 7 大品类甄别细则已全量内置就绪（v2.3.0），仅限京东图文与京东视频项目隔离调用。",
 		},
 		{
 			SkillCode:             SkillCodeJdProductMultiview,
 			DefaultName:           "商品多视图生成",
 			ProjectKeys:           []string{"jd_graphic", "jd_video"},
-			Version:               "2.3.0",
+			Version:               "2.5.0",
 			Capabilities:          []string{"image", "multimodal"},
 			MountOnlyIfDiskExists: false,
 			FallbackFiles:         multiviewFiles,
 			DriftSyncPaths:        multiviewSync,
-			EnvLog:                "商品 16:9 多视图生成规范、16:9 主模板与多品类盘点模板已全量内置就绪（v2.3.0）；覆盖服饰/鞋靴/裤装/配饰/照明实证锚点。",
+			EnvLog:                "商品 16:9 多视图生成规范、16:9 主模板、多品类盘点与成图终审模板已全量内置就绪（v2.5.0）；支持 Logo/商品文字三级逐字锁、逐面防串标与 VLM 质检自愈。",
 		},
 		{
 			SkillCode:             SkillCodeJdSeedCopywriting,
 			DefaultName:           "标题文案生成",
 			ProjectKeys:           []string{"jd_graphic", "jd_video"},
-			Version:               "2.6.0",
+			Version:               "2.8.0",
 			Capabilities:          []string{"multimodal", "ai_databank"},
 			MountOnlyIfDiskExists: false,
 			FallbackFiles:         copyFiles,
 			DriftSyncPaths:        copySync,
-			EnvLog:                "京东种草标题文案规范（v2.6.0 全量内置：31KB品类打法库 + 同SKU 5槽位标题防撞锁 + 15s口播字数卡尺 + 9层合规自愈脚本）已就绪。",
+			EnvLog:                "京东种草标题文案规范（v2.8.0 全量内置：图文/15s短视频/工作台AI辅助模板全外置 + 31KB品类打法库 + 纯素面/Logo与缺视角硬锁 + 9层合规门禁）已就绪。",
 		},
 		{
 			SkillCode:             SkillCodeJdGraphicPromptOrchestrator,
 			DefaultName:           "图文Prompt编排",
 			ProjectKeys:           []string{"jd_graphic"},
-			Version:               "4.0.0",
+			Version:               "4.2.0",
 			Capabilities:          []string{"multimodal", "text", "skill_agent"},
 			MountOnlyIfDiskExists: false,
 			FallbackFiles:         orchFiles,
 			DriftSyncPaths:        orchSync,
-			EnvLog:                "京东图文 Prompt 编排脚本（v4.0.0 Stage A→B 实景定妆 + 同SKU 5组全量防重 + 真实神态道具 + Apple iOS相机取景器）已就绪。",
+			EnvLog:                "京东图文 Prompt 编排脚本（v4.2.0 Stage A→B 实景定妆 + 上游 96 字 Logo/文字真值锁 + 部位/室内外自适应 + 8空镜池/地面构图/通用形态桶/类目镜头配方联动）已就绪。",
 		},
 		{
 			SkillCode:             SkillCodeJdVideoPromptOrchestrator,
 			DefaultName:           "视频Prompt编排",
 			ProjectKeys:           []string{"jd_video"},
-			Version:               "1.0.0",
+			Version:               "1.1.0",
 			Capabilities:          []string{"multimodal", "text", "skill_agent"},
 			MountOnlyIfDiskExists: false,
 			FallbackFiles:         videoOrchFiles,
 			DriftSyncPaths:        videoOrchSync,
-			EnvLog:                "京东视频 Prompt 编排脚本（v1.0.0 9:16 底部小黄车避让首镜 + MAGI-2 15s 三段式时间轴 + 缺背禁转与画外音闭唇锁）已就绪。",
+			EnvLog:                "京东视频 Prompt 编排脚本（v1.1.0 全行业6部位路由 + 9:16底部小黄车避让首镜 + 纯素面/文字硬锁 + 5槽位分镜差异化 + MAGI-2前置门禁）已就绪。",
 		},
 		{
 			SkillCode:             SkillCodeJdSeedAssetDistiller,
 			DefaultName:           "视觉素材提炼",
 			ProjectKeys:           []string{"jd_graphic"},
-			Version:               "7.0.0",
+			Version:               "7.3.0",
 			Capabilities:          []string{"multimodal", "image", "skill_agent"},
 			MountOnlyIfDiskExists: false,
 			FallbackFiles:         distillerFiles,
 			DriftSyncPaths:        distillerSync,
-			EnvLog:                "视觉素材清洗与动态提炼引擎（v7.0.0 中文分层资产包 + PRO 6000 常驻 Qwen-Image-2.1-Turbo + LaMa/YOLO/VLM 双重门禁）已内置纳管。",
+			EnvLog:                "视觉素材清洗与动态提炼引擎（v7.3.0 模块化 distiller_core + 场景8池/动作7池 + 标签防误标校验 + 平台快照闭环）已内置纳管。",
 		},
 		{
 			SkillCode:             SkillCodePhotographerComposition,
 			DefaultName:           "摄影机构图总监",
 			ProjectKeys:           []string{"jd_graphic", "jd_video"},
-			Version:               "2.1.0",
+			Version:               "2.2.0",
 			Capabilities:          []string{"image", "skill_agent"},
 			MountOnlyIfDiskExists: false,
 			FallbackFiles:         compFiles,
 			DriftSyncPaths:        compSync,
-			EnvLog:                "摄影师构图与手机焦段总监（v2.1.0 纯CPU几何测绘 + #121212粗黑线稿重排 + Apple iOS原生相机取景器）已内置纳管。",
+			EnvLog:                "摄影师构图与手机焦段总监（v2.2.0 RGBA白底兼容 + 分辨率自适应净底 + 四象限二创 + iOS对焦框取景器）已内置纳管。",
 		},
 	}
 
@@ -473,7 +497,8 @@ func ensureJdProjectSkillMounted(st *store.Store, existing *model.CenterSkill, a
 			}
 			shouldRefreshPrompt := !spec.MountOnlyIfDiskExists || loadedFromDisk || strings.TrimSpace(existing.PromptContent) == ""
 			if spec.SkillCode == SkillCodeJdProductMultiview && strings.TrimSpace(existing.PromptContent) != "" &&
-				!strings.Contains(existing.PromptContent, "# 物品多视图") {
+				!strings.Contains(existing.PromptContent, "# 物品多视图") &&
+				!strings.Contains(existing.PromptContent, "# 商品多视图生成") {
 				shouldRefreshPrompt = false
 			}
 			if shouldRefreshPrompt && strings.TrimSpace(fm.Body) != "" {
@@ -606,7 +631,7 @@ func ensureJdProjectSkillMounted(st *store.Store, existing *model.CenterSkill, a
 	return skillID, nil
 }
 
-// loadJdSkillResourceText 按 Skill 存储目录与 DataDir/skills/<skillCode> 优先读取外置模板/资源文件。
+// loadJdSkillResourceText 按 Skill 存储目录与 DataDir/skills/<skillCode> 优先读取外置模板/资源文件，缺失时自动回退内置 //go:embed 资源。
 func (s *Server) loadJdSkillResourceText(sk *model.CenterSkill, skillCode, relPath string) string {
 	var dirs []string
 	if sk != nil && s != nil {
@@ -616,7 +641,12 @@ func (s *Server) loadJdSkillResourceText(sk *model.CenterSkill, skillCode, relPa
 	}
 	if s != nil && s.store != nil {
 		if dd := strings.TrimSpace(s.store.DataDir()); dd != "" && strings.TrimSpace(skillCode) != "" {
-			dirs = append(dirs, filepath.Join(dd, "skills", strings.TrimSpace(skillCode)))
+			codeTrim := strings.TrimSpace(skillCode)
+			dirs = append(
+				dirs,
+				filepath.Join(dd, "uploads", "skills", codeTrim),
+				filepath.Join(dd, "skills", codeTrim),
+			)
 		}
 	}
 	cleanRel := filepath.FromSlash(strings.TrimLeft(filepath.ToSlash(strings.TrimSpace(relPath)), "/"))
@@ -635,6 +665,11 @@ func (s *Server) loadJdSkillResourceText(sk *model.CenterSkill, skillCode, relPa
 			if txt := strings.TrimSpace(string(raw)); txt != "" {
 				return txt
 			}
+		}
+	}
+	if codeTrim := strings.TrimSpace(skillCode); codeTrim != "" {
+		if emb := strings.TrimSpace(mustReadEmbeddedSkillFile(codeTrim, filepath.ToSlash(cleanRel))); emb != "" {
+			return emb
 		}
 	}
 	return ""
@@ -712,16 +747,24 @@ func (s *Server) resolveProjectSkillPrompt(projectKey, skillCode string, allowed
 	} else if strings.HasPrefix(body, "---") {
 		body = strings.TrimSpace(parseSkillMarkdown(body).Body)
 	}
+	if strings.EqualFold(skillCode, SkillCodeJdSmartImageFilter) ||
+		strings.EqualFold(skillCode, SkillCodeJdProductMultiview) ||
+		strings.EqualFold(skillCode, SkillCodeJdSeedCopywriting) {
+		body = stripOfflineSkillResourceSection(body)
+	}
 
 	var sb strings.Builder
 	sb.WriteString(body)
 
-	// 自动加载包内 references/*.md 参考文档（按文件名稳定排序）
+	// 自动加载包内 references/*.md 参考文档（按文件名稳定排序；商品多视图线上仅注入视觉版式规范，跳过纯离线 CLI 示例手册）
 	if skillDir != "" && len(found.Files) > 0 {
 		refPaths := make([]string, 0)
 		for _, f := range found.Files {
 			cleanRel := filepath.ToSlash(filepath.Clean(f.Path))
 			if strings.HasPrefix(cleanRel, "references/") && strings.HasSuffix(strings.ToLower(cleanRel), ".md") {
+				if strings.EqualFold(skillCode, SkillCodeJdProductMultiview) && strings.EqualFold(cleanRel, "references/batch-and-qa-gate.md") {
+					continue
+				}
 				refPaths = append(refPaths, cleanRel)
 			}
 		}

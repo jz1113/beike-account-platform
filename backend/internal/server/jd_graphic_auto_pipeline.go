@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1291,6 +1292,11 @@ func (s *Server) GenerateOneJdSkuPost(
 		rollbackSavedShell()
 		return nil, http.StatusInternalServerError, errors.New("更新图文成片索引失败")
 	}
+	for _, mf := range mediaFiles {
+		if isHTTPURL(mf.URL) {
+			s.enqueueJdProxyPrewarm(mf.URL, true, true)
+		}
+	}
 
 	// 将当前成片关联的摄影师构图/取景预览图归档（开启对象存储时直传火山 TOS 零本地堆积，否则落盘本地 composed/）
 	for i := range orchResult.ShotsPlan {
@@ -1341,7 +1347,7 @@ func (s *Server) GenerateOneJdSkuPost(
 	}
 
 	recipeMeta := map[string]any{
-		"version":              firstNonEmptySkillText(orchResult.Version, "4.0.0"),
+		"version":              firstNonEmptySkillText(orchResult.Version, "4.2.0"),
 		"mode":                 runMode,
 		"env_mode":             orchResult.EnvMode,
 		"envMode":              orchResult.EnvMode,
@@ -1410,6 +1416,32 @@ func (s *Server) GenerateOneJdSkuPost(
 			_ = os.Rename(recipeTmp, recipePath)
 		}
 	}
+	if s.store != nil && savedID > 0 {
+		var recSceneGroup string
+		recEnvUIDs := make([]string, 0, len(orchResult.ShotsPlan))
+		recPoseUIDs := make([]string, 0, len(orchResult.ShotsPlan))
+		for _, sp := range orchResult.ShotsPlan {
+			if recSceneGroup == "" && strings.TrimSpace(sp.SceneGroupID) != "" {
+				recSceneGroup = strings.TrimSpace(sp.SceneGroupID)
+			}
+			if eu := strings.TrimSpace(sp.EnvUID); eu != "" {
+				recEnvUIDs = append(recEnvUIDs, eu)
+			}
+			if pu := strings.TrimSpace(sp.PoseUID); pu != "" {
+				recPoseUIDs = append(recPoseUIDs, pu)
+			}
+		}
+		if recSceneGroup == "" {
+			if sg, ok := orchResult.SelectedAssets["scene_group_id"].(string); ok {
+				recSceneGroup = strings.TrimSpace(sg)
+			}
+		}
+		if uErr := s.store.RecordJdVisualAssetUsageForContent(
+			savedID, sku.ID, sku.SkuID, slotIndex, recSceneGroup, recEnvUIDs, recPoseUIDs, time.Now().Unix(),
+		); uErr != nil {
+			log.Printf("[jd-usage] record usage failed content=%d err=%v", savedID, uErr)
+		}
+	}
 
 	contentItem, _ := s.store.GetJdContent(savedID)
 	detail, _ := s.store.GetJdSkuPoolWithItems(queryOrg, id, "")
@@ -1448,4 +1480,458 @@ func (s *Server) GenerateOneJdSkuPost(
 		"taskIds":            taskIDs,
 		"recipe":             recipeMeta,
 	}, http.StatusOK, nil
+}
+
+type jdAutoProduceReq struct {
+	skuPoolID  int64
+	bizType    string
+	uid        int64
+	orgID      int64
+	orgName    string
+	actorName  string
+	clientIP   string
+	isSupplier bool
+}
+
+// StartJdAutoProduceWorker 启动新入池 SKU 自动制作后台队列（图文/视频隔离，绝不扫描历史存量旧数据）。
+func (s *Server) StartJdAutoProduceWorker(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.jdAutoProduceOnce.Do(func() {
+		s.jdAutoProduceMu.Lock()
+		s.jdAutoProduceGraphic = make(chan jdAutoProduceReq, 2048)
+		s.jdAutoProduceVideo = make(chan jdAutoProduceReq, 2048)
+		s.jdAutoProduceGraphicCtx, s.jdAutoProduceGraphicCancel = context.WithCancel(ctx)
+		s.jdAutoProduceVideoCtx, s.jdAutoProduceVideoCancel = context.WithCancel(ctx)
+		s.jdAutoProduceActive.Store(true)
+		s.jdAutoProduceMu.Unlock()
+
+		for i := 0; i < 2; i++ {
+			go func() {
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case req := <-s.jdAutoProduceGraphic:
+						s.jdAutoProduceMu.Lock()
+						batchCtx := s.jdAutoProduceGraphicCtx
+						s.jdAutoProduceMu.Unlock()
+						if batchCtx == nil {
+							batchCtx = ctx
+						}
+						s.runOneJdAutoProduce(batchCtx, req)
+					}
+				}
+			}()
+			go func() {
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case req := <-s.jdAutoProduceVideo:
+						s.jdAutoProduceMu.Lock()
+						batchCtx := s.jdAutoProduceVideoCtx
+						s.jdAutoProduceMu.Unlock()
+						if batchCtx == nil {
+							batchCtx = ctx
+						}
+						s.runOneJdAutoProduce(batchCtx, req)
+					}
+				}
+			}()
+		}
+	})
+}
+
+func hasAnyAutoSlotInFlight(skuPoolID int64) bool {
+	if skuPoolID <= 0 {
+		return false
+	}
+	now := time.Now()
+	skuAutoSlotMu.Lock()
+	defer skuAutoSlotMu.Unlock()
+	inFlight := skuInFlightAutoSlots[skuPoolID]
+	if len(inFlight) == 0 {
+		return false
+	}
+	active := false
+	for sl, exp := range inFlight {
+		if exp.IsZero() || !now.Before(exp) {
+			delete(inFlight, sl)
+			continue
+		}
+		active = true
+	}
+	if len(inFlight) == 0 {
+		delete(skuInFlightAutoSlots, skuPoolID)
+	}
+	return active
+}
+
+func hasAnyVideoSlotInFlight(skuPoolID int64) bool {
+	if skuPoolID <= 0 {
+		return false
+	}
+	now := time.Now()
+	jdVideoSlotMu.Lock()
+	defer jdVideoSlotMu.Unlock()
+	inFlight := jdVideoInFlightSlots[skuPoolID]
+	if len(inFlight) == 0 {
+		return false
+	}
+	active := false
+	for sl, exp := range inFlight {
+		if exp.IsZero() || !now.Before(exp) {
+			delete(inFlight, sl)
+			continue
+		}
+		active = true
+	}
+	if len(inFlight) == 0 {
+		delete(jdVideoInFlightSlots, skuPoolID)
+	}
+	return active
+}
+
+func (s *Server) isJdSkuAutoProducing(it model.JdSkuPoolItem) bool {
+	if it.ID <= 0 {
+		return false
+	}
+	if it.Multiview != nil && strings.EqualFold(strings.TrimSpace(it.Multiview.Status), "generating") {
+		return true
+	}
+	if s != nil {
+		if _, ok := s.jdAutoProduceQueued.Load(it.ID); ok {
+			return true
+		}
+	}
+	if store.NormalizeJdSkuBizType(it.BizType) == "video" {
+		return hasAnyVideoSlotInFlight(it.ID)
+	}
+	return hasAnyAutoSlotInFlight(it.ID)
+}
+
+func (s *Server) handleEnqueueJdGraphicAutoProduce(w http.ResponseWriter, r *http.Request) {
+	s.handleEnqueueJdAutoProduceByBiz(w, r, "graphic")
+}
+
+func (s *Server) handleStopJdGraphicAutoProduce(w http.ResponseWriter, r *http.Request) {
+	s.handleStopJdAutoProduceByBiz(w, r, "graphic")
+}
+
+func (s *Server) handleEnqueueJdVideoAutoProduce(w http.ResponseWriter, r *http.Request) {
+	s.handleEnqueueJdAutoProduceByBiz(w, r, "video")
+}
+
+func (s *Server) handleStopJdVideoAutoProduce(w http.ResponseWriter, r *http.Request) {
+	s.handleStopJdAutoProduceByBiz(w, r, "video")
+}
+
+func (s *Server) handleEnqueueJdAutoProduceByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	bizType = store.NormalizeJdSkuBizType(bizType)
+	var req struct {
+		IDs []int64 `json:"ids"`
+	}
+	if err := decodeJSON(r, &req); err != nil || len(req.IDs) == 0 {
+		writeErr(w, http.StatusBadRequest, "请选择需要重试或补做的商品")
+		return
+	}
+	if bizType == "video" {
+		resolved := s.resolveJdProjectAiConfig("jd_video")
+		if resolved.HasRecord && !resolved.AiEnabled {
+			writeErr(w, http.StatusForbidden, "京东视频项目尚未开启 AI 效能服务")
+			return
+		}
+	} else {
+		resolved := s.resolveJdGraphicAiConfig()
+		if resolved.HasRecord && !resolved.AiEnabled {
+			writeErr(w, http.StatusForbidden, "京东图文项目尚未开启 AI 效能服务")
+			return
+		}
+	}
+	if !s.jdAutoProduceActive.Load() {
+		s.StartJdAutoProduceWorker(context.Background())
+	}
+
+	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
+	clientIP := extractClientIP(r)
+	seen := make(map[int64]bool, len(req.IDs))
+	enqueued := 0
+	alreadyRunning := 0
+	for _, id := range req.IDs {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		sku, err := s.store.GetJdSkuPoolItem(id)
+		if err != nil || sku == nil || store.NormalizeJdSkuBizType(sku.BizType) != bizType {
+			continue
+		}
+		if isSupplier && sku.OrgID != orgID {
+			continue
+		}
+		if sku.ImageFilter != nil && strings.EqualFold(strings.TrimSpace(sku.ImageFilter.Status), "manual_salvage") {
+			continue
+		}
+		if !hasJdSkuUsableImage(sku) {
+			continue
+		}
+		maxSlots := store.ClampJdMaxCount(sku.MaxCount)
+		detail, dErr := s.store.GetJdSkuPoolWithItemsByBiz(bizType, sku.OrgID, sku.ID, sku.SkuID)
+		if dErr != nil || detail == nil || detail.Item == nil {
+			continue
+		}
+		nonRejected := 0
+		hasRejected := false
+		for _, ct := range detail.Item.Items {
+			if strings.EqualFold(strings.TrimSpace(ct.AuditStatus), "rejected") {
+				hasRejected = true
+			} else {
+				nonRejected++
+			}
+		}
+		if nonRejected >= maxSlots && !hasRejected {
+			continue
+		}
+		if s.isJdSkuAutoProducing(*sku) {
+			alreadyRunning++
+			continue
+		}
+		if s.enqueueJdAutoProduce(sku, uid, orgID, orgName, actorName, clientIP, isSupplier) {
+			enqueued++
+		}
+	}
+
+	writeOK(w, map[string]int{
+		"enqueued":       enqueued,
+		"alreadyRunning": alreadyRunning,
+		"total":          len(seen),
+	})
+}
+
+func (s *Server) handleStopJdAutoProduceByBiz(w http.ResponseWriter, _ *http.Request, bizType string) {
+	bizType = store.NormalizeJdSkuBizType(bizType)
+	s.jdAutoProduceMu.Lock()
+	var ch chan jdAutoProduceReq
+	if bizType == "video" {
+		if s.jdAutoProduceVideoCancel != nil {
+			s.jdAutoProduceVideoCancel()
+		}
+		s.jdAutoProduceVideoCtx, s.jdAutoProduceVideoCancel = context.WithCancel(context.Background())
+		ch = s.jdAutoProduceVideo
+	} else {
+		if s.jdAutoProduceGraphicCancel != nil {
+			s.jdAutoProduceGraphicCancel()
+		}
+		s.jdAutoProduceGraphicCtx, s.jdAutoProduceGraphicCancel = context.WithCancel(context.Background())
+		ch = s.jdAutoProduceGraphic
+	}
+	drained := 0
+	if ch != nil {
+		for {
+			select {
+			case item := <-ch:
+				s.jdAutoProduceQueued.Delete(item.skuPoolID)
+				drained++
+			default:
+				s.jdAutoProduceMu.Unlock()
+				writeOK(w, map[string]int{"drained": drained})
+				return
+			}
+		}
+	}
+	s.jdAutoProduceMu.Unlock()
+	writeOK(w, map[string]int{"drained": drained})
+}
+
+func hasJdSkuUsableImage(item *model.JdSkuPoolItem) bool {
+	if item == nil {
+		return false
+	}
+	if strings.TrimSpace(item.CoverURL) != "" {
+		return true
+	}
+	for _, u := range item.SkuImages {
+		if strings.TrimSpace(u) != "" {
+			return true
+		}
+	}
+	for _, u := range item.MainImages {
+		if strings.TrimSpace(u) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) enqueueJdAutoProduce(item *model.JdSkuPoolItem, uid, orgID int64, orgName, actorName, clientIP string, isSupplier bool) bool {
+	if s == nil || !s.jdAutoProduceActive.Load() || item == nil || item.ID <= 0 {
+		return false
+	}
+	if item.ImageFilter != nil && strings.EqualFold(strings.TrimSpace(item.ImageFilter.Status), "manual_salvage") {
+		return false
+	}
+	if !hasJdSkuUsableImage(item) {
+		return false
+	}
+	bizType := store.NormalizeJdSkuBizType(item.BizType)
+	if _, loaded := s.jdAutoProduceQueued.LoadOrStore(item.ID, true); loaded {
+		return false
+	}
+	req := jdAutoProduceReq{
+		skuPoolID:  item.ID,
+		bizType:    bizType,
+		uid:        uid,
+		orgID:      orgID,
+		orgName:    orgName,
+		actorName:  actorName,
+		clientIP:   clientIP,
+		isSupplier: isSupplier,
+	}
+	ch := s.jdAutoProduceGraphic
+	if bizType == "video" {
+		ch = s.jdAutoProduceVideo
+	}
+	if ch == nil {
+		s.jdAutoProduceQueued.Delete(item.ID)
+		return false
+	}
+	select {
+	case ch <- req:
+		return true
+	default:
+		s.jdAutoProduceQueued.Delete(item.ID)
+		return false
+	}
+}
+
+func (s *Server) runOneJdAutoProduce(ctx context.Context, req jdAutoProduceReq) {
+	defer s.jdAutoProduceQueued.Delete(req.skuPoolID)
+	if s == nil || s.store == nil || ctx.Err() != nil {
+		return
+	}
+	sku, err := s.store.GetJdSkuPoolItem(req.skuPoolID)
+	if err != nil || sku == nil {
+		return
+	}
+	if sku.ImageFilter != nil && strings.EqualFold(strings.TrimSpace(sku.ImageFilter.Status), "manual_salvage") {
+		return
+	}
+	if !hasJdSkuUsableImage(sku) {
+		return
+	}
+
+	bizType := store.NormalizeJdSkuBizType(sku.BizType)
+	actorName := strings.TrimSpace(req.actorName)
+	if actorName == "" {
+		actorName = "系统自动流水线"
+	}
+	orgID := req.orgID
+	if orgID <= 0 {
+		orgID = sku.OrgID
+	}
+	orgName := strings.TrimSpace(req.orgName)
+	if orgName == "" {
+		orgName = sku.OrgName
+	}
+	maxSlots := store.ClampJdMaxCount(sku.MaxCount)
+
+	if bizType == "video" {
+		resolved := s.resolveJdProjectAiConfig("jd_video")
+		if resolved.HasRecord && !resolved.AiEnabled {
+			return
+		}
+		detail, dErr := s.store.GetJdSkuPoolWithItemsByBiz("video", sku.OrgID, sku.ID, sku.SkuID)
+		if dErr != nil || detail == nil || detail.Item == nil {
+			return
+		}
+		nonRejected := 0
+		for _, ct := range detail.Item.Items {
+			if !strings.EqualFold(strings.TrimSpace(ct.AuditStatus), "rejected") {
+				nonRejected++
+			}
+		}
+		remaining := maxSlots - nonRejected
+		if remaining <= 0 {
+			return
+		}
+		for i := 0; i < remaining; i++ {
+			if ctx.Err() != nil {
+				return
+			}
+			slotIdx, _, allocErr := s.allocateAndMarkJdVideoSlot(*sku, 0)
+			if allocErr != nil {
+				break
+			}
+			jobCode := fmt.Sprintf("JDV-A-%d-S%d-%d", sku.ID, slotIdx, time.Now().Unix()%100000)
+			jdVideoReconcileMu.RLock()
+			jobID, cErr := s.store.CreateJdVideoJob(model.JdVideoJob{
+				JobCode:     jobCode,
+				SkuPoolID:   sku.ID,
+				SkuID:       sku.SkuID,
+				OrgID:       sku.OrgID,
+				SlotIndex:   slotIdx,
+				Status:      "PENDING",
+				AudioMode:   "voiceover",
+				CreatorID:   req.uid,
+				CreatorName: actorName,
+			})
+			if cErr == nil && jobID > 0 {
+				markJdVideoJobInFlight(jobID)
+			}
+			jdVideoReconcileMu.RUnlock()
+			if cErr != nil || jobID <= 0 {
+				releaseVideoSlotInFlight(sku.ID, slotIdx)
+				break
+			}
+			slotCtx, cancel := context.WithTimeout(ctx, 20*time.Minute)
+			_, _ = s.ExecuteJdVideoJob(slotCtx, jobID, JdVideoExecOptions{
+				AutoMultiview: true,
+				ClientIP:      req.clientIP,
+			})
+			cancel()
+			unmarkJdVideoJobInFlight(jobID)
+			releaseVideoSlotInFlight(sku.ID, slotIdx)
+		}
+		return
+	}
+
+	resolved := s.resolveJdGraphicAiConfig()
+	if resolved.HasRecord && !resolved.AiEnabled {
+		return
+	}
+	preDetail, err := s.store.GetJdSkuPoolWithItems(0, sku.ID, "")
+	if err != nil || preDetail == nil || preDetail.Item == nil {
+		return
+	}
+	usedSlots := make(map[int]bool, len(preDetail.Item.Items))
+	for _, it := range preDetail.Item.Items {
+		if it.SlotIndex >= 1 && it.SlotIndex <= 5 && !strings.EqualFold(strings.TrimSpace(it.AuditStatus), "rejected") {
+			usedSlots[it.SlotIndex] = true
+		}
+	}
+	for slotIdx := 1; slotIdx <= maxSlots; slotIdx++ {
+		if ctx.Err() != nil {
+			return
+		}
+		if usedSlots[slotIdx] {
+			continue
+		}
+		slotCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+		_, _, gErr := s.GenerateOneJdSkuPost(slotCtx, *sku, JdAutoGeneratePostReq{
+			SlotIndex:          slotIdx,
+			AutoBuildMultiview: true,
+			AspectRatio:        "3:4",
+			Mode:               "grid",
+			EnvMode:            "multi_angle",
+		}, req.uid, orgID, orgName, actorName, req.clientIP, req.isSupplier)
+		cancel()
+		if gErr != nil {
+			break
+		}
+	}
 }

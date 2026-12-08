@@ -1032,7 +1032,7 @@ func (s *Server) handleRemuxJdVideoItem(w http.ResponseWriter, r *http.Request) 
 			}
 			if sku != nil {
 				lintInput["sku_fact_anchor"] = buildJdSkuStructuredAnchor(*sku, buildJdSkuFactAnchorText(sku))
-				lintInput["multiview_meta"] = map[string]any{"has_back": sku.Multiview != nil && sku.Multiview.HasBack}
+				lintInput["multiview_meta"] = buildJdMultiviewLintMeta(sku.Multiview)
 			}
 			if rep, lErr := runJdCopyLintScript(r.Context(), lintScript, lintInput); lErr == nil && rep != nil && len(rep.Errors) > 0 {
 				writeErr(w, http.StatusBadRequest, "文案质检未通过："+strings.Join(rep.Errors, "；"))

@@ -9,7 +9,6 @@ import {
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { history, useAccess, useSearchParams } from '@umijs/max';
 import {
-  Alert,
   App,
   Button,
   Card,
@@ -214,18 +213,6 @@ export const JdVideoSalvagePoolView: React.FC<JdVideoSalvagePoolViewProps> = ({
 
   return (
     <Flex vertical gap={12}>
-      <Alert
-        type="warning"
-        showIcon
-        title={
-          <span>
-            以下视频商品经 AI 视觉核验后
-            <strong>未找到匹配当前标题与规格的图片</strong>
-            ，系统已完整保留原始采集图等待人工回捞。进入详情画廊勾选可用图或上传本地参考图后保存即可回归视频制作池。
-          </span>
-        }
-      />
-
       <Card
         variant="outlined"
         styles={{ body: { padding: '14px 18px' } }}

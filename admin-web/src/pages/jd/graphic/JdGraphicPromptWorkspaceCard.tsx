@@ -18,6 +18,7 @@ import {
   Skeleton,
   Space,
   Tag,
+  Tooltip,
   Typography,
   theme,
 } from 'antd';
@@ -28,6 +29,12 @@ import type {
   JdPreviewPromptResponse,
 } from '@/services/manage/types';
 import { JdPersonaMultiviewModal } from './JdPersonaMultiviewModal';
+import {
+  buildJdThumbImageUrl,
+  JD_IMAGE_FALLBACK_DATA_URI,
+  JdGridPreviewImage,
+  JdImagePreviewGroup,
+} from './JdSafeImage';
 import {
   extractMultimodalMeta,
   extractNormalizedShotsPlan,
@@ -49,6 +56,10 @@ export interface JdGraphicPromptWorkspaceCardProps {
   slotIndex: number;
   postMode?: 'single' | 'grid';
   envMode?: 'multi_angle' | 'single';
+  /** 上游传入的 16:9 商品多视图 URL（用于抽屉内 @图1 参考图展示） */
+  multiviewUrl?: string;
+  /** 极简抽屉视图（对标图 13：顶部序号参考图 + 内联图文胶囊 + 总字数） */
+  cleanTraceMode?: boolean;
   orchestrateTriggered?: boolean;
   onTriggerOrchestrate?: () => void;
   onOpenPromptPreview?: () => void;
@@ -60,10 +71,149 @@ interface RefBadgeItem {
   color: string;
 }
 
+interface CleanRefThumbItem {
+  index: number;
+  label: string;
+  quadLabel?: string;
+  isLineDraft?: boolean;
+  urls: string[];
+}
+
+interface CleanRefGroupItem {
+  key: string;
+  title: string;
+  layout: 'single' | 'quad_2x2';
+  isLineDraft?: boolean;
+  items: CleanRefThumbItem[];
+}
+
+const QUAD_ORDER_LABELS = ['左上', '右上', '左下', '右下'] as const;
+
+/** 将旧版 3-ref 四宫格 Prompt（@图2 拼图线稿 + @图3 拼图空镜）幂等升级为 1～9 独立序号映射 */
+function upgradeLegacyGridPromptTo9Ref(
+  rawPrompt: string,
+  has4Poses: boolean,
+  hasEnvs: boolean,
+  isObjectMode: boolean,
+): string {
+  const trimmed = (rawPrompt || '').trim();
+  if (!trimmed || (!has4Poses && !hasEnvs)) {
+    return rawPrompt;
+  }
+  if (/(?:<Picture\s*|@图)[4-9]>?/i.test(trimmed)) {
+    return rawPrompt;
+  }
+  if (!/@图2|<Picture\s*2>/i.test(trimmed)) {
+    return rawPrompt;
+  }
+  let out = trimmed.replace(/<Picture\s*(\d+)>/gi, '@图$1');
+  if (has4Poses && hasEnvs) {
+    const poseKindDesc = isObjectMode
+      ? '静物构图与三分几何线稿'
+      : '构图与动作线稿';
+    out = out
+      .replaceAll(
+        '@图2 为 2×2 四象限动作骨骼与三分构图导引（四象限分别锁死对应格子的全身/半身画幅占比与四肢骨骼姿态，成片绝不保留黑线条或取景框）',
+        `@图2、@图3、@图4、@图5 依次对应左上格、右上格、左下格、右下格的 4 张独立${poseKindDesc}（分别锁死对应格子的画幅占比与姿态构图，成片绝不保留黑线条或取景框）`,
+      )
+      .replaceAll(
+        '@图3 为同一真实地点的 2×2 四视角纯净户外空镜（四象限分别对齐对应格子的实景地形透视、背景材质与自然光线方向，严禁出现白边文字）',
+        '@图6、@图7、@图8、@图9 依次对应左上格、右上格、左下格、右下格的 4 张独立实景纯净空镜（分别对齐对应格子的实景地形透视、背景材质与自然光线方向，严禁出现白边文字）',
+      )
+      .replaceAll('严格对齐@图3（', '严格对齐 @图6～@图9（')
+      .replaceAll(
+        '四格分镜严格对应 @图2 与 @图3 的四个象限位置（100% 满幅铺满至格子最边缘）：',
+        '四格分镜严格按【左上 → 右上 → 左下 → 右下】顺序逐格一对一锁定对应线稿（@图2～@图5）与实景空镜（@图6～@图9），100% 满幅铺满至格子最边缘：',
+      );
+    const headers = ['1. 左上格', '2. 右上格', '3. 左下格', '4. 右下格'];
+    out = out
+      .split('\n')
+      .map((line) => {
+        for (let qi = 0; qi < 4; qi += 1) {
+          if (line.startsWith(headers[qi])) {
+            return line
+              .replaceAll(
+                '@图2 对应象限骨架',
+                `@图${2 + qi}（${QUAD_ORDER_LABELS[qi]}线稿）构图骨架`,
+              )
+              .replaceAll(
+                '@图3 对应象限背景',
+                `@图${6 + qi}（${QUAD_ORDER_LABELS[qi]}空镜）实景背景`,
+              );
+          }
+        }
+        return line;
+      })
+      .join('\n');
+    return out;
+  }
+  if (has4Poses) {
+    const poseKindDesc = isObjectMode
+      ? '静物构图与三分几何线稿'
+      : '构图与动作线稿';
+    out = out
+      .replaceAll(
+        '@图2 为 2×2 四象限动作骨骼与三分构图导引（四象限分别锁死对应格子的全身/半身画幅占比与四肢骨骼姿态，成片绝不保留黑线条或取景框）',
+        `@图2、@图3、@图4、@图5 依次对应左上格、右上格、左下格、右下格的 4 张独立${poseKindDesc}（分别锁死对应格子的画幅占比与姿态构图，成片绝不保留黑线条或取景框）`,
+      )
+      .replaceAll(
+        '四格分镜严格对应 @图2 的四个象限位置（100% 满幅铺满至格子最边缘）：',
+        '四格分镜严格按【左上 → 右上 → 左下 → 右下】顺序逐格一对一锁定对应线稿（@图2～@图5），100% 满幅铺满至格子最边缘：',
+      );
+    const headers = ['1. 左上格', '2. 右上格', '3. 左下格', '4. 右下格'];
+    out = out
+      .split('\n')
+      .map((line) => {
+        for (let qi = 0; qi < 4; qi += 1) {
+          if (line.startsWith(headers[qi])) {
+            return line.replaceAll(
+              '@图2 对应象限骨架',
+              `@图${2 + qi}（${QUAD_ORDER_LABELS[qi]}线稿）构图骨架`,
+            );
+          }
+        }
+        return line;
+      })
+      .join('\n');
+    return out;
+  }
+  if (hasEnvs) {
+    out = out
+      .replaceAll(
+        '@图2 为同一真实地点的 2×2 四视角纯净户外空镜（四象限分别对齐对应格子的实景地形透视、背景材质与自然光线方向，严禁出现白边文字）',
+        '@图2、@图3、@图4、@图5 依次对应左上格、右上格、左下格、右下格的 4 张独立实景纯净空镜（分别对齐对应格子的实景地形透视、背景材质与自然光线方向，严禁出现白边文字）',
+      )
+      .replaceAll('严格对齐@图2（', '严格对齐 @图2～@图5（')
+      .replaceAll(
+        '四格分镜严格对应 @图2 的四个象限背景位置（100% 满幅铺满至格子最边缘）：',
+        '四格分镜严格按【左上 → 右上 → 左下 → 右下】顺序逐格一对一锁定对应实景空镜（@图2～@图5），100% 满幅铺满至格子最边缘：',
+      );
+    const headers = ['1. 左上格', '2. 右上格', '3. 左下格', '4. 右下格'];
+    out = out
+      .split('\n')
+      .map((line) => {
+        for (let qi = 0; qi < 4; qi += 1) {
+          if (line.startsWith(headers[qi])) {
+            return line.replaceAll(
+              '@图2 对应象限背景',
+              `@图${2 + qi}（${QUAD_ORDER_LABELS[qi]}空镜）实景背景`,
+            );
+          }
+        }
+        return line;
+      })
+      .join('\n');
+  }
+  return out;
+}
+
 function renderFormattedPromptContent(
   rawText: string,
   primaryColor: string,
   primaryBg: string,
+  cleanRefMap?: Map<number, CleanRefThumbItem>,
+  fillBg?: string,
+  borderColor?: string,
 ) {
   const normalized = (rawText || '')
     .replace(/<Picture\s*(\d+)>/gi, '@图$1')
@@ -87,23 +237,86 @@ function renderFormattedPromptContent(
       return <div key={`gap-${lineKey}`} style={{ height: 6 }} />;
     }
     const isSectionHeader = /^【[^】]+】/.test(trimmed);
-    const parts = line.split(/(@图\d+)/g);
+    const parts = line.split(/(@图\d+|【[^】]+】|\*\*[^*]+\*\*)/g);
     const seenParts = new Map<string, number>();
     return (
       <div
         key={`line-${lineKey}`}
         style={{
           fontSize: 12.5,
-          lineHeight: 1.68,
-          fontWeight: isSectionHeader ? 600 : 400,
-          marginTop: isSectionHeader ? 4 : 0,
+          lineHeight: cleanRefMap ? 1.78 : 1.68,
+          fontWeight: cleanRefMap ? 400 : isSectionHeader ? 600 : 400,
+          marginTop: isSectionHeader ? 6 : 0,
         }}
       >
         {parts.map((part) => {
           const pCount = (seenParts.get(part) || 0) + 1;
           seenParts.set(part, pCount);
           const partKey = `${lineKey}-${part}-${pCount}`;
-          if (/^@图\d+$/.test(part)) {
+          if (cleanRefMap && /^(【[^】]+】|\*\*[^*]+\*\*)$/.test(part)) {
+            return (
+              <strong key={`hdr-${partKey}`} style={{ fontWeight: 600 }}>
+                {part.replace(/^\*\*|\*\*$/g, '')}
+              </strong>
+            );
+          }
+          const refMatch = part.match(/^@图(\d+)$/);
+          if (refMatch) {
+            const refNo = Number(refMatch[1]);
+            const refMeta = cleanRefMap?.get(refNo);
+            if (cleanRefMap) {
+              const firstThumb = refMeta?.urls?.[0];
+              return (
+                <Tooltip
+                  key={`ref-${partKey}`}
+                  title={
+                    refMeta ? `图片 ${refNo} · ${refMeta.label}` : `图片 ${refNo}`
+                  }
+                >
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      padding: firstThumb ? '1px 8px 1px 4px' : '1px 7px',
+                      margin: '0 3px',
+                      borderRadius: 6,
+                      verticalAlign: 'middle',
+                      fontSize: 12,
+                      fontWeight: 500,
+                      color: 'inherit',
+                      background: fillBg || 'rgba(15, 23, 42, 0.06)',
+                      border: `1px solid ${borderColor || 'rgba(15, 23, 42, 0.12)'}`,
+                    }}
+                  >
+                    {firstThumb && (
+                      <img
+                        src={buildJdThumbImageUrl(firstThumb)}
+                        alt=""
+                        style={{
+                          width: 16,
+                          height: 16,
+                          borderRadius: 3,
+                          objectFit: refMeta?.isLineDraft ? 'contain' : 'cover',
+                          background: refMeta?.isLineDraft
+                            ? '#ffffff'
+                            : undefined,
+                          filter: refMeta?.isLineDraft
+                            ? 'contrast(1.35)'
+                            : undefined,
+                          display: 'block',
+                          flexShrink: 0,
+                        }}
+                      />
+                    )}
+                    <span>
+                      图片 {refNo}
+                      {refMeta?.quadLabel ? `·${refMeta.quadLabel}` : ''}
+                    </span>
+                  </span>
+                </Tooltip>
+              );
+            }
             return (
               <span
                 key={`ref-${partKey}`}
@@ -130,6 +343,271 @@ function renderFormattedPromptContent(
   });
 }
 
+interface CleanPromptTheme {
+  textColor: string;
+  secondaryTextColor: string;
+  tagBg: string;
+  blockBg: string;
+  cardBg: string;
+  borderColor: string;
+  primaryBorderColor: string;
+}
+
+const PROMPT_READER_FONT_FAMILY =
+  '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif';
+
+function renderInlineWithRefs(
+  text: string,
+  keyPrefix: string,
+  cleanRefMap: Map<number, CleanRefThumbItem>,
+  themePalette: CleanPromptTheme,
+): React.ReactNode {
+  const parts = text.split(/(@图\d+)/g);
+  const seenParts = new Map<string, number>();
+  return parts.map((part) => {
+    const pCount = (seenParts.get(part) || 0) + 1;
+    seenParts.set(part, pCount);
+    const partKey = `${keyPrefix}-${part}-${pCount}`;
+    const refMatch = part.match(/^@图(\d+)$/);
+    if (refMatch) {
+      const refNo = Number(refMatch[1]);
+      const refMeta = cleanRefMap.get(refNo);
+      const firstThumb = refMeta?.urls?.[0];
+      return (
+        <Tooltip
+          key={`ref-${partKey}`}
+          title={refMeta ? `图片 ${refNo} · ${refMeta.label}` : `图片 ${refNo}`}
+        >
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              padding: firstThumb ? '1px 8px 1px 4px' : '1px 7px',
+              margin: '0 3px',
+              borderRadius: 6,
+              verticalAlign: 'middle',
+              fontSize: 12.5,
+              lineHeight: '20px',
+              fontWeight: 500,
+              color: themePalette.textColor,
+              background: themePalette.cardBg,
+              border: `1px solid ${themePalette.borderColor}`,
+              boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04)',
+            }}
+          >
+            {firstThumb && (
+              <img
+                src={buildJdThumbImageUrl(firstThumb)}
+                alt=""
+                style={{
+                  width: 16,
+                  height: 16,
+                  borderRadius: 4,
+                  objectFit: refMeta?.isLineDraft ? 'contain' : 'cover',
+                  background: refMeta?.isLineDraft ? '#ffffff' : undefined,
+                  filter: refMeta?.isLineDraft ? 'contrast(1.35)' : undefined,
+                  display: 'block',
+                  flexShrink: 0,
+                }}
+              />
+            )}
+            <span>
+              图片 {refNo}
+              {refMeta?.quadLabel ? `·${refMeta.quadLabel}` : ''}
+            </span>
+          </span>
+        </Tooltip>
+      );
+    }
+    return <React.Fragment key={`txt-${partKey}`}>{part}</React.Fragment>;
+  });
+}
+
+function renderCleanPromptDocument(
+  rawText: string,
+  cleanRefMap: Map<number, CleanRefThumbItem>,
+  themePalette: CleanPromptTheme,
+) {
+  const normalized = (rawText || '')
+    .replace(/<Picture\s*(\d+)>/gi, '@图$1')
+    .trim();
+  if (!normalized) {
+    return (
+      <Text type="secondary" style={{ fontSize: 13 }}>
+        （暂无可展示的 Prompt
+        原文，可点击右上角「预演调试」实时生成或重新生成本槽位）
+      </Text>
+    );
+  }
+
+  const rawLines = normalized.split('\n');
+  const segments: string[] = [];
+  for (const line of rawLines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const subParagraphs = trimmed
+      .replace(/([；;。])\s*(?=【[^】]{2,28}】[：:])/g, '$1\n')
+      .replace(
+        /([。；;])\s*(?=(?:机位焦段规则|光影色温规则)[^：:\n]{0,24}[：:])/g,
+        '$1\n',
+      )
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const sub of subParagraphs) {
+      segments.push(sub);
+    }
+  }
+
+  const seenSegments = new Map<string, number>();
+
+  return (
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 10,
+        fontFamily: PROMPT_READER_FONT_FAMILY,
+        fontSize: 13.5,
+        lineHeight: 1.85,
+        letterSpacing: '0.012em',
+        fontWeight: 400,
+        color: themePalette.secondaryTextColor,
+        wordBreak: 'break-word',
+      }}
+    >
+      {segments.map((seg) => {
+        const count = (seenSegments.get(seg) || 0) + 1;
+        seenSegments.set(seg, count);
+        const segKey = `${seg.slice(0, 24)}-${count}`;
+
+        const pureHeaderMatch = seg.match(/^【([^】]+)】$/);
+        if (pureHeaderMatch) {
+          return (
+            <div
+              key={`hdr-only-${segKey}`}
+              style={{
+                marginTop: 4,
+                fontSize: 13.5,
+                fontWeight: 600,
+                color: themePalette.textColor,
+              }}
+            >
+              {pureHeaderMatch[1]}
+            </div>
+          );
+        }
+
+        const moduleMatch = seg.match(/^【([^】]{2,28})】[：:]\s*(.+)$/);
+        if (moduleMatch) {
+          const [, headerTitle, restBody] = moduleMatch;
+          return (
+            <div key={`mod-${segKey}`}>
+              <span
+                style={{
+                  display: 'inline-block',
+                  padding: '1px 8px',
+                  marginRight: 8,
+                  borderRadius: 6,
+                  background: themePalette.tagBg,
+                  color: themePalette.textColor,
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  lineHeight: '21px',
+                  verticalAlign: 'baseline',
+                }}
+              >
+                {headerTitle}
+              </span>
+              {renderInlineWithRefs(
+                restBody,
+                segKey,
+                cleanRefMap,
+                themePalette,
+              )}
+            </div>
+          );
+        }
+
+        const shotMatch = seg.match(/^([1-4][.、]\s*[^：:\n]{2,120}[：:])\s*(.+)$/);
+        if (shotMatch) {
+          const [, shotHeader, shotBody] = shotMatch;
+          return (
+            <div
+              key={`shot-${segKey}`}
+              style={{
+                padding: '9px 12px',
+                borderRadius: 8,
+                background: themePalette.blockBg,
+                borderLeft: `3px solid ${themePalette.primaryBorderColor}`,
+              }}
+            >
+              <strong
+                style={{
+                  fontWeight: 600,
+                  color: themePalette.textColor,
+                  marginRight: 4,
+                }}
+              >
+                {shotHeader}
+              </strong>
+              {renderInlineWithRefs(
+                shotBody,
+                segKey,
+                cleanRefMap,
+                themePalette,
+              )}
+            </div>
+          );
+        }
+
+        const leadRuleMatch = seg.match(
+          /^((?:机位焦段规则|光影色温规则|最终成片要求)[^：:\n]{0,28}[：:])\s*(.+)$/,
+        );
+        if (leadRuleMatch) {
+          const [, lead, rest] = leadRuleMatch;
+          return (
+            <div key={`rule-${segKey}`}>
+              <strong
+                style={{
+                  fontWeight: 600,
+                  color: themePalette.textColor,
+                  marginRight: 4,
+                }}
+              >
+                {lead}
+              </strong>
+              {renderInlineWithRefs(rest, segKey, cleanRefMap, themePalette)}
+            </div>
+          );
+        }
+
+        if (/^四格分镜严格对应.+[：:]$/.test(seg)) {
+          return (
+            <div
+              key={`shot-lead-${segKey}`}
+              style={{
+                fontWeight: 600,
+                color: themePalette.textColor,
+                marginTop: 4,
+              }}
+            >
+              {renderInlineWithRefs(seg, segKey, cleanRefMap, themePalette)}
+            </div>
+          );
+        }
+
+        return (
+          <div key={`p-${segKey}`}>
+            {renderInlineWithRefs(seg, segKey, cleanRefMap, themePalette)}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /**
  * 右栏宽屏「AI 编排提示词」工作台卡片：
  * 承接原本拥挤在左栏底部的 Prompt 检视区，置于右侧正文下方填补视觉留白，
@@ -143,6 +621,8 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
   slotIndex,
   postMode = 'grid',
   envMode = 'multi_angle',
+  multiviewUrl,
+  cleanTraceMode = false,
   orchestrateTriggered = true,
   onTriggerOrchestrate,
   onOpenPromptPreview,
@@ -366,7 +846,10 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
   ).trim();
 
   const effectiveTab =
-    !hasSingleShots && activeTab.startsWith('shot_') ? 'grid' : activeTab;
+    (!hasSingleShots && activeTab.startsWith('shot_')) ||
+    (activeTab === 'master' && !gridMasterUrl)
+      ? 'grid'
+      : activeTab;
 
   const activeShot = useMemo(() => {
     const match = effectiveTab.match(/^shot_(\d)$/);
@@ -385,18 +868,21 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
     ];
     let nextIdx = 2;
     if (effectiveTab === 'grid') {
-      if (shotsPlan.some((s) => Boolean(s.poseUrl))) {
+      const hasPoses = shotsPlan.some((s) => Boolean(s.poseUrl));
+      if (hasPoses) {
         list.push({
-          tag: `@图${nextIdx}`,
-          label: isObjectMode ? '2×2 构图线稿' : '2×2 动作线稿',
+          tag: `@图${nextIdx}～@图${nextIdx + 3}`,
+          label: isObjectMode
+            ? '构图线稿 (左上/右上/左下/右下)'
+            : '动作线稿 (左上/右上/左下/右下)',
           color: 'purple',
         });
-        nextIdx += 1;
+        nextIdx += 4;
       }
-      if (envUrl) {
+      if (envUrl || shotsPlan.some((s) => Boolean(s.zoomedEnvUrl || s.envUrl))) {
         list.push({
-          tag: `@图${nextIdx}`,
-          label: `2×2 ${envTitle}`,
+          tag: `@图${nextIdx}～@图${nextIdx + 3}`,
+          label: `${envTitle} (左上/右上/左下/右下)`,
           color: 'green',
         });
       }
@@ -481,7 +967,18 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
       return `${refLines}\n\n（当前历史/手工稿件未记录完整文案生成 Prompt，点击「重生成本槽位」可按最新 Skill 规范重新落盘记录。）`;
     }
     if (effectiveTab === 'grid') {
-      return gridPrompt;
+      const has4Poses =
+        shotsPlan.slice(0, 4).filter((s) => Boolean(s.recomposedPoseUrl || s.poseUrl))
+          .length === 4;
+      const hasEnvs =
+        Boolean(envUrl) ||
+        shotsPlan.some((s) => Boolean(s.zoomedEnvUrl || s.envUrl));
+      return upgradeLegacyGridPromptTo9Ref(
+        gridPrompt,
+        has4Poses,
+        hasEnvs,
+        isObjectMode,
+      );
     }
     return activeShot?.prompt || gridPrompt;
   }, [
@@ -525,6 +1022,200 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
     }
   };
 
+  const resolvedMultiviewUrl = (
+    multiviewUrl ||
+    data?.multiviewUrl ||
+    data?.multiview_url ||
+    ''
+  ).trim();
+
+  const cleanRefGroups = useMemo<CleanRefGroupItem[]>(() => {
+    const groups: CleanRefGroupItem[] = [
+      {
+        key: 'multiview',
+        title: '1 · 商品多视图',
+        layout: 'single',
+        items: [
+          {
+            index: 1,
+            label: '商品多视图',
+            urls: resolvedMultiviewUrl ? [resolvedMultiviewUrl] : [],
+          },
+        ],
+      },
+    ];
+    let nextIdx = 2;
+    if (effectiveTab === 'grid') {
+      const poseUrls = shotsPlan
+        .slice(0, 4)
+        .map((s) => (s.recomposedPoseUrl || s.poseUrl || '').trim())
+        .filter(Boolean);
+      const poseLabel = isObjectMode ? '构图线稿' : '动作线稿';
+      if (poseUrls.length >= 4) {
+        const startIdx = nextIdx;
+        groups.push({
+          key: 'pose_quad',
+          title: `${startIdx}～${startIdx + 3} · ${poseLabel}（2×2 左上→右下）`,
+          layout: 'quad_2x2',
+          isLineDraft: true,
+          items: poseUrls.slice(0, 4).map((url, qIdx) => ({
+            index: startIdx + qIdx,
+            label: `${poseLabel}·${QUAD_ORDER_LABELS[qIdx]}`,
+            quadLabel: QUAD_ORDER_LABELS[qIdx],
+            isLineDraft: true,
+            urls: [url],
+          })),
+        });
+        nextIdx += 4;
+      } else if (poseUrls.length > 0) {
+        groups.push({
+          key: 'pose_single',
+          title: `${nextIdx} · ${poseLabel}`,
+          layout: 'single',
+          isLineDraft: true,
+          items: [
+            {
+              index: nextIdx,
+              label: poseLabel,
+              isLineDraft: true,
+              urls: poseUrls,
+            },
+          ],
+        });
+        nextIdx += 1;
+      }
+
+      const rawZoomed = shotsPlan
+        .slice(0, 4)
+        .map((s) => (s.zoomedEnvUrl || s.envUrl || envUrl || '').trim());
+      const nonEmptyEnvs = rawZoomed.filter(Boolean);
+      if (nonEmptyEnvs.length > 0) {
+        const envFour =
+          rawZoomed.length >= 4 && nonEmptyEnvs.length >= 4
+            ? rawZoomed.slice(0, 4)
+            : [0, 1, 2, 3].map(
+                (qIdx) => rawZoomed[qIdx] || nonEmptyEnvs[qIdx % nonEmptyEnvs.length],
+              );
+        const envStart = nextIdx;
+        groups.push({
+          key: 'env_quad',
+          title: `${envStart}～${envStart + 3} · ${envTitle}（2×2 左上→右下）`,
+          layout: 'quad_2x2',
+          items: envFour.map((url, qIdx) => ({
+            index: envStart + qIdx,
+            label: `${envTitle}·${QUAD_ORDER_LABELS[qIdx]}`,
+            quadLabel: QUAD_ORDER_LABELS[qIdx],
+            urls: [url],
+          })),
+        });
+      }
+      return groups;
+    }
+
+    const refSrc = (activeShot?.personaRefSource || '').trim();
+    const isStageAOrigin = refSrc === 'stage_a_live_origin';
+    if (
+      !isObjectMode &&
+      activeShot?.includePersonaRef &&
+      !isStageAOrigin &&
+      effectivePersonaAnchorUrl
+    ) {
+      groups.push({
+        key: 'persona_anchor',
+        title: `${nextIdx} · 素人头肩锁脸`,
+        layout: 'single',
+        items: [
+          {
+            index: nextIdx,
+            label: '素人头肩锁脸',
+            urls: [effectivePersonaAnchorUrl],
+          },
+        ],
+      });
+      nextIdx += 1;
+    }
+    const shotPoseUrl = (
+      activeShot?.recomposedPoseUrl ||
+      activeShot?.poseUrl ||
+      ''
+    ).trim();
+    if (shotPoseUrl) {
+      const shotPoseLabel = isObjectMode ? '静物构图稿' : '动作线稿';
+      groups.push({
+        key: 'shot_pose',
+        title: `${nextIdx} · ${shotPoseLabel}`,
+        layout: 'single',
+        isLineDraft: true,
+        items: [
+          {
+            index: nextIdx,
+            label: shotPoseLabel,
+            isLineDraft: true,
+            urls: [shotPoseUrl],
+          },
+        ],
+      });
+      nextIdx += 1;
+    }
+    const shotEnvUrl = (
+      activeShot?.zoomedEnvUrl ||
+      activeShot?.envUrl ||
+      envUrl
+    ).trim();
+    if (shotEnvUrl) {
+      groups.push({
+        key: 'shot_env',
+        title: `${nextIdx} · ${envTitle}`,
+        layout: 'single',
+        items: [
+          {
+            index: nextIdx,
+            label: envTitle,
+            urls: [shotEnvUrl],
+          },
+        ],
+      });
+    }
+    return groups;
+  }, [
+    resolvedMultiviewUrl,
+    effectiveTab,
+    shotsPlan,
+    isObjectMode,
+    envUrl,
+    envTitle,
+    activeShot,
+    effectivePersonaAnchorUrl,
+  ]);
+
+  const cleanRefThumbs = useMemo<CleanRefThumbItem[]>(() => {
+    const out: CleanRefThumbItem[] = [];
+    for (const grp of cleanRefGroups) {
+      for (const item of grp.items) {
+        out.push(item);
+      }
+    }
+    return out;
+  }, [cleanRefGroups]);
+
+  const cleanRefMap = useMemo(() => {
+    const map = new Map<number, CleanRefThumbItem>();
+    for (const item of cleanRefThumbs) {
+      map.set(item.index, item);
+    }
+    return map;
+  }, [cleanRefThumbs]);
+
+  const cleanPreviewUrls = useMemo(() => {
+    const urls: string[] = [];
+    for (const item of cleanRefThumbs) {
+      for (const u of item.urls) {
+        if (u && !urls.includes(u)) urls.push(u);
+      }
+    }
+    return urls;
+  }, [cleanRefThumbs]);
+
   if (!skuId && !contentId) {
     return null;
   }
@@ -541,6 +1232,334 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
         { label: '4K 四宫格提示词', value: 'grid' },
         { label: '文案提示词', value: 'copy' },
       ];
+
+  if (cleanTraceMode) {
+    const visibleRefGroups =
+      effectiveTab === 'copy' || effectiveTab === 'master'
+        ? []
+        : cleanRefGroups;
+    const contentCharCount = activeContent.replace(/\s+/g, '').length;
+    const cleanTabOptions = hasSingleShots
+      ? [
+          { label: '镜头 1', value: 'shot_1' },
+          { label: '镜头 2', value: 'shot_2' },
+          { label: '镜头 3', value: 'shot_3' },
+          { label: '镜头 4', value: 'shot_4' },
+          { label: '文案提示词', value: 'copy' },
+        ]
+      : [
+          { label: '四宫格提示词', value: 'grid' },
+          { label: '文案提示词', value: 'copy' },
+        ];
+    if (gridMasterUrl) {
+      cleanTabOptions.push({ label: '4K 生成母版', value: 'master' });
+    }
+
+    return (
+      <div
+        data-testid="right-prompt-workspace-card"
+        style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+      >
+        <Flex justify="space-between" align="center" wrap="wrap" gap={10}>
+          {effectiveTab === 'master' ? (
+            <Space size={6} align="center">
+              <Text strong style={{ fontSize: 13, color: token.colorText }}>
+                切图前 2×2 四宫格生成母版
+              </Text>
+              {gridMasterSize && (
+                <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>
+                  {gridMasterSize}
+                </Tag>
+              )}
+            </Space>
+          ) : effectiveTab === 'copy' ? (
+            <Text strong style={{ fontSize: 13, color: token.colorText }}>
+              种草图文文案生成提示词
+            </Text>
+          ) : (
+            <Text strong style={{ fontSize: 13, color: token.colorText }}>
+              {effectiveTab === 'grid'
+                ? '四宫格生图提示词与输入参考素材'
+                : '单镜生图提示词与输入参考素材'}
+            </Text>
+          )}
+
+          <Space size={6} wrap>
+            {!isAwaitingOrchestrate && !mmMeta.skipped && (
+              <Segmented
+                size="small"
+                value={effectiveTab}
+                onChange={(val) => setActiveTab(String(val))}
+                options={cleanTabOptions}
+              />
+            )}
+            {effectiveTab !== 'master' && !isAwaitingOrchestrate && (
+              <Button
+                size="small"
+                icon={<CopyOutlined />}
+                disabled={!activeContent}
+                onClick={() => void handleCopyCurrent()}
+              >
+                复制
+              </Button>
+            )}
+          </Space>
+        </Flex>
+
+        {visibleRefGroups.length > 0 && (() => {
+          const hasAnyQuadGroup = visibleRefGroups.some(
+            (g) => g.layout === 'quad_2x2' && g.items.length === 4,
+          );
+          const groupTargetH = hasAnyQuadGroup ? 132 : 80;
+          const multiviewW = Math.round((groupTargetH * 16) / 9);
+          const singleW = Math.round((groupTargetH * 3) / 4);
+          return (
+            <JdImagePreviewGroup rawUrls={cleanPreviewUrls}>
+              <Flex gap={12} wrap="wrap" align="center">
+                {visibleRefGroups.map((group) => {
+                  const isLineDraft = Boolean(group.isLineDraft);
+                  const isQuadGroup =
+                    group.layout === 'quad_2x2' && group.items.length === 4;
+                  if (isQuadGroup) {
+                    return (
+                      <div
+                        key={group.key}
+                        title={group.title}
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(2, 48px)',
+                          gap: 4,
+                          flexShrink: 0,
+                        }}
+                      >
+                        {group.items.map((item) => {
+                          const thumbUrl = item.urls[0] || '';
+                          return (
+                            <div
+                              key={`clean-ref-quad-${item.index}`}
+                              style={{
+                                position: 'relative',
+                                width: 48,
+                                height: 64,
+                                borderRadius: 6,
+                                overflow: 'hidden',
+                                background: thumbUrl
+                                  ? '#ffffff'
+                                  : token.colorFillQuaternary,
+                              }}
+                            >
+                              {thumbUrl ? (
+                                <JdGridPreviewImage
+                                  rawUrl={thumbUrl}
+                                  priority="low"
+                                  alt={item.label}
+                                  width="100%"
+                                  height="100%"
+                                  style={{
+                                    objectFit: isLineDraft
+                                      ? 'contain'
+                                      : 'cover',
+                                    background: '#ffffff',
+                                    filter: isLineDraft
+                                      ? 'contrast(1.35)'
+                                      : undefined,
+                                  }}
+                                />
+                              ) : (
+                                <Flex
+                                  align="center"
+                                  justify="center"
+                                  style={{
+                                    width: '100%',
+                                    height: '100%',
+                                    fontSize: 11,
+                                    color: token.colorTextTertiary,
+                                  }}
+                                >
+                                  图{item.index}
+                                </Flex>
+                              )}
+                              <span
+                                style={{
+                                  position: 'absolute',
+                                  top: 3,
+                                  left: 3,
+                                  width: 15,
+                                  height: 15,
+                                  borderRadius: 999,
+                                  background: 'rgba(15, 23, 42, 0.72)',
+                                  color: '#ffffff',
+                                  fontSize: 9.5,
+                                  fontWeight: 600,
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  pointerEvents: 'none',
+                                }}
+                              >
+                                {item.index}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  }
+                  return (
+                    <Flex
+                      key={group.key}
+                      title={group.title}
+                      gap={8}
+                      align="center"
+                    >
+                      {group.items.map((item) => {
+                        const thumbUrl = item.urls[0] || '';
+                        const isMultiview = item.index === 1;
+                        return (
+                          <div
+                            key={`clean-ref-single-${item.index}`}
+                            style={{
+                              position: 'relative',
+                              width: isMultiview ? multiviewW : singleW,
+                              height: groupTargetH,
+                              borderRadius: 6,
+                              overflow: 'hidden',
+                              background: thumbUrl
+                                ? '#ffffff'
+                                : token.colorFillQuaternary,
+                              flexShrink: 0,
+                            }}
+                          >
+                            {thumbUrl ? (
+                              <JdGridPreviewImage
+                                rawUrl={thumbUrl}
+                                priority="low"
+                                alt={item.label}
+                                width="100%"
+                                height="100%"
+                                style={{
+                                  objectFit:
+                                    isMultiview || isLineDraft
+                                      ? 'contain'
+                                      : 'cover',
+                                  background: '#ffffff',
+                                  filter: isLineDraft
+                                    ? 'contrast(1.35)'
+                                    : undefined,
+                                }}
+                              />
+                            ) : (
+                              <Flex
+                                align="center"
+                                justify="center"
+                                style={{
+                                  width: '100%',
+                                  height: '100%',
+                                  fontSize: 11,
+                                  color: token.colorTextTertiary,
+                                }}
+                              >
+                                图{item.index}
+                              </Flex>
+                            )}
+                            <span
+                              style={{
+                                position: 'absolute',
+                                top: 4,
+                                left: 4,
+                                width: 16,
+                                height: 16,
+                                borderRadius: 999,
+                                background: 'rgba(15, 23, 42, 0.72)',
+                                color: '#ffffff',
+                                fontSize: 10,
+                                fontWeight: 600,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                pointerEvents: 'none',
+                              }}
+                            >
+                              {item.index}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </Flex>
+                  );
+                })}
+              </Flex>
+            </JdImagePreviewGroup>
+          );
+        })()}
+
+        {isLoading ? (
+          <Skeleton active paragraph={{ rows: 6 }} title={false} />
+        ) : effectiveTab === 'master' && gridMasterUrl ? (
+          <div
+            data-testid="right-prompt-master-box"
+            style={{
+              padding: 16,
+              borderRadius: 12,
+              border: `1px solid ${token.colorBorderSecondary}`,
+              background: token.colorFillQuaternary,
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 10,
+            }}
+          >
+            <Image
+              src={buildJdImageUrl(gridMasterUrl)}
+              fallback={JD_IMAGE_FALLBACK_DATA_URI}
+              alt="4K 四宫格生成母版"
+              style={{
+                maxHeight: 'calc(100vh - 220px)',
+                maxWidth: '100%',
+                width: 'auto',
+                borderRadius: 10,
+                objectFit: 'contain',
+                display: 'block',
+                boxShadow: '0 4px 20px rgba(15, 23, 42, 0.08)',
+              }}
+            />
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              点击母版图片可全屏 1:1 放大检视画面接缝与细节
+            </Text>
+          </div>
+        ) : (
+          <div
+            data-testid="right-prompt-content-box"
+            style={{
+              padding: '18px 20px',
+              borderRadius: 12,
+              border: `1px solid ${token.colorBorderSecondary}`,
+              background: token.colorBgContainer,
+              color: token.colorText,
+            }}
+          >
+            {renderCleanPromptDocument(activeContent, cleanRefMap, {
+              textColor: token.colorText,
+              secondaryTextColor: token.colorTextSecondary,
+              tagBg: token.colorFillTertiary,
+              blockBg: token.colorFillQuaternary,
+              cardBg: token.colorBgContainer,
+              borderColor: token.colorBorderSecondary,
+              primaryBorderColor: token.colorPrimaryBorder,
+            })}
+            <Flex justify="flex-end" style={{ marginTop: 14 }}>
+              <Text
+                type="secondary"
+                style={{ fontSize: 11.5, fontVariantNumeric: 'tabular-nums' }}
+              >
+                总字数 {contentCharCount}
+              </Text>
+            </Flex>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div

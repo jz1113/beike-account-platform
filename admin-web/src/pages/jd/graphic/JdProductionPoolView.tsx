@@ -3,15 +3,11 @@ import {
   CheckCircleOutlined,
   CopyOutlined,
   DownloadOutlined,
-  LayoutOutlined,
   LinkOutlined,
   LoadingOutlined,
-  PictureOutlined,
   ReloadOutlined,
-  RobotOutlined,
   SearchOutlined,
   StopOutlined,
-  ThunderboltOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons';
 import {
@@ -21,7 +17,6 @@ import {
 } from '@tanstack/react-query';
 import { history, useAccess, useSearchParams } from '@umijs/max';
 import {
-  Alert,
   App,
   Badge,
   Button,
@@ -32,14 +27,11 @@ import {
   Flex,
   Image,
   Input,
-  Modal,
-  Progress,
   Row,
   Segmented,
   Select,
   Space,
   Spin,
-  Steps,
   Table,
   Tag,
   Tooltip,
@@ -50,29 +42,25 @@ import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FilterTabs } from '@/components/FilterTabs';
 import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
-import { downloadWithAuth } from '@/services/manage/transport';
 import type {
   JdFilterJobStatus,
   JdMultiviewJobStatus,
   JdSkuPoolItem,
 } from '@/services/manage/types';
-import {
-  JdBatchMultiviewModal,
-  JdMultiviewJobBanner,
-} from './JdBatchMultiviewModal';
 import { partitionCollectedImages } from './JdGraphicSplitView';
 import {
   buildJdThumbImageUrl,
   JD_IMAGE_FALLBACK_DATA_URI,
   JdThumb,
+  preloadJdPostImages,
   preloadJdSkuImages,
 } from './JdSafeImage';
-import { JdVisualAssetLibraryDrawer } from './JdVisualAssetLibraryDrawer';
 import {
   buildJdProductionFilterMeta,
   computeJdProductionTrackCounts,
   filterJdProductionItemsByFacets,
   filterJdProductionItemsByTrack,
+  isJdSkuActivelyProducing,
   type ProductionTrackKey,
   resolveJdProductionBarColor,
   resolveJdProductionCardStatusMeta,
@@ -230,40 +218,9 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
     return ps === 48 || ps === 96 ? ps : 24;
   });
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
-  const [autoModalOpen, setAutoModalOpen] = useState(false);
-  const [autoBatchMode, setAutoBatchMode] = useState<'grid' | 'single'>('grid');
-  const [autoBatchState, setAutoBatchState] = useState<{
-    running: boolean;
-    stopRequested: boolean;
-    total: number;
-    done: number;
-    succeeded: number;
-    skipped: number;
-    failed: number;
-    currentLabel: string;
-    failures: Array<{ skuId: string; slotIndex: number; error: string }>;
-  }>({
-    running: false,
-    stopRequested: false,
-    total: 0,
-    done: 0,
-    succeeded: 0,
-    skipped: 0,
-    failed: 0,
-    currentLabel: '',
-    failures: [],
-  });
-  const autoBatchStopRef = useRef(false);
-  const unmountedRef = useRef(false);
-  useEffect(() => {
-    unmountedRef.current = false;
-    return () => {
-      unmountedRef.current = true;
-      autoBatchStopRef.current = true;
-    };
-  }, []);
-  const [multiviewModalOpen, setMultiviewModalOpen] = useState(false);
-  const [assetLibOpen, setAssetLibOpen] = useState(false);
+  const [exportingTable, setExportingTable] = useState(false);
+  const [enqueuingAuto, setEnqueuingAuto] = useState(false);
+  const [stoppingAuto, setStoppingAuto] = useState(false);
   const prevFilterDoneRef = useRef<number>(0);
   const prevFilterRunningRef = useRef<boolean>(false);
   const prevMultiviewDoneRef = useRef<number>(0);
@@ -318,12 +275,12 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
     queryKey: ['jd-graphic-skus', 'production', queryParams],
     queryFn: () => jdApi.listJdSkus(queryParams),
     placeholderData: keepPreviousData,
-  });
-
-  const { data: aiStatus } = useQuery({
-    queryKey: ['jd-graphic-ai-status'],
-    queryFn: () => jdApi.getJdAiStatus(),
-    enabled: autoModalOpen,
+    refetchInterval: (q) =>
+      q.state.data?.items?.some(
+        (it) => it.autoProducing || it.multiview?.status === 'generating',
+      )
+        ? 3000
+        : false,
   });
 
   const { data: filterJob } = useQuery<JdFilterJobStatus>({
@@ -332,12 +289,11 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
     refetchInterval: (q) => (q.state.data?.running ? 2000 : false),
   });
 
-  const { data: multiviewJob, refetch: refetchMultiviewJob } =
-    useQuery<JdMultiviewJobStatus>({
-      queryKey: ['jd-graphic-multiview-job'],
-      queryFn: () => jdApi.getJdMultiviewJob(),
-      refetchInterval: (q) => (q.state.data?.running ? 2000 : false),
-    });
+  const { data: multiviewJob } = useQuery<JdMultiviewJobStatus>({
+    queryKey: ['jd-graphic-multiview-job'],
+    queryFn: () => jdApi.getJdMultiviewJob(),
+    refetchInterval: (q) => (q.state.data?.running ? 2000 : false),
+  });
 
   useEffect(() => {
     if (!filterJob) return;
@@ -361,16 +317,6 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
     prevMultiviewDoneRef.current = multiviewJob.done;
     prevMultiviewRunningRef.current = multiviewJob.running;
   }, [multiviewJob, refetch]);
-
-  const handleStopMultiviewJob = async () => {
-    try {
-      await jdApi.stopJdMultiviewJob();
-      message.info('已请求停止批量生成多视图');
-      await refetchMultiviewJob();
-    } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '停止多视图任务失败');
-    }
-  };
 
   const allReadyItems = poolData?.items || [];
   const summary = poolData?.summary;
@@ -491,10 +437,25 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
     }
   };
 
+  const goToAuditSku = (r: JdSkuPoolItem) => {
+    for (const p of r.items || []) {
+      preloadJdPostImages(p, { priority: 'high' });
+    }
+    const qs = new URLSearchParams({
+      from: 'production',
+      skuPoolId: String(r.id),
+      skuId: r.skuId,
+    });
+    history.push(`/jd/graphic/audit?${qs.toString()}`);
+  };
+
   const goToDetail = (skuPoolId: number, item?: JdSkuPoolItem) => {
     const targetItem = item || filteredItems.find((it) => it.id === skuPoolId);
     if (targetItem) {
-      preloadJdSkuImages(targetItem, { includeFull: true, priority: 'high' });
+      for (const p of targetItem.items || []) {
+        preloadJdPostImages(p, { priority: 'high' });
+      }
+      preloadJdSkuImages(targetItem, { includeFull: false, priority: 'low' });
     }
     const qs = new URLSearchParams({
       id: String(skuPoolId),
@@ -504,176 +465,102 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
     history.push(`/jd/graphic/detail?${qs.toString()}`);
   };
 
-  // 计算自动化制作预览范围（优先已勾选，其次当前列表全部未满额项）
-  const autoPreviewStats = useMemo(() => {
-    const selectedSet = new Set(selectedRowKeys.map(Number));
-    const basePool =
-      selectedSet.size > 0
-        ? filteredItems.filter((r) => selectedSet.has(r.id))
-        : filteredItems;
-    const pendingTargets = basePool.filter(
-      (r) => r.producedCount < Math.max(1, r.maxCount || 1),
-    );
-    let remainingSlots = 0;
-    const byCluster: Record<
-      string,
-      { label: string; skus: number; slots: number }
-    > = {};
-    for (const r of pendingTargets) {
-      const rem = Math.max(0, (r.maxCount || 1) - r.producedCount);
-      remainingSlots += rem;
-      const key = r.skillCluster || 'other';
-      const label = r.skillClusterLabel || '未归类';
-      if (!byCluster[key]) {
-        byCluster[key] = { label, skus: 0, slots: 0 };
-      }
-      byCluster[key].skus += 1;
-      byCluster[key].slots += rem;
-    }
-    return {
-      isSelected: selectedSet.size > 0,
-      selectedCount: selectedSet.size,
-      targetSkuCount: pendingTargets.length,
-      remainingSlots,
-      pendingTargets,
-      clusterBreakdown: Object.values(byCluster).sort(
-        (a, b) => b.slots - a.slots,
-      ),
-    };
-  }, [filteredItems, selectedRowKeys]);
-
-  const handleStopAutoBatch = () => {
-    if (!autoBatchState.running) return;
-    autoBatchStopRef.current = true;
-    setAutoBatchState((prev) => ({ ...prev, stopRequested: true }));
-    message.info('已请求停止批量自动制作，等待当前槽位执行完成后停止');
-  };
-
-  const handleStartAutoBatch = async () => {
-    if (autoBatchState.running) return;
-    const tasks: Array<{
-      skuPoolId: number;
-      skuId: string;
-      title: string;
-      slotIndex: number;
-    }> = [];
-    for (const r of autoPreviewStats.pendingTargets) {
-      const maxSlots = Math.min(5, Math.max(1, r.maxCount || 1));
-      const usedSlots = new Set(
-        (r.items || [])
-          .map((it) => it.slotIndex)
-          .filter((s): s is number => typeof s === 'number' && s >= 1 && s <= 5),
-      );
-      const missingSlots: number[] = [];
-      for (let s = 1; s <= maxSlots; s += 1) {
-        if (!usedSlots.has(s)) missingSlots.push(s);
-      }
-      if (missingSlots.length === 0) {
-        continue;
-      }
-      const needCount = Math.max(0, maxSlots - r.producedCount);
-      const slotsToRun =
-        needCount > 0 ? missingSlots.slice(0, needCount) : missingSlots;
-      for (const slotIndex of slotsToRun) {
-        tasks.push({
-          skuPoolId: r.id,
-          skuId: r.skuId,
-          title: r.collectedTitle || r.skuName,
-          slotIndex,
-        });
-      }
-    }
-    if (tasks.length === 0) {
-      message.warning('当前队列暂无待生成的空余槽位');
+  const handleEnqueueRetry = async () => {
+    if (enqueuingAuto) return;
+    const selectedIds = selectedRowKeys
+      .map((k) => Number(k))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    const targetIds =
+      selectedIds.length > 0 ? selectedIds : filteredItems.map((it) => it.id);
+    if (targetIds.length === 0) {
+      message.warning('当前暂无需要重试或补做的商品');
       return;
     }
-
-    autoBatchStopRef.current = false;
-    setAutoBatchState({
-      running: true,
-      stopRequested: false,
-      total: tasks.length,
-      done: 0,
-      succeeded: 0,
-      skipped: 0,
-      failed: 0,
-      currentLabel: '',
-      failures: [],
-    });
-
-    let succeeded = 0;
-    let skipped = 0;
-    let failed = 0;
-    let done = 0;
-
-    for (const task of tasks) {
-      if (autoBatchStopRef.current || unmountedRef.current) {
-        break;
+    setEnqueuingAuto(true);
+    try {
+      const res = await jdApi.enqueueJdGraphicAutoProduce(targetIds);
+      setSelectedRowKeys([]);
+      if (res.enqueued > 0) {
+        message.success(`已将 ${res.enqueued} 个商品排入后台自动制作队列`);
+      } else if (res.alreadyRunning > 0) {
+        message.info(`所选商品中有 ${res.alreadyRunning} 个已在后台制作中`);
+      } else {
+        message.info('当前选定商品暂无待补做或可重做的槽位');
       }
-      setAutoBatchState((prev) => ({
-        ...prev,
-        currentLabel: `${task.skuId} · 槽位 ${task.slotIndex}（${task.title}）`,
-      }));
-      try {
-        const res = await jdApi.generateJdAutoPost(task.skuPoolId, {
-          slotIndex: task.slotIndex,
-          autoBuildMultiview: true,
-          aspectRatio: '3:4',
-          mode: autoBatchMode,
-          envMode: 'multi_angle',
-        });
-        if (unmountedRef.current) break;
-        if (res.skipped) {
-          skipped += 1;
-        } else {
-          succeeded += 1;
-        }
-      } catch (err) {
-        if (unmountedRef.current) break;
-        failed += 1;
-        const errMsg = err instanceof Error ? err.message : '生成失败';
-        setAutoBatchState((prev) => ({
-          ...prev,
-          failures: [
-            ...prev.failures,
-            { skuId: task.skuId, slotIndex: task.slotIndex, error: errMsg },
-          ],
-        }));
-      }
-      done += 1;
-      if (unmountedRef.current) break;
-      setAutoBatchState((prev) => ({
-        ...prev,
-        done,
-        succeeded,
-        skipped,
-        failed,
-      }));
       await refreshAll();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '排入后台队列失败');
+    } finally {
+      setEnqueuingAuto(false);
     }
+  };
 
-    if (unmountedRef.current) return;
-    const stopped = autoBatchStopRef.current;
-    autoBatchStopRef.current = false;
-    setAutoBatchState((prev) => ({
-      ...prev,
-      running: false,
-      stopRequested: false,
-      currentLabel: '',
-    }));
-
-    if (stopped) {
+  const handleStopAutoProduce = async () => {
+    if (stoppingAuto) return;
+    setStoppingAuto(true);
+    try {
+      const res = await jdApi.stopJdGraphicAutoProduce();
       message.info(
-        `批量制作已停止：完成 ${done}/${tasks.length}（成功 ${succeeded}，跳过 ${skipped}，失败 ${failed}）`,
+        res.drained > 0
+          ? `已停止排队并清理 ${res.drained} 个待执行任务`
+          : '已请求停止后台自动制作队列',
       );
-    } else if (failed > 0) {
+      await refreshAll();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '停止排队失败');
+    } finally {
+      setStoppingAuto(false);
+    }
+  };
+
+  const handleExportTable = async () => {
+    if (exportingTable) return;
+    const selectedIds = selectedRowKeys
+      .map((k) => Number(k))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    const targetAuditStatus =
+      track === 'pending_audit'
+        ? 'pending'
+        : track === 'rejected'
+          ? 'rejected'
+          : 'approved';
+    const selectedSet = new Set(selectedIds);
+    const targetItems =
+      selectedIds.length > 0
+        ? allReadyItems.filter((r) => selectedSet.has(r.id))
+        : filteredItems;
+    const matchCount = targetItems.reduce((sum, r) => {
+      if (targetAuditStatus === 'pending') return sum + (r.pendingCount || 0);
+      if (targetAuditStatus === 'rejected') return sum + (r.rejectedCount || 0);
+      return sum + (r.approvedCount || 0);
+    }, 0);
+    if (matchCount === 0) {
       message.warning(
-        `批量制作完成：成功 ${succeeded}，跳过 ${skipped}，失败 ${failed}`,
+        targetAuditStatus === 'approved'
+          ? '当前选定范围内暂无已过审成片可导出'
+          : '当前选定范围内暂无对应状态成片可导出',
       );
-    } else {
-      message.success(
-        `批量制作完成：共生成 ${succeeded} 篇种草图文${skipped > 0 ? `，智能跳过 ${skipped} 篇` : ''}`,
+      return;
+    }
+    setExportingTable(true);
+    try {
+      await jdApi.exportJdContentTableXlsx(
+        'graphic',
+        {
+          skuPoolIds: selectedIds.length > 0 ? selectedIds : undefined,
+          auditStatus: targetAuditStatus,
+          startDate: dateRange[0] || undefined,
+          endDate: dateRange[1] || undefined,
+          catL1: catL1Filter !== 'ALL' ? catL1Filter : undefined,
+          catL2: catL2Filter !== 'ALL' ? catL2Filter : undefined,
+          catL3: catL3Filter !== 'ALL' ? catL3Filter : undefined,
+          maxCount: maxCountFilter > 0 ? maxCountFilter : undefined,
+          keyword: appliedKeyword || undefined,
+        },
+        `京东图文成片表格_${dayjs().format('YYYYMMDD_HHmm')}.xlsx`,
       );
+    } finally {
+      setExportingTable(false);
     }
   };
 
@@ -728,12 +615,100 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
     { key: 'unproduced', label: '待制作', count: trackCounts.unproduced },
     { key: 'producing', label: '制作中', count: trackCounts.producing },
     { key: 'pending_audit', label: '待审核', count: trackCounts.pending_audit },
-    { key: 'fulfilled', label: '已达标', count: trackCounts.fulfilled },
+    { key: 'fulfilled', label: '已过审', count: trackCounts.fulfilled },
     { key: 'rejected', label: '有驳回', count: trackCounts.rejected },
   ];
 
   const pendingAuditPosts =
     summary?.pendingAuditPosts ?? externalSummary?.pendingAuditPosts ?? 0;
+
+  const renderTrackPrimaryAction = () => {
+    if (track === 'unproduced') {
+      return (
+        <Button
+          type="primary"
+          icon={<ReloadOutlined />}
+          loading={enqueuingAuto}
+          disabled={filteredItems.length === 0}
+          style={{ height: 36, borderRadius: 9 }}
+          onClick={() => void handleEnqueueRetry()}
+        >
+          {selectedRowKeys.length > 0
+            ? `重试 / 补做已选 (${selectedRowKeys.length})`
+            : `一键重试 / 补做 (${filteredItems.length})`}
+        </Button>
+      );
+    }
+    if (track === 'producing') {
+      if (trackCounts.producing === 0) return null;
+      return (
+        <Button
+          danger
+          icon={<StopOutlined />}
+          loading={stoppingAuto}
+          style={{ height: 36, borderRadius: 9 }}
+          onClick={() => void handleStopAutoProduce()}
+        >
+          停止排队 ({trackCounts.producing})
+        </Button>
+      );
+    }
+    if (track === 'pending_audit') {
+      if (!access.canAuditData) return null;
+      return (
+        <Button
+          type="primary"
+          icon={<CheckCircleOutlined />}
+          style={{ height: 36, borderRadius: 9 }}
+          onClick={() => history.push('/jd/graphic/audit?from=production')}
+        >
+          去审核
+          {pendingAuditPosts > 0 && (
+            <Badge
+              count={pendingAuditPosts}
+              overflowCount={999}
+              style={{
+                marginLeft: 6,
+                backgroundColor: token.colorWarning,
+              }}
+            />
+          )}
+        </Button>
+      );
+    }
+    if (track === 'fulfilled') {
+      return (
+        <Button
+          type="primary"
+          icon={<DownloadOutlined />}
+          loading={exportingTable}
+          style={{ height: 36, borderRadius: 9 }}
+          onClick={() => void handleExportTable()}
+        >
+          {selectedRowKeys.length > 0
+            ? `导出表格 (${selectedRowKeys.length})`
+            : '导出表格'}
+        </Button>
+      );
+    }
+    if (track === 'rejected') {
+      return (
+        <Button
+          type="primary"
+          icon={<ReloadOutlined />}
+          loading={enqueuingAuto}
+          disabled={filteredItems.length === 0}
+          style={{ height: 36, borderRadius: 9 }}
+          onClick={() => void handleEnqueueRetry()}
+        >
+          {selectedRowKeys.length > 0
+            ? `重做已选 (${selectedRowKeys.length})`
+            : `一键重做驳回 (${filteredItems.length})`}
+        </Button>
+      );
+    }
+    return null;
+  };
 
   return (
     <Flex vertical gap={12}>
@@ -742,7 +717,7 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
         styles={{ body: { padding: '16px 20px' } }}
         style={{ borderRadius: 12 }}
       >
-        {/* 第 1 行：制作池状态胶囊 + 批量自动制作 / 审核 / 导出成片 */}
+        {/* 第 1 行：制作池状态胶囊 + 一阶段一动作 */}
         <Flex justify="space-between" align="center" wrap="wrap" gap={12}>
           <FilterTabs<ProductionTrackKey>
             value={track}
@@ -750,82 +725,13 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
             items={trackItems}
             onChange={(nextKey) => {
               setTrack(nextKey);
+              setSelectedRowKeys([]);
               setCurrentPage(1);
             }}
           />
 
           <Space wrap size={8}>
-            <Button
-              icon={<LayoutOutlined />}
-              style={{ height: 36, borderRadius: 9 }}
-              onClick={() => setAssetLibOpen(true)}
-            >
-              多模态资产库
-            </Button>
-            <Button
-              icon={<PictureOutlined />}
-              style={{ height: 36, borderRadius: 9 }}
-              onClick={() => setMultiviewModalOpen(true)}
-            >
-              {multiviewJob?.running
-                ? `多视图生成中 (${multiviewJob.done}/${multiviewJob.total})`
-                : selectedRowKeys.length > 0
-                  ? `批量生成多视图 (${selectedRowKeys.length})`
-                  : '批量生成多视图'}
-            </Button>
-            <Button
-              type="primary"
-              icon={<ThunderboltOutlined />}
-              style={{ height: 36, borderRadius: 9 }}
-              onClick={() => setAutoModalOpen(true)}
-            >
-              {selectedRowKeys.length > 0
-                ? `自动制作已选 (${selectedRowKeys.length})`
-                : '批量自动制作'}
-            </Button>
-            {access.canAuditData && (
-              <Button
-                icon={<CheckCircleOutlined />}
-                style={{ height: 36, borderRadius: 9 }}
-                onClick={() => history.push('/jd/graphic/audit?from=production')}
-              >
-                审核
-                {pendingAuditPosts > 0 && (
-                  <Badge
-                    count={pendingAuditPosts}
-                    overflowCount={999}
-                    style={{
-                      marginLeft: 6,
-                      backgroundColor: token.colorWarning,
-                    }}
-                  />
-                )}
-              </Button>
-            )}
-            <Button
-              icon={<DownloadOutlined />}
-              style={{ height: 36, borderRadius: 9 }}
-              onClick={() =>
-                void downloadWithAuth(
-                  '/api/jd/graphic/export-selected.zip?auditStatus=approved',
-                  `京东图文过审成片打包_${dayjs().format('YYYYMMDD_HHmm')}.zip`,
-                )
-              }
-            >
-              打包过审 ZIP
-            </Button>
-            <Button
-              icon={<DownloadOutlined />}
-              style={{ height: 36, borderRadius: 9 }}
-              onClick={() =>
-                void downloadWithAuth(
-                  '/api/jd/graphic/export.xlsx',
-                  `京东图文成片台账_${dayjs().format('YYYYMMDD_HHmm')}.xlsx`,
-                )
-              }
-            >
-              导出成片
-            </Button>
+            {renderTrackPrimaryAction()}
           </Space>
         </Flex>
 
@@ -1004,11 +910,6 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
         </Flex>
       </Card>
 
-      <JdMultiviewJobBanner
-        job={multiviewJob}
-        onStop={() => void handleStopMultiviewJob()}
-      />
-
       {/* 制作池主列表 / 卡片视图 */}
       {isLoading && filteredItems.length === 0 ? (
         <Card variant="outlined" style={{ borderRadius: 12 }}>
@@ -1094,7 +995,13 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                               overflow: 'hidden',
                               textOverflow: 'ellipsis',
                             }}
-                            onClick={() => goToDetail(r.id)}
+                            onClick={() => {
+                              if (r.pendingCount > 0 && access.canAuditData) {
+                                goToAuditSku(r);
+                              } else {
+                                goToDetail(r.id, r);
+                              }
+                            }}
                           >
                             {displayTitle}
                           </a>
@@ -1314,17 +1221,33 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
               },
               {
                 title: '成片与审核定级',
-                width: 132,
+                width: 156,
                 render: (_, r) => {
-                  if (r.producedCount === 0) {
+                  const activelyProducing = isJdSkuActivelyProducing(r);
+                  if (r.producedCount === 0 && !activelyProducing) {
+                    if (r.multiview?.status === 'failed') {
+                      return (
+                        <Tooltip title={r.multiview?.error || '多视图生成失败'}>
+                          <Tag style={softToneStyle('red', token)}>
+                            多视图失败
+                          </Tag>
+                        </Tooltip>
+                      );
+                    }
                     return (
-                      <Tag style={softToneStyle('neutral', token)}>
-                        待自动化制作
-                      </Tag>
+                      <Tag style={softToneStyle('neutral', token)}>待制作</Tag>
                     );
                   }
                   return (
                     <Space size={4} style={{ whiteSpace: 'nowrap' }}>
+                      {activelyProducing && (
+                        <Tag
+                          icon={<LoadingOutlined />}
+                          style={softToneStyle('blue', token)}
+                        >
+                          制作中
+                        </Tag>
+                      )}
                       {r.approvedCount > 0 && (
                         <Tag style={softToneStyle('green', token)}>
                           过审 {r.approvedCount}
@@ -1369,9 +1292,7 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                       {r.pendingCount > 0 && access.canAuditData ? (
                         <a
                           style={{ whiteSpace: 'nowrap' }}
-                          onClick={() =>
-                            history.push('/jd/graphic/audit?from=production')
-                          }
+                          onClick={() => goToAuditSku(r)}
                         >
                           去审核
                         </a>
@@ -1404,8 +1325,22 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                 variant="outlined"
                 style={{ borderRadius: 12, height: '100%' }}
                 styles={{ body: { padding: 14 } }}
-                onMouseEnter={() => preloadJdSkuImages(r, { priority: 'high' })}
-                onClick={() => goToDetail(r.id, r)}
+                onMouseEnter={() => {
+                  for (const p of r.items || []) {
+                    preloadJdPostImages(p, { priority: 'high' });
+                  }
+                  preloadJdSkuImages(r, {
+                    includeFull: false,
+                    priority: 'low',
+                  });
+                }}
+                onClick={() => {
+                  if (r.pendingCount > 0 && access.canAuditData) {
+                    goToAuditSku(r);
+                  } else {
+                    goToDetail(r.id, r);
+                  }
+                }}
               >
                 <Flex gap={10} align="flex-start">
                   <JdThumb
@@ -1519,259 +1454,6 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
           ))}
         </Row>
       )}
-
-      {/* 后续全流程自动化队列预览与技能调度窗口 */}
-      <Modal
-        centered
-        width={680}
-        open={autoModalOpen}
-        closable={!autoBatchState.running}
-        mask={{ closable: !autoBatchState.running }}
-        title={
-          <Space>
-            <RobotOutlined style={{ color: token.colorPrimary }} />
-            <span>全流程自动化制作流水线调度</span>
-          </Space>
-        }
-        onCancel={() => {
-          if (!autoBatchState.running) setAutoModalOpen(false);
-        }}
-        footer={[
-          <Button
-            key="close"
-            disabled={autoBatchState.running}
-            onClick={() => setAutoModalOpen(false)}
-          >
-            关闭
-          </Button>,
-          ...(access.canAuditData
-            ? [
-                <Button
-                  key="audit"
-                  icon={<CheckCircleOutlined />}
-                  disabled={autoBatchState.running}
-                  onClick={() => {
-                    setAutoModalOpen(false);
-                    history.push('/jd/graphic/audit?from=production');
-                  }}
-                >
-                  前往审核队列 ({pendingAuditPosts})
-                </Button>,
-              ]
-            : []),
-          autoBatchState.running ? (
-            <Button
-              key="stop"
-              danger
-              icon={<StopOutlined />}
-              loading={autoBatchState.stopRequested}
-              onClick={handleStopAutoBatch}
-            >
-              {autoBatchState.stopRequested
-                ? '正在停止（等待当前槽位）...'
-                : '停止执行'}
-            </Button>
-          ) : (
-            <Button
-              key="start"
-              type="primary"
-              icon={<ThunderboltOutlined />}
-              disabled={autoPreviewStats.remainingSlots === 0}
-              onClick={() => void handleStartAutoBatch()}
-            >
-              开始顺序执行 ({autoPreviewStats.remainingSlots} 篇)
-            </Button>
-          ),
-        ]}
-      >
-        <Flex vertical gap={14}>
-          <Alert
-            type="info"
-            showIcon
-            title={
-              autoPreviewStats.isSelected
-                ? `已勾选 ${autoPreviewStats.selectedCount} 个商品，其中 ${autoPreviewStats.targetSkuCount} 个尚有 ${autoPreviewStats.remainingSlots} 篇待生成槽位`
-                : `当前制作池筛出 ${autoPreviewStats.targetSkuCount} 个待完成商品，共需自动化生成 ${autoPreviewStats.remainingSlots} 篇种草图文`
-            }
-            description="将按下方 5 个标准阶段针对待产 SKU 队列逐槽位顺序执行，自动推送至审核队列："
-          />
-
-          <Flex justify="space-between" align="center" wrap="wrap" gap={8}>
-            <Text strong style={{ fontSize: 13 }}>
-              批量出图模式
-            </Text>
-            <Segmented
-              size="small"
-              disabled={autoBatchState.running}
-              value={autoBatchMode}
-              onChange={(val) =>
-                setAutoBatchMode(val === 'single' ? 'single' : 'grid')
-              }
-              options={[
-                { label: '4K 四宫格裁切（默认）', value: 'grid' },
-                { label: '四镜头单图直出', value: 'single' },
-              ]}
-            />
-          </Flex>
-
-          {(autoBatchState.running || autoBatchState.done > 0) && (
-            <Card
-              size="small"
-              variant="outlined"
-              style={{ borderRadius: 10 }}
-              title={
-                autoBatchState.running
-                  ? '流水线顺序执行中'
-                  : '最近一次批量执行结果'
-              }
-            >
-              <Flex vertical gap={8}>
-                <Progress
-                  percent={
-                    autoBatchState.total > 0
-                      ? Math.round(
-                          (autoBatchState.done / autoBatchState.total) * 100,
-                        )
-                      : 0
-                  }
-                  status={
-                    autoBatchState.running
-                      ? 'active'
-                      : autoBatchState.failed > 0
-                        ? 'exception'
-                        : 'success'
-                  }
-                />
-                <Flex justify="space-between" wrap="wrap" gap={8}>
-                  <Text type="secondary" style={{ fontSize: 12 }}>
-                    进度 {autoBatchState.done} / {autoBatchState.total} · 成功{' '}
-                    {autoBatchState.succeeded} · 跳过 {autoBatchState.skipped} ·
-                    失败 {autoBatchState.failed}
-                  </Text>
-                  {autoBatchState.currentLabel && (
-                    <Text ellipsis style={{ fontSize: 12, maxWidth: 320 }}>
-                      正在生成：{autoBatchState.currentLabel}
-                    </Text>
-                  )}
-                </Flex>
-                {autoBatchState.failures.length > 0 && (
-                  <Flex vertical gap={2}>
-                    {autoBatchState.failures.slice(-5).map((f) => (
-                      <Text
-                        key={`${f.skuId}-${f.slotIndex}`}
-                        type="danger"
-                        style={{ fontSize: 11.5 }}
-                      >
-                        SKU {f.skuId} 槽位 {f.slotIndex}：{f.error}
-                      </Text>
-                    ))}
-                  </Flex>
-                )}
-              </Flex>
-            </Card>
-          )}
-
-          <Steps
-            size="small"
-            current={autoBatchState.running ? 3 : 0}
-            items={[
-              { title: '1. 锚点读取', description: '800图+参数' },
-              { title: '2. 技能路由', description: '匹配6大簇' },
-              { title: '3. 文案合标', description: 'SOP去AI味' },
-              { title: '4. 3:4 生图', description: '1440×1920' },
-              { title: '5. 送审入池', description: '自动推审核' },
-            ]}
-          />
-
-          {autoPreviewStats.clusterBreakdown.length > 0 && (
-            <Card
-              size="small"
-              variant="outlined"
-              title="待自动化生成产能按训练技能簇分布"
-              style={{ borderRadius: 10 }}
-            >
-              <Space wrap size={8}>
-                {autoPreviewStats.clusterBreakdown.map((c) => (
-                  <Tag
-                    key={c.label}
-                    color="blue"
-                    style={{ padding: '4px 10px' }}
-                  >
-                    {c.label}：{c.skus} 个商品 · 待产 {c.slots} 篇
-                  </Tag>
-                ))}
-              </Space>
-            </Card>
-          )}
-
-          <Card
-            size="small"
-            variant="outlined"
-            title="当前 AI 引擎与技能挂载就绪度"
-            style={{ borderRadius: 10 }}
-          >
-            <Flex vertical gap={6}>
-              <Text style={{ fontSize: 13 }}>
-                调度模式：<b>{aiStatus?.engineLabel || '读取中...'}</b>
-              </Text>
-              <Text type="secondary" style={{ fontSize: 12.5 }}>
-                选图模型：{aiStatus?.imageFilterModel || '-'}（
-                {aiStatus?.imageFilterReady ? '已就绪' : '未就绪'}） ·
-                标题文案：
-                {aiStatus?.copywritingModel || aiStatus?.chatModel || '-'}（
-                {(aiStatus?.copywritingReady ?? aiStatus?.chatReady)
-                  ? '已就绪'
-                  : '未就绪'}
-                ）
-              </Text>
-              <Text type="secondary" style={{ fontSize: 12.5 }}>
-                提示词模型：
-                {aiStatus?.promptGenModel ||
-                  aiStatus?.copywritingModel ||
-                  aiStatus?.chatModel ||
-                  '-'}
-                （
-                {(aiStatus?.promptGenReady ?? aiStatus?.chatReady)
-                  ? '已就绪'
-                  : '未就绪'}
-                ） · 最终绘图：
-                {aiStatus?.imageModel || '-'}（
-                {aiStatus?.imageReady ? '已就绪' : '未就绪'} ·{' '}
-                {aiStatus?.imageRatio || '3:4'}）
-              </Text>
-              <Text type="secondary" style={{ fontSize: 12.5 }}>
-                已挂载正式训练技能数：{aiStatus?.skills?.length ?? 0} 个
-              </Text>
-            </Flex>
-          </Card>
-        </Flex>
-      </Modal>
-
-      <JdBatchMultiviewModal
-        open={multiviewModalOpen}
-        onClose={() => setMultiviewModalOpen(false)}
-        scope={{
-          ids:
-            selectedRowKeys.length > 0
-              ? selectedRowKeys.map(Number)
-              : undefined,
-          startDate: dateRange[0] || undefined,
-          endDate: dateRange[1] || undefined,
-          catL1: catL1Filter !== 'ALL' ? catL1Filter : undefined,
-          catL2: catL2Filter !== 'ALL' ? catL2Filter : undefined,
-          catL3: catL3Filter !== 'ALL' ? catL3Filter : undefined,
-          keyword: appliedKeyword || undefined,
-        }}
-        selectedCount={selectedRowKeys.length}
-        job={multiviewJob}
-        onStarted={() => void refetchMultiviewJob()}
-        onStop={() => void handleStopMultiviewJob()}
-      />
-
-      <JdVisualAssetLibraryDrawer
-        open={assetLibOpen}
-        onClose={() => setAssetLibOpen(false)}
-      />
     </Flex>
   );
 };

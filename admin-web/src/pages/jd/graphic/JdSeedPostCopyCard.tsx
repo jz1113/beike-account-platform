@@ -1,43 +1,144 @@
 import {
-  AlignLeftOutlined,
   CheckCircleOutlined,
   CopyOutlined,
-  EditOutlined,
+  DownOutlined,
   ExclamationCircleOutlined,
   SaveOutlined,
 } from '@ant-design/icons';
 import {
   App,
   Button,
+  Dropdown,
   Flex,
   Input,
   Space,
   Tag,
   Tooltip,
-  Typography,
   theme,
 } from 'antd';
 import dayjs from 'dayjs';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { jdApi } from '@/services/manage/jd';
 import type { JdContentItem, JdSkuPoolItem } from '@/services/manage/types';
 import {
+  cleanJdSeedExportBodyText,
   countJdCopyWords,
   evaluateJdGraphicPost,
-  formatJdSeedBodyText,
   hasSpaceUsedAsBreakInTitle,
-  parseJdSeedBodyBlocks,
   type SopWordHit,
   scanSopSensitiveWords,
 } from './jdGraphicSopRules';
 
-const { Text } = Typography;
+interface CaretOverlayState {
+  field: 'title' | 'body';
+  left: number;
+  top: number;
+  height: number;
+  pulse: number;
+}
+
+const MIRROR_STYLE_PROPS = [
+  'boxSizing',
+  'fontFamily',
+  'fontSize',
+  'fontStyle',
+  'fontVariant',
+  'fontWeight',
+  'letterSpacing',
+  'lineHeight',
+  'paddingTop',
+  'paddingRight',
+  'paddingBottom',
+  'paddingLeft',
+  'textAlign',
+  'textIndent',
+  'textTransform',
+  'wordSpacing',
+  'tabSize',
+] as const;
+
+function measureTextControlCaret(
+  targetEl: HTMLInputElement | HTMLTextAreaElement,
+  wrapEl: HTMLElement,
+  mirrorEl: HTMLDivElement,
+): { left: number; top: number; height: number } | null {
+  if (typeof window === 'undefined') return null;
+  const selStart = targetEl.selectionStart;
+  const selEnd = targetEl.selectionEnd;
+  if (selStart === null || selEnd === null || selStart !== selEnd) {
+    return null;
+  }
+
+  const cs = window.getComputedStyle(targetEl);
+  const isTextarea = targetEl.tagName === 'TEXTAREA';
+  for (const prop of MIRROR_STYLE_PROPS) {
+    mirrorEl.style[prop] = cs[prop];
+  }
+  mirrorEl.style.border = 'none';
+  mirrorEl.style.margin = '0';
+  mirrorEl.style.overflow = 'hidden';
+  if (isTextarea) {
+    mirrorEl.style.width = `${targetEl.clientWidth}px`;
+    mirrorEl.style.whiteSpace = 'pre-wrap';
+    mirrorEl.style.wordWrap = 'break-word';
+    mirrorEl.style.wordBreak = cs.wordBreak || 'normal';
+    mirrorEl.style.overflowWrap = cs.overflowWrap || 'break-word';
+  } else {
+    mirrorEl.style.width = 'auto';
+    mirrorEl.style.whiteSpace = 'pre';
+    mirrorEl.style.wordBreak = 'normal';
+    mirrorEl.style.overflowWrap = 'normal';
+  }
+
+  const val = targetEl.value || '';
+  const before = val.slice(0, selStart);
+  const atEndOrNewline = selStart >= val.length || val[selStart] === '\n';
+  const restStart = atEndOrNewline ? selStart : selStart + 1;
+  const after = val.slice(restStart);
+
+  mirrorEl.textContent = before;
+  const marker = document.createElement('span');
+  marker.textContent = atEndOrNewline ? '\u200b' : val[selStart];
+  mirrorEl.appendChild(marker);
+  if (after) {
+    mirrorEl.appendChild(document.createTextNode(after));
+  }
+
+  const fontSize = Number.parseFloat(cs.fontSize) || 16;
+  const caretH = Math.round(fontSize * 1.34);
+  const targetRect = targetEl.getBoundingClientRect();
+  const wrapRect = wrapEl.getBoundingClientRect();
+  const relLeft = targetRect.left - wrapRect.left;
+  const relTop = targetRect.top - wrapRect.top;
+
+  const rawLeft = relLeft + marker.offsetLeft - targetEl.scrollLeft;
+  const rawTop = isTextarea
+    ? relTop +
+      marker.offsetTop -
+      targetEl.scrollTop +
+      Math.max(0, (marker.offsetHeight - caretH) / 2)
+    : relTop + Math.max(0, (targetEl.clientHeight - caretH) / 2);
+
+  // 水平微调 -1px 使 3px 竖条重心正好压在原生插入线位置，同时避免越界被裁剪
+  const maxLeft = Math.max(0, wrapEl.clientWidth - 3);
+  const left = Math.max(0, Math.min(maxLeft, Math.round(rawLeft - 1)));
+  const top = Math.max(0, Math.round(rawTop));
+  return { left, top, height: caretH };
+}
 
 export interface JdSeedPostCopyCardProps {
   post: JdContentItem | null;
   sku?: JdSkuPoolItem | null;
   isSalvageMode?: boolean;
   editable?: boolean;
+  /** 纯净审核模式：隐藏槽位/方向/状态标签与复制全文按钮，仅保留字数合规检查与编辑入口 */
+  auditMode?: boolean;
   onPostSaved?: (updated: JdContentItem) => void;
 }
 
@@ -111,29 +212,147 @@ export const JdSeedPostCopyCard: React.FC<JdSeedPostCopyCardProps> = ({
   sku,
   isSalvageMode = false,
   editable = false,
+  auditMode = false,
   onPostSaved,
 }) => {
   const { token } = theme.useToken();
   const { message } = App.useApp();
 
-  const [editing, setEditing] = useState(false);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const titleWrapRef = useRef<HTMLDivElement | null>(null);
+  const bodyWrapRef = useRef<HTMLDivElement | null>(null);
+  const mirrorRef = useRef<HTMLDivElement | null>(null);
+  const prevPostIdRef = useRef<number | undefined>(undefined);
+  const [focusedField, setFocusedField] = useState<'title' | 'body' | null>(
+    null,
+  );
+  const isFocused = focusedField !== null;
+  const [caretState, setCaretState] = useState<CaretOverlayState | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
   const [draftBody, setDraftBody] = useState('');
   const [saving, setSaving] = useState(false);
 
+  const syncCustomCaret = useCallback(
+    (bumpPulse = true) => {
+      if (!editable || !focusedField) {
+        setCaretState(null);
+        return;
+      }
+      const wrapEl =
+        focusedField === 'title' ? titleWrapRef.current : bodyWrapRef.current;
+      const mirrorEl = mirrorRef.current;
+      const targetEl = wrapEl?.querySelector(
+        focusedField === 'title' ? 'input' : 'textarea',
+      ) as HTMLInputElement | HTMLTextAreaElement | null;
+      if (
+        !wrapEl ||
+        !mirrorEl ||
+        !targetEl ||
+        document.activeElement !== targetEl
+      ) {
+        setCaretState(null);
+        return;
+      }
+      const coords = measureTextControlCaret(targetEl, wrapEl, mirrorEl);
+      if (!coords) {
+        setCaretState(null);
+        return;
+      }
+      setCaretState((prev) => ({
+        field: focusedField,
+        left: coords.left,
+        top: coords.top,
+        height: coords.height,
+        pulse: bumpPulse ? (prev?.pulse ?? 0) + 1 : prev?.pulse ?? 1,
+      }));
+    },
+    [editable, focusedField],
+  );
+
+  useEffect(() => {
+    if (!editable || !focusedField) {
+      setCaretState(null);
+      return;
+    }
+    const wrapEl =
+      focusedField === 'title' ? titleWrapRef.current : bodyWrapRef.current;
+    const targetEl = wrapEl?.querySelector(
+      focusedField === 'title' ? 'input' : 'textarea',
+    ) as HTMLInputElement | HTMLTextAreaElement | null;
+    if (!targetEl) return;
+
+    let rafId = 0;
+    const scheduleSync = (bumpPulse = true) => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => syncCustomCaret(bumpPulse));
+    };
+
+    scheduleSync(true);
+    const onSelectionOrInput = () => scheduleSync(true);
+    const onScrollOrResize = () => scheduleSync(false);
+
+    document.addEventListener('selectionchange', onSelectionOrInput);
+    targetEl.addEventListener('input', onSelectionOrInput);
+    targetEl.addEventListener('keyup', onSelectionOrInput);
+    targetEl.addEventListener('keydown', onSelectionOrInput);
+    targetEl.addEventListener('mouseup', onSelectionOrInput);
+    targetEl.addEventListener('click', onSelectionOrInput);
+    targetEl.addEventListener('compositionupdate', onSelectionOrInput);
+    targetEl.addEventListener('compositionend', onSelectionOrInput);
+    targetEl.addEventListener('scroll', onScrollOrResize);
+
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(onScrollOrResize)
+        : null;
+    ro?.observe(targetEl);
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      document.removeEventListener('selectionchange', onSelectionOrInput);
+      targetEl.removeEventListener('input', onSelectionOrInput);
+      targetEl.removeEventListener('keyup', onSelectionOrInput);
+      targetEl.removeEventListener('keydown', onSelectionOrInput);
+      targetEl.removeEventListener('mouseup', onSelectionOrInput);
+      targetEl.removeEventListener('click', onSelectionOrInput);
+      targetEl.removeEventListener('compositionupdate', onSelectionOrInput);
+      targetEl.removeEventListener('compositionend', onSelectionOrInput);
+      targetEl.removeEventListener('scroll', onScrollOrResize);
+      ro?.disconnect();
+    };
+  }, [editable, focusedField, syncCustomCaret]);
+
+  useEffect(() => {
+    if (!editable || !focusedField) return;
+    const rafId = requestAnimationFrame(() => syncCustomCaret(true));
+    return () => cancelAnimationFrame(rafId);
+  }, [editable, focusedField, draftTitle, draftBody, syncCustomCaret]);
+
   const formattedBody = useMemo(
-    () => formatJdSeedBodyText(post?.bodyText || ''),
+    () => cleanJdSeedExportBodyText(post?.bodyText || ''),
     [post?.bodyText],
   );
 
   useEffect(() => {
-    setEditing(false);
-    setDraftTitle(post?.title || '');
-    setDraftBody(formattedBody);
-  }, [post?.id, post?.title, formattedBody]);
+    const postChanged = prevPostIdRef.current !== post?.id;
+    prevPostIdRef.current = post?.id;
+    if (postChanged || !isFocused) {
+      setDraftTitle(post?.title || '');
+      setDraftBody(formattedBody);
+    }
+  }, [post?.id, post?.title, formattedBody, isFocused]);
 
-  const activeTitle = editing ? draftTitle : post?.title || '';
-  const activeBody = editing ? draftBody : formattedBody;
+  const baselineTitle = (post?.title || '').trim();
+  const baselineBody = formattedBody;
+  const isDirty = Boolean(
+    editable &&
+      post &&
+      (draftTitle.trim() !== baselineTitle ||
+        cleanJdSeedExportBodyText(draftBody) !== baselineBody),
+  );
+
+  const activeTitle = editable ? draftTitle : post?.title || '';
+  const activeBody = editable ? draftBody : formattedBody;
 
   const sopEval = useMemo(() => {
     if (!post) return null;
@@ -157,13 +376,19 @@ export const JdSeedPostCopyCard: React.FC<JdSeedPostCopyCardProps> = ({
     [activeTitle, activeBody],
   );
 
-  const bodyBlocks = useMemo(
-    () => parseJdSeedBodyBlocks(formattedBody),
-    [formattedBody],
-  );
-
   const titleHasSpace = hasSpaceUsedAsBreakInTitle(activeTitle);
   const postDateTs = post?.updatedAt || post?.createdAt || 0;
+
+  const cardContainerStyle: React.CSSProperties = {
+    marginTop: auditMode ? 14 : 18,
+    flex: auditMode ? '1 0 auto' : undefined,
+    display: 'flex',
+    flexDirection: 'column',
+    padding: auditMode ? '18px 24px 22px' : '16px 20px',
+    borderRadius: 12,
+    border: `1px solid ${token.colorBorderSecondary}`,
+    background: token.colorBgContainer,
+  };
 
   const handleCopy = async (text: string, label: string) => {
     if (!text.trim()) {
@@ -178,16 +403,33 @@ export const JdSeedPostCopyCard: React.FC<JdSeedPostCopyCardProps> = ({
     }
   };
 
-  const handleSave = async () => {
+  const handleRevert = () => {
     if (!post) return;
+    setDraftTitle(post.title || '');
+    setDraftBody(formattedBody);
+  };
+
+  const handleSave = async (silent = false) => {
+    if (!post || saving) return;
     const cleanTitle = draftTitle.trim();
-    const cleanBody = formatJdSeedBodyText(draftBody);
+    const cleanBody = cleanJdSeedExportBodyText(draftBody);
     if (!cleanTitle) {
-      message.warning('标题不能为空');
+      if (silent) {
+        setDraftTitle(post.title || '');
+      } else {
+        message.warning('标题不能为空');
+      }
       return;
     }
     if (!cleanBody) {
-      message.warning('正文不能为空');
+      if (silent) {
+        setDraftBody(formattedBody);
+      } else {
+        message.warning('正文不能为空');
+      }
+      return;
+    }
+    if (cleanTitle === baselineTitle && cleanBody === baselineBody) {
       return;
     }
     setSaving(true);
@@ -197,8 +439,9 @@ export const JdSeedPostCopyCard: React.FC<JdSeedPostCopyCardProps> = ({
         title: cleanTitle,
         bodyText: cleanBody,
       });
-      message.success('文案已保存更新');
-      setEditing(false);
+      setDraftTitle(cleanTitle);
+      setDraftBody(cleanBody);
+      message.success('文案已保存');
       onPostSaved?.(updated);
     } catch (e: unknown) {
       message.error(e instanceof Error ? e.message : '保存文案失败');
@@ -207,12 +450,30 @@ export const JdSeedPostCopyCard: React.FC<JdSeedPostCopyCardProps> = ({
     }
   };
 
+  const handleFieldKeyDown = (
+    e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
+  ) => {
+    if (
+      (e.metaKey || e.ctrlKey) &&
+      (e.key.toLowerCase() === 's' || e.key === 'Enter')
+    ) {
+      e.preventDefault();
+      e.currentTarget.blur();
+      void handleSave(false);
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.currentTarget.blur();
+    }
+  };
+
   if (!post) {
     return (
-      <div style={{ marginTop: 20 }}>
+      <div style={cardContainerStyle}>
         <div
           style={{
-            fontSize: 19,
+            fontSize: auditMode ? 20 : 19,
             fontWeight: 600,
             lineHeight: 1.45,
             color: token.colorTextQuaternary,
@@ -222,16 +483,17 @@ export const JdSeedPostCopyCard: React.FC<JdSeedPostCopyCardProps> = ({
         </div>
         <div
           style={{
-            marginTop: 10,
+            marginTop: 12,
+            flex: auditMode ? 1 : undefined,
             width: '100%',
-            fontSize: 15,
-            lineHeight: 1.85,
+            fontSize: auditMode ? 16 : 15,
+            lineHeight: 1.95,
             color: token.colorTextQuaternary,
           }}
         >
           {isSalvageMode
             ? '当前商品处于人工回捞池，请在左侧勾选属于本 SKU 的可用图片（支持在图片末尾点击或拖拽补充实拍图），点击右下角「确认回捞入制作池」后将自动切换下一条待回捞商品。'
-            : '待 4 张 3:4 单图直出与种草文案生成后，将在此直接展示分段排版后的种草标题与正文内容。'}
+            : '待 4 张 3:4 单图直出与种草文案生成后，将在此直接展示种草标题与正文成稿（界面展示即导出格式）。'}
         </div>
       </div>
     );
@@ -245,338 +507,362 @@ export const JdSeedPostCopyCard: React.FC<JdSeedPostCopyCardProps> = ({
   const issueMessages = (sopEval?.issues || []).map((iss) => iss.message);
 
   return (
-    <div style={{ marginTop: 22 }}>
-      {editing ? (
-        <div
-          style={{
-            padding: 16,
-            borderRadius: 10,
-            background: token.colorFillQuaternary,
-            border: `1px solid ${token.colorBorderSecondary}`,
-          }}
-        >
-          <Flex
-            justify="space-between"
-            align="center"
-            wrap="wrap"
-            gap={8}
-            style={{ marginBottom: 12 }}
+    <div
+      ref={cardRef}
+      style={cardContainerStyle}
+      onBlurCapture={(e) => {
+        const next = e.relatedTarget as Node | null;
+        if (!next || !cardRef.current?.contains(next)) {
+          setFocusedField(null);
+          if (isDirty) {
+            void handleSave(true);
+          }
+        }
+      }}
+    >
+      {/* 轻量化顶部状态与快捷工具条（不挤占标题宽度） */}
+      <Flex
+        justify="space-between"
+        align="center"
+        wrap="wrap"
+        gap={8}
+        style={{
+          marginBottom: 12,
+          paddingBottom: 10,
+          borderBottom: `1px solid ${token.colorSplit}`,
+          fontSize: 12,
+          color: token.colorTextTertiary,
+        }}
+      >
+        <Space size={8} wrap align="center">
+          {!auditMode && (post.slotIndex || post.directionTag) && (
+            <span>
+              {post.slotIndex ? `槽位 #${post.slotIndex}` : '种草稿件'}
+              {post.directionTag ? ` · ${post.directionTag}` : ''}
+            </span>
+          )}
+          {!auditMode && (
+            <Tag
+              color={auditMeta.color}
+              variant="filled"
+              style={{ margin: 0, fontSize: 11.5, lineHeight: '18px' }}
+            >
+              {auditMeta.label}
+            </Tag>
+          )}
+          <span
+            style={{
+              fontVariantNumeric: 'tabular-nums',
+              color:
+                titleInRange && bodyInRange
+                  ? token.colorTextTertiary
+                  : token.colorWarningText,
+            }}
           >
-            <Text strong style={{ fontSize: 13.5, color: token.colorText }}>
-              编修种草标题与分段正文
-            </Text>
-            <Space size={6}>
-              <Button
-                size="small"
-                icon={<AlignLeftOutlined />}
-                disabled={saving}
-                onClick={() => setDraftBody(formatJdSeedBodyText(draftBody))}
-                style={{ borderRadius: 6, fontSize: 12 }}
+            标题 {titleWords} 字 · 正文 {bodyWords} 字
+          </span>
+          {issueMessages.length === 0 ? (
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                color: token.colorSuccessText,
+              }}
+            >
+              <CheckCircleOutlined style={{ fontSize: 12 }} />
+              <span>合规通过</span>
+            </span>
+          ) : (
+            <Tooltip
+              title={
+                <div style={{ maxWidth: 320 }}>
+                  {issueMessages.map((msg) => (
+                    <div key={msg}>• {msg}</div>
+                  ))}
+                </div>
+              }
+            >
+              <Tag
+                icon={<ExclamationCircleOutlined />}
+                color="warning"
+                style={{ margin: 0, fontSize: 11.5, cursor: 'help' }}
               >
-                自动排版
+                {issueMessages.length} 项合规提示
+              </Tag>
+            </Tooltip>
+          )}
+        </Space>
+
+        <Space size={6} wrap>
+          {!auditMode && (
+            <Space.Compact size="small">
+              <Button
+                icon={<CopyOutlined />}
+                onClick={() =>
+                  void handleCopy(
+                    `${activeTitle}\n${cleanJdSeedExportBodyText(activeBody)}`,
+                    '标题与正文',
+                  )
+                }
+                style={{ fontSize: 12, color: token.colorPrimary }}
+              >
+                复制全文
               </Button>
+              <Dropdown
+                trigger={['click']}
+                menu={{
+                  items: [
+                    {
+                      key: 'title',
+                      label: '仅复制标题',
+                      onClick: () => void handleCopy(activeTitle, '标题'),
+                    },
+                    {
+                      key: 'body',
+                      label: '仅复制正文',
+                      onClick: () =>
+                        void handleCopy(
+                          cleanJdSeedExportBodyText(activeBody),
+                          '正文',
+                        ),
+                    },
+                  ],
+                }}
+              >
+                <Button
+                  aria-label="更多复制选项"
+                  icon={<DownOutlined style={{ fontSize: 10 }} />}
+                />
+              </Dropdown>
+            </Space.Compact>
+          )}
+          {editable && (isDirty || saving) && (
+            <>
               <Button
                 size="small"
                 disabled={saving}
-                onClick={() => {
-                  setDraftTitle(post.title || '');
-                  setDraftBody(formattedBody);
-                  setEditing(false);
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  handleRevert();
                 }}
                 style={{ borderRadius: 6, fontSize: 12 }}
               >
-                取消
+                还原
               </Button>
               <Button
                 size="small"
                 type="primary"
                 icon={<SaveOutlined />}
                 loading={saving}
-                onClick={() => void handleSave()}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  void handleSave(false);
+                }}
                 style={{ borderRadius: 6, fontSize: 12 }}
               >
-                保存修改
+                保存
               </Button>
-            </Space>
-          </Flex>
+            </>
+          )}
+        </Space>
+      </Flex>
 
-          <Flex vertical gap={12}>
-            <div>
-              <Flex
-                justify="space-between"
-                align="center"
-                style={{ marginBottom: 6 }}
-              >
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  种草标题（建议 12～20 字，禁空格断句与句尾句号）
-                </Text>
-                <Text
-                  type={titleInRange ? 'secondary' : 'warning'}
-                  style={{ fontSize: 11.5 }}
-                >
-                  {titleWords} 字
-                </Text>
-              </Flex>
-              <Input
-                value={draftTitle}
-                onChange={(e) => setDraftTitle(e.target.value)}
-                maxLength={40}
-                placeholder="输入 12～20 字合规种草标题"
-                style={{ fontSize: 15.5, fontWeight: 600 }}
-              />
-            </div>
+      {/* 隐藏排版测量镜像层（与当前字段字体/断行 1:1 同步，用于定位 3px 加粗呼吸光标） */}
+      <div
+        ref={mirrorRef}
+        aria-hidden="true"
+        style={{
+          position: 'fixed',
+          top: -9999,
+          left: -9999,
+          visibility: 'hidden',
+          pointerEvents: 'none',
+          zIndex: -1,
+        }}
+      />
 
-            <div>
-              <Flex
-                justify="space-between"
-                align="center"
-                style={{ marginBottom: 6 }}
-              >
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  种草正文（建议 80～250 字，空行分段，分点以「·
-                  卖点｜细节」换行）
-                </Text>
-                <Text
-                  type={bodyInRange ? 'secondary' : 'warning'}
-                  style={{ fontSize: 11.5 }}
-                >
-                  {bodyWords} 字
-                </Text>
-              </Flex>
-              <Input.TextArea
-                value={draftBody}
-                onChange={(e) => setDraftBody(e.target.value)}
-                autoSize={{ minRows: 7, maxRows: 15 }}
-                placeholder="第一段痛点切入&#10;&#10;· 核心卖点｜实测细节&#10;· 核心参数｜体感表现&#10;&#10;结尾场景或选购建议"
-                style={{ fontSize: 15, lineHeight: 1.85 }}
-              />
-            </div>
-          </Flex>
-        </div>
-      ) : (
-        <>
-          {/* 轻量化顶部状态与快捷工具条（不挤占标题宽度） */}
-          <Flex
-            justify="space-between"
-            align="center"
-            wrap="wrap"
-            gap={8}
-            style={{
-              marginBottom: 12,
-              paddingBottom: 10,
-              borderBottom: `1px solid ${token.colorSplit}`,
-              fontSize: 12,
-              color: token.colorTextTertiary,
-            }}
-          >
-            <Space size={8} wrap align="center">
-              {(post.slotIndex || post.directionTag) && (
-                <span>
-                  {post.slotIndex ? `槽位 #${post.slotIndex}` : '种草稿件'}
-                  {post.directionTag ? ` · ${post.directionTag}` : ''}
-                </span>
-              )}
-              <Tag
-                color={auditMeta.color}
-                variant="filled"
-                style={{ margin: 0, fontSize: 11.5, lineHeight: '18px' }}
-              >
-                {auditMeta.label}
-              </Tag>
-              <span
-                style={{
-                  fontVariantNumeric: 'tabular-nums',
-                  color:
-                    titleInRange && bodyInRange
-                      ? token.colorTextTertiary
-                      : token.colorWarningText,
-                }}
-              >
-                标题 {titleWords} 字 · 正文 {bodyWords} 字
-              </span>
-              {issueMessages.length === 0 ? (
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    color: token.colorSuccessText,
-                  }}
-                >
-                  <CheckCircleOutlined style={{ fontSize: 12 }} />
-                  <span>合规通过</span>
-                </span>
-              ) : (
-                <Tooltip
-                  title={
-                    <div style={{ maxWidth: 320 }}>
-                      {issueMessages.map((msg) => (
-                        <div key={msg}>• {msg}</div>
-                      ))}
-                    </div>
-                  }
-                >
-                  <Tag
-                    icon={<ExclamationCircleOutlined />}
-                    color="warning"
-                    style={{ margin: 0, fontSize: 11.5, cursor: 'help' }}
-                  >
-                    {issueMessages.length} 项合规提示
-                  </Tag>
-                </Tooltip>
-              )}
-            </Space>
-
-            <Space size={2} wrap>
-              <Button
-                size="small"
-                type="text"
-                icon={<CopyOutlined />}
-                onClick={() => void handleCopy(post.title || '', '标题')}
-                style={{ fontSize: 12, color: token.colorTextSecondary }}
-              >
-                复制标题
-              </Button>
-              <Button
-                size="small"
-                type="text"
-                icon={<CopyOutlined />}
-                onClick={() => void handleCopy(formattedBody, '正文')}
-                style={{ fontSize: 12, color: token.colorTextSecondary }}
-              >
-                复制正文
-              </Button>
-              <Button
-                size="small"
-                type="text"
-                icon={<CopyOutlined />}
-                onClick={() =>
-                  void handleCopy(
-                    `${post.title || ''}\n${formattedBody}`,
-                    '标题与正文',
-                  )
-                }
-                style={{ fontSize: 12, color: token.colorPrimary }}
-              >
-                全文复制
-              </Button>
-              {editable && (
-                <Button
-                  size="small"
-                  type="text"
-                  icon={<EditOutlined />}
-                  onClick={() => {
-                    setDraftTitle(post.title || '');
-                    setDraftBody(formattedBody);
-                    setEditing(true);
-                  }}
-                  style={{ fontSize: 12, color: token.colorText }}
-                >
-                  编辑文案
-                </Button>
-              )}
-            </Space>
-          </Flex>
-
-          {/* 标题独占一整行，不与右侧按钮抢占宽度 */}
-          {post.title ? (
-            <div
+      {/* 标题区：图 2 独立底线分区，editable 时常态无边框就地直接可编辑 */}
+      <div
+        ref={titleWrapRef}
+        style={{
+          position: 'relative',
+          padding: '2px 0 14px',
+          marginBottom: 14,
+          borderBottom: `1px solid ${focusedField === 'title' ? token.colorPrimaryBorder : token.colorSplit}`,
+          transition: 'border-color 0.18s ease',
+        }}
+      >
+        {editable ? (
+          <>
+            <Input
+              className={
+                caretState?.field === 'title'
+                  ? 'jd-seed-doc-input jd-seed-doc-input-custom-caret'
+                  : 'jd-seed-doc-input'
+              }
+              variant="borderless"
+              value={draftTitle}
+              onFocus={() => setFocusedField('title')}
+              onChange={(e) => setDraftTitle(e.target.value)}
+              onKeyDown={handleFieldKeyDown}
+              maxLength={40}
+              placeholder="输入种草标题"
+              data-testid="jd-seed-copy-title"
               style={{
-                fontSize: 20,
+                width: '100%',
+                padding: 0,
+                border: 'none',
+                outline: 'none',
+                boxShadow: 'none',
+                borderRadius: 0,
+                caretColor:
+                  caretState?.field === 'title'
+                    ? 'transparent'
+                    : token.colorPrimary,
+                fontFamily: 'inherit',
+                fontSize: auditMode ? 21 : 19.5,
                 fontWeight: 700,
                 lineHeight: 1.45,
+                letterSpacing: '0.01em',
                 color: token.colorText,
                 textDecoration: titleHasSpace
                   ? 'underline wavy #ef4444'
                   : undefined,
-                wordBreak: 'break-word',
               }}
-            >
-              {post.title}
-            </div>
-          ) : (
-            <div
-              style={{
-                fontSize: 19,
-                fontWeight: 600,
-                lineHeight: 1.45,
-                color: token.colorTextQuaternary,
-              }}
-            >
-              待生成种草标题
-            </div>
-          )}
-
-          {/* 正文阅读区：每段首行缩进 2 字符，段间单换行不空行，无灰底套娃边框 */}
-          <Flex
-            vertical
-            gap={2}
+            />
+            {caretState?.field === 'title' && (
+              <span
+                key={`title-caret-${caretState.pulse}`}
+                aria-hidden="true"
+                className="jd-seed-custom-caret"
+                style={{
+                  position: 'absolute',
+                  left: caretState.left,
+                  top: caretState.top,
+                  height: caretState.height,
+                  pointerEvents: 'none',
+                  zIndex: 2,
+                }}
+              />
+            )}
+          </>
+        ) : post.title ? (
+          <div
+            data-testid="jd-seed-copy-title"
             style={{
-              marginTop: 12,
-              width: '100%',
+              fontSize: auditMode ? 21 : 19.5,
+              fontWeight: 700,
+              lineHeight: 1.45,
+              letterSpacing: '0.01em',
+              color: token.colorText,
+              textDecoration: titleHasSpace
+                ? 'underline wavy #ef4444'
+                : undefined,
+              wordBreak: 'break-word',
             }}
           >
-            {bodyBlocks.map((block) => {
-              if (block.type === 'paragraph') {
-                return (
-                  <p
-                    key={`p-${block.text}`}
-                    style={{
-                      margin: 0,
-                      textIndent: '2em',
-                      fontSize: 15.5,
-                      lineHeight: 1.9,
-                      color: token.colorText,
-                      wordBreak: 'break-word',
-                    }}
-                  >
-                    {renderHighlightedSegment(block.text, wordHits)}
-                  </p>
-                );
-              }
-              const blockKey = block.items.map((it) => it.raw).join('|');
-              return (
-                <Flex key={`b-${blockKey}`} vertical gap={8}>
-                  {block.items.map((item) => (
-                    <div
-                      key={`bi-${item.raw}`}
-                      style={{
-                        fontSize: 15.5,
-                        lineHeight: 1.85,
-                        color: token.colorTextSecondary,
-                        wordBreak: 'break-word',
-                      }}
-                    >
-                      {item.label ? (
-                        <>
-                          <span
-                            style={{
-                              fontWeight: 600,
-                              color: token.colorText,
-                            }}
-                          >
-                            · {item.label}｜
-                          </span>
-                          <span>
-                            {renderHighlightedSegment(item.content, wordHits)}
-                          </span>
-                        </>
-                      ) : (
-                        <span>
-                          · {renderHighlightedSegment(item.content, wordHits)}
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                </Flex>
-              );
-            })}
-          </Flex>
-        </>
+            {renderHighlightedSegment(post.title, wordHits)}
+          </div>
+        ) : (
+          <div
+            style={{
+              fontSize: auditMode ? 20 : 19,
+              fontWeight: 600,
+              lineHeight: 1.45,
+              color: token.colorTextQuaternary,
+            }}
+          >
+            待生成种草标题
+          </div>
+        )}
+      </div>
+
+      {/* 正文区：图 2 纯白无边框顶格排版，editable 时常态就地直接可改（所见即导出） */}
+      {editable ? (
+        <div
+          ref={bodyWrapRef}
+          style={{
+            position: 'relative',
+            flex: auditMode ? 1 : undefined,
+            display: 'flex',
+            flexDirection: 'column',
+            width: '100%',
+          }}
+        >
+          <Input.TextArea
+            className={
+              caretState?.field === 'body'
+                ? 'jd-seed-doc-input jd-seed-doc-input-custom-caret'
+                : 'jd-seed-doc-input'
+            }
+            variant="borderless"
+            value={draftBody}
+            onFocus={() => setFocusedField('body')}
+            onChange={(e) => setDraftBody(e.target.value)}
+            onKeyDown={handleFieldKeyDown}
+            autoSize={{ minRows: 6 }}
+            placeholder="直接输入种草正文（当前排版即导出格式）"
+            data-testid="jd-seed-copy-body"
+            style={{
+              flex: auditMode ? 1 : undefined,
+              width: '100%',
+              padding: 0,
+              border: 'none',
+              outline: 'none',
+              boxShadow: 'none',
+              borderRadius: 0,
+              resize: 'none',
+              caretColor:
+                caretState?.field === 'body'
+                  ? 'transparent'
+                  : token.colorPrimary,
+              fontFamily: 'inherit',
+              fontSize: auditMode ? 16 : 15.5,
+              fontWeight: 400,
+              lineHeight: auditMode ? 2.1 : 1.95,
+              letterSpacing: '0.015em',
+              color: token.colorText,
+            }}
+          />
+          {caretState?.field === 'body' && (
+            <span
+              key={`body-caret-${caretState.pulse}`}
+              aria-hidden="true"
+              className="jd-seed-custom-caret"
+              style={{
+                position: 'absolute',
+                left: caretState.left,
+                top: caretState.top,
+                height: caretState.height,
+                pointerEvents: 'none',
+                zIndex: 2,
+              }}
+            />
+          )}
+        </div>
+      ) : (
+        <div
+          data-testid="jd-seed-copy-body"
+          style={{
+            flex: auditMode ? 1 : undefined,
+            width: '100%',
+            whiteSpace: 'pre-wrap',
+            textIndent: 0,
+            fontSize: auditMode ? 16 : 15.5,
+            fontWeight: 400,
+            lineHeight: auditMode ? 2.1 : 1.95,
+            letterSpacing: '0.015em',
+            color: token.colorText,
+            wordBreak: 'break-word',
+          }}
+        >
+          {renderHighlightedSegment(formattedBody, wordHits)}
+        </div>
       )}
 
-      {/* 极简底部时间与机检元信息条 */}
-      {(postDateTs > 0 || post.auditNote) && (
+      {/* 极简底部元信息条：审核模式下仅当有审核备注时显示，避免孤立日期与虚线割裂卡片 */}
+      {((!auditMode && postDateTs > 0) || Boolean(post.auditNote?.trim())) && (
         <Flex
           justify="space-between"
           align="center"
@@ -590,7 +876,11 @@ export const JdSeedPostCopyCard: React.FC<JdSeedPostCopyCardProps> = ({
             color: token.colorTextQuaternary,
           }}
         >
-          <span>{postDateTs > 0 ? dayjs(postDateTs).format('MM-DD') : ''}</span>
+          {!auditMode && postDateTs > 0 ? (
+            <span>{dayjs(postDateTs).format('MM-DD')}</span>
+          ) : (
+            <span />
+          )}
           {post.auditNote && (
             <Tooltip title={post.auditNote}>
               <span

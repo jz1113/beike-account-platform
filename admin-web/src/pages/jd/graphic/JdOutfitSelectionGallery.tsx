@@ -42,6 +42,8 @@ export interface JdOutfitSelectionGalleryProps {
   posts: JdContentItem[];
   activePostId?: number;
   maxSlots: number;
+  /** 纯净审核模式：切换为全宽双列对称对照画廊，移除手机端壳与单卡秒审按钮 */
+  auditMode?: boolean;
   canAudit?: boolean;
   auditingPostId?: number | null;
   onSelectPost: (post: JdContentItem, switchToSingle?: boolean) => void;
@@ -179,6 +181,7 @@ export const JdOutfitSelectionGallery: React.FC<
   posts,
   activePostId,
   maxSlots,
+  auditMode = false,
   canAudit,
   auditingPostId,
   onSelectPost,
@@ -518,6 +521,266 @@ export const JdOutfitSelectionGallery: React.FC<
       </div>
     );
   };
+
+  if (auditMode) {
+    const hasRealPersona =
+      stats.personaChecked > 0 &&
+      summaries.some(
+        (s) => Boolean(s.personaId) && !s.personaLabel.includes('免人'),
+      );
+    const activeAuditSlots = displaySlots.filter((item) => Boolean(item.summary));
+
+    return (
+      <JdImagePreviewGroup rawUrls={previewAllUrls}>
+        <Flex
+          vertical
+          gap={12}
+          data-testid="jd-outfit-selection-gallery"
+          style={{ width: '100%' }}
+        >
+          {/* 顶部紧凑同品去重摘要条 */}
+          <Flex
+            justify="space-between"
+            align="center"
+            wrap="wrap"
+            gap={8}
+            style={{
+              padding: '9px 12px',
+              borderRadius: 10,
+              border: `1px solid ${token.colorBorderSecondary}`,
+              background: token.colorBgContainer,
+            }}
+          >
+            <Space size={8} align="center">
+              <Text strong style={{ fontSize: 13 }}>
+                同品多篇对照（共 {summaries.length} 篇）
+              </Text>
+              <Text type="secondary" style={{ fontSize: 11.5 }}>
+                点击卡片切换当前审核对象 · 双击进单篇精审
+              </Text>
+            </Space>
+
+            <Space size={6} wrap>
+              <Tag
+                icon={
+                  stats.uniqueScenes === stats.sceneChecked &&
+                  stats.sceneChecked > 0 ? (
+                    <CheckCircleFilled />
+                  ) : (
+                    <ExclamationCircleFilled />
+                  )
+                }
+                color={
+                  stats.sceneChecked === 0
+                    ? 'default'
+                    : stats.uniqueScenes === stats.sceneChecked
+                      ? 'success'
+                      : 'warning'
+                }
+                style={{ margin: 0, fontSize: 12 }}
+              >
+                场景多样：{stats.uniqueScenes}/{stats.sceneChecked || stats.total}{' '}
+                不重样
+              </Tag>
+              {hasRealPersona && (
+                <Tag
+                  icon={
+                    stats.uniquePersonas === stats.personaChecked ? (
+                      <CheckCircleFilled />
+                    ) : (
+                      <ExclamationCircleFilled />
+                    )
+                  }
+                  color={
+                    stats.uniquePersonas === stats.personaChecked
+                      ? 'success'
+                      : 'warning'
+                  }
+                  style={{ margin: 0, fontSize: 12 }}
+                >
+                  模特区分：{stats.uniquePersonas}/{stats.personaChecked} 不同素人
+                </Tag>
+              )}
+              <Tag
+                icon={
+                  stats.titleCollisions === 0 ? (
+                    <CheckCircleFilled />
+                  ) : (
+                    <ExclamationCircleFilled />
+                  )
+                }
+                color={stats.titleCollisions === 0 ? 'success' : 'error'}
+                style={{ margin: 0, fontSize: 12 }}
+              >
+                {stats.titleCollisions === 0
+                  ? '标题句式：0 撞前缀'
+                  : `标题撞前缀：${stats.titleCollisions} 篇需重润`}
+              </Tag>
+            </Space>
+          </Flex>
+
+          {/* 对称双列对比画廊 */}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns:
+                activeAuditSlots.length <= 1
+                  ? 'minmax(0, 1fr)'
+                  : 'repeat(2, minmax(0, 1fr))',
+              gap: 12,
+              alignItems: 'stretch',
+            }}
+          >
+            {activeAuditSlots.map(({ slotNo, summary: s }) => {
+              if (!s) return null;
+              const isFocused = s.post.id === focusedPostId;
+              const auditColor =
+                s.post.auditStatus === 'approved'
+                  ? 'green'
+                  : s.post.auditStatus === 'rejected'
+                    ? 'red'
+                    : 'gold';
+              const auditLabel =
+                s.post.auditStatus === 'approved'
+                  ? '已通过'
+                  : s.post.auditStatus === 'rejected'
+                    ? '已驳回'
+                    : '待审';
+              const formattedBody = formatJdSeedBodyText(s.post.bodyText || '');
+              return (
+                <div
+                  key={s.post.id}
+                  onClick={() => {
+                    setFocusedPostId(s.post.id);
+                    setHeroSlideIdx(0);
+                    onSelectPost(s.post, false);
+                  }}
+                  onDoubleClick={() => onSelectPost(s.post, true)}
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: 10,
+                    border: isFocused
+                      ? `1.5px solid ${token.colorPrimary}`
+                      : `1px solid ${token.colorBorderSecondary}`,
+                    background: isFocused
+                      ? token.colorPrimaryBg
+                      : token.colorBgContainer,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                    minWidth: 0,
+                    transition: 'all 0.15s ease',
+                  }}
+                >
+                  <Flex
+                    justify="space-between"
+                    align="center"
+                    gap={6}
+                    style={{ minWidth: 0 }}
+                  >
+                    <Space size={6} wrap style={{ minWidth: 0 }}>
+                      <Tag color="blue" style={{ margin: 0, fontWeight: 600 }}>
+                        槽位 #{slotNo}
+                      </Tag>
+                      <Tag
+                        color={s.hasSceneCollision ? 'warning' : 'cyan'}
+                        style={{ margin: 0 }}
+                      >
+                        {s.spaceTypeLabel}
+                      </Tag>
+                      {s.hasPersonaCollision && (
+                        <Tag
+                          icon={<UserOutlined />}
+                          color="warning"
+                          style={{ margin: 0 }}
+                        >
+                          {s.personaLabel}
+                        </Tag>
+                      )}
+                      {s.hasTitlePrefixCollision && (
+                        <Tag color="error" style={{ margin: 0 }}>
+                          标题前5字雷同
+                        </Tag>
+                      )}
+                      <Tag color={auditColor} style={{ margin: 0 }}>
+                        {auditLabel}
+                      </Tag>
+                    </Space>
+
+                    <Button
+                      size="small"
+                      icon={<EyeOutlined />}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        onSelectPost(s.post, true);
+                      }}
+                      style={{ flexShrink: 0 }}
+                    >
+                      单篇精审
+                    </Button>
+                  </Flex>
+
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+                      gap: 6,
+                    }}
+                    onClick={(ev) => ev.stopPropagation()}
+                  >
+                    {s.images.slice(0, 4).map((url) => (
+                      <div
+                        key={`${s.post.id}-thumb-${url}`}
+                        style={{
+                          aspectRatio: '3 / 4',
+                          borderRadius: 8,
+                          overflow: 'hidden',
+                          border: `1px solid ${token.colorBorderSecondary}`,
+                          background: token.colorFillQuaternary,
+                        }}
+                      >
+                        <JdGridPreviewImage rawUrl={url} />
+                      </div>
+                    ))}
+                  </div>
+
+                  <div
+                    style={{
+                      fontSize: 13.5,
+                      fontWeight: 600,
+                      color: token.colorText,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                    title={s.post.title || '未命名标题'}
+                  >
+                    {s.post.title || '未命名标题'}
+                  </div>
+
+                  <div
+                    style={{
+                      fontSize: 12,
+                      lineHeight: 1.6,
+                      color: token.colorTextSecondary,
+                      display: '-webkit-box',
+                      WebkitLineClamp: 3,
+                      WebkitBoxOrient: 'vertical',
+                      overflow: 'hidden',
+                      minHeight: 57,
+                    }}
+                  >
+                    {formattedBody || '（暂无正文内容）'}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Flex>
+      </JdImagePreviewGroup>
+    );
+  }
 
   return (
     <JdImagePreviewGroup rawUrls={previewAllUrls}>

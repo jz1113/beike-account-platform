@@ -236,3 +236,37 @@ export function resolvePanelIndex(
   const idx = finishedImages.findIndex((x) => x.key === target.key);
   return idx >= 0 ? idx + 1 : 1;
 }
+
+export interface AuditHotkeyGuardParams {
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+  targetTagName?: string;
+  isContentEditable?: boolean;
+  isInsideInputLike?: boolean;
+  modalOrDrawerOpen?: boolean;
+  hasDomOverlay?: boolean;
+  submitting?: boolean;
+}
+
+/**
+ * 审核连审快捷键避让判定：编辑文案、打开弹窗/抽屉/大图预览或按住组合键时自动忽略。
+ */
+export function shouldIgnoreAuditHotkey({
+  metaKey,
+  ctrlKey,
+  altKey,
+  targetTagName,
+  isContentEditable,
+  isInsideInputLike,
+  modalOrDrawerOpen,
+  hasDomOverlay,
+  submitting,
+}: AuditHotkeyGuardParams): boolean {
+  if (metaKey || ctrlKey || altKey) return true;
+  if (modalOrDrawerOpen || hasDomOverlay || submitting) return true;
+  if (isContentEditable || isInsideInputLike) return true;
+  const tag = (targetTagName || '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return false;
+}

@@ -2,6 +2,7 @@ import { request } from '@umijs/max';
 import {
   type ApiRes,
   buildAuthedDownloadUrl,
+  downloadPostBlob,
   postFormData,
   unwrap,
 } from './transport';
@@ -673,6 +674,7 @@ export const jdApi = {
     spaceEnv?: string;
     seasonTag?: string;
     assetStatus?: string;
+    usageFilter?: string;
     keyword?: string;
   }) =>
     unwrap(
@@ -1187,6 +1189,61 @@ export const jdApi = {
         {
           method: 'POST',
           data: payload,
+        },
+      ),
+    ),
+  exportJdContentTableXlsx: (
+    bizType: 'graphic' | 'video',
+    params: {
+      skuPoolIds?: number[];
+      auditStatus?: string;
+      online?: string;
+      channel?: string;
+      startDate?: string;
+      endDate?: string;
+      catL1?: string;
+      catL2?: string;
+      catL3?: string;
+      maxCount?: number;
+      keyword?: string;
+    },
+    filename: string,
+  ) => downloadPostBlob(`/api/jd/${bizType}/export.xlsx`, params, filename),
+  enqueueJdGraphicAutoProduce: (ids: number[]) =>
+    unwrap(
+      request<ApiRes<{ enqueued: number; alreadyRunning: number; total: number }>>(
+        '/api/jd/graphic/skus/auto-produce',
+        {
+          method: 'POST',
+          data: { ids },
+        },
+      ),
+    ),
+  stopJdGraphicAutoProduce: () =>
+    unwrap(
+      request<ApiRes<{ drained: number }>>(
+        '/api/jd/graphic/skus/auto-produce/stop',
+        {
+          method: 'POST',
+        },
+      ),
+    ),
+  enqueueJdVideoAutoProduce: (ids: number[]) =>
+    unwrap(
+      request<ApiRes<{ enqueued: number; alreadyRunning: number; total: number }>>(
+        '/api/jd/video/skus/auto-produce',
+        {
+          method: 'POST',
+          data: { ids },
+        },
+      ),
+    ),
+  stopJdVideoAutoProduce: () =>
+    unwrap(
+      request<ApiRes<{ drained: number }>>(
+        '/api/jd/video/skus/auto-produce/stop',
+        {
+          method: 'POST',
         },
       ),
     ),

@@ -100,7 +100,7 @@ describe('jdProductionPoolTrack', () => {
     });
   });
 
-  it('多槽位部分过审（maxCount=2）在全部过审前不计入已达标', () => {
+  it('多槽位部分过审（maxCount=2）即计入已过审且待补做不漏导，全满额过审标为已达标', () => {
     const partial: JdProductionCountFields = {
       maxCount: 2,
       producedCount: 2,
@@ -113,7 +113,7 @@ describe('jdProductionPoolTrack', () => {
       unproduced: 0,
       producing: 0,
       pending_audit: 1,
-      fulfilled: 0,
+      fulfilled: 1,
       rejected: 0,
     });
 
@@ -131,6 +131,45 @@ describe('jdProductionPoolTrack', () => {
       pending_audit: 0,
       fulfilled: 1,
       rejected: 0,
+    });
+    expect(resolveJdProductionCardStatusMeta(completed)).toEqual({
+      tone: 'green',
+      label: '已达标',
+    });
+
+    const activeQueueItem: JdProductionCountFields = {
+      maxCount: 2,
+      producedCount: 0,
+      approvedCount: 0,
+      pendingCount: 0,
+      rejectedCount: 0,
+      autoProducing: true,
+    };
+    const stalledPartialItem: JdProductionCountFields = {
+      maxCount: 3,
+      producedCount: 1,
+      approvedCount: 1,
+      pendingCount: 0,
+      rejectedCount: 0,
+      autoProducing: false,
+    };
+    expect(
+      computeJdProductionTrackCounts([activeQueueItem, stalledPartialItem]),
+    ).toEqual({
+      all: 2,
+      unproduced: 1,
+      producing: 1,
+      pending_audit: 0,
+      fulfilled: 1,
+      rejected: 0,
+    });
+    expect(resolveJdProductionCardStatusMeta(activeQueueItem)).toEqual({
+      tone: 'blue',
+      label: '制作中',
+    });
+    expect(resolveJdProductionCardStatusMeta(stalledPartialItem)).toEqual({
+      tone: 'green',
+      label: '已过审 1/3',
     });
   });
 

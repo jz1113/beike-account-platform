@@ -18,6 +18,7 @@ import (
 
 	"meituan-novel-backend/internal/aigateway"
 	"meituan-novel-backend/internal/model"
+	"meituan-novel-backend/internal/store"
 )
 
 type jdLifestyleArchetype struct {
@@ -151,30 +152,9 @@ func (s *Server) findJdCopyLintScriptPath(copySkill *model.CenterSkill) string {
 	return ""
 }
 
-// loadJdCopyUserPromptTemplate 优先从 jd-seed-copywriting Skill 目录加载 user_prompt_template.md。
+// loadJdCopyUserPromptTemplate 优先从 jd-seed-copywriting Skill 目录加载 user_prompt_template.md（缺失回退内置 embed）。
 func (s *Server) loadJdCopyUserPromptTemplate(copySkill *model.CenterSkill) string {
-	candidates := make([]string, 0, 3)
-	if copySkill != nil {
-		if dir := s.resolveSkillStorageDir(*copySkill); dir != "" {
-			candidates = append(candidates, filepath.Join(dir, "resources", "user_prompt_template.md"))
-		}
-	}
-	if s != nil && s.store != nil {
-		candidates = append(
-			candidates,
-			filepath.Join(s.store.DataDir(), "uploads", "skills", SkillCodeJdSeedCopywriting, "resources", "user_prompt_template.md"),
-			filepath.Join(s.store.DataDir(), "skills", SkillCodeJdSeedCopywriting, "resources", "user_prompt_template.md"),
-		)
-	}
-	for _, p := range candidates {
-		raw, err := os.ReadFile(p)
-		if err == nil {
-			if txt := strings.TrimSpace(string(raw)); txt != "" {
-				return txt
-			}
-		}
-	}
-	return ""
+	return s.loadJdSkillResourceText(copySkill, SkillCodeJdSeedCopywriting, "resources/user_prompt_template.md")
 }
 
 func buildJdCurrentSeasonContext(now time.Time) string {
@@ -215,10 +195,79 @@ func truncateJdPromptRunes(s string, maxRunes int) string {
 	return strings.TrimSpace(string(r[:maxRunes])) + "…"
 }
 
+func isJdPlainSurfaceLogoFact(hasVisibleLogo *bool, logoFact string) bool {
+	if hasVisibleLogo != nil && *hasVisibleLogo {
+		return false
+	}
+	fact := strings.TrimSpace(logoFact)
+	if hasVisibleLogo != nil && !*hasVisibleLogo {
+		if fact == "" {
+			return true
+		}
+		for _, kw := range []string{"纯素面", "无外露", "无Logo", "无logo", "无标", "无印花"} {
+			if strings.Contains(fact, kw) {
+				return true
+			}
+		}
+		return false
+	}
+	if fact == "" {
+		return false
+	}
+	for _, kw := range []string{"纯素面", "无外露", "无Logo", "无logo", "无标", "无印花"} {
+		if strings.Contains(fact, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildJdMultiviewLintMeta(mv *model.JdSkuMultiview) map[string]any {
+	if mv == nil {
+		return map[string]any{
+			"verified_views": []string{},
+			"has_side":       false,
+			"has_back":       false,
+		}
+	}
+	views := mv.VerifiedViews
+	if views == nil {
+		views = []string{}
+	}
+	meta := map[string]any{
+		"verified_views":       views,
+		"has_side":             mv.HasSide,
+		"has_back":             mv.HasBack,
+		"plain_surface_locked": isJdPlainSurfaceLogoFact(mv.HasVisibleLogo, mv.LogoFact),
+	}
+	if mv.HasVisibleLogo != nil {
+		meta["has_visible_logo"] = *mv.HasVisibleLogo
+	}
+	if s := strings.TrimSpace(mv.LogoFact); s != "" {
+		meta["logo_fact"] = s
+	}
+	if s := strings.TrimSpace(mv.Summary); s != "" {
+		meta["summary"] = s
+	}
+	return meta
+}
+
 func buildJdCopyVisualFactsContext(mv model.JdSkuMultiview, productVisualFacts, envVisualFacts string) string {
 	var parts []string
 	if s := truncateJdPromptRunes(mv.Summary, 240); s != "" {
 		parts = append(parts, "16:9多视图实物摘要："+s)
+	}
+	logoFact := truncateJdPromptRunes(mv.LogoFact, 140)
+	if mv.HasVisibleLogo != nil && *mv.HasVisibleLogo && logoFact != "" {
+		parts = append(parts, "实物固有标识/商品文字真值（严禁改写拼写或张冠李戴）："+logoFact)
+	} else if isJdPlainSurfaceLogoFact(mv.HasVisibleLogo, mv.LogoFact) {
+		desc := logoFact
+		if desc == "" {
+			desc = "纯素面无外露标识"
+		}
+		parts = append(parts, "纯素面无标硬锁（上游多视图已核实纯素面无外露Logo/胸标/印花，严禁编造“胸口小标/字母印花/Logo”）："+desc)
+	} else if logoFact != "" {
+		parts = append(parts, "表面标识事实："+logoFact)
 	}
 	if s := truncateJdPromptRunes(productVisualFacts, 280); s != "" {
 		parts = append(parts, "编排器核实外观："+s)
@@ -227,7 +276,7 @@ func buildJdCopyVisualFactsContext(mv model.JdSkuMultiview, productVisualFacts, 
 		parts = append(parts, "成图实景环境："+s)
 	}
 	if len(parts) == 0 {
-		return "- 【已核实视觉外观与场景事实】：严格对照传入的 4 张 3:4 成图肉眼所见撰写，严禁脑补未戴帽、未见魔术贴袖口等虚构细节。"
+		return "- 【已核实视觉外观与场景事实】：严格对照传入的 4 张 3:4 成图肉眼所见撰写，严禁脑补未戴帽、未见魔术贴袖口或纯素面衣服上不存在的胸标等虚构细节。"
 	}
 	return "- 【已核实视觉外观与场景事实（严禁脑补未出镜细节）】：\n  " + strings.Join(parts, "\n  ")
 }
@@ -240,14 +289,18 @@ func (s *Server) collectJdSkuSiblingCopyContext(sku model.JdSkuPoolItem, current
 
 	if s != nil && s.store != nil && (sku.ID > 0 || strings.TrimSpace(sku.SkuID) != "") {
 		if items, err := s.store.ListJdContents("graphic", "ALL", "", "ALL", strings.TrimSpace(sku.SkuID), 30); err == nil {
+			normSKU := store.NormalizeJdSkuID(sku.SkuID)
 			for _, it := range items {
 				if sku.ID > 0 && it.SkuPoolID > 0 && it.SkuPoolID != sku.ID {
 					continue
 				}
-				if it.SkuPoolID == 0 && strings.TrimSpace(sku.SkuID) != "" && it.SkuID != sku.SkuID {
+				if it.SkuPoolID == 0 && normSKU != "" && store.NormalizeJdSkuID(it.SkuID) != normSKU {
 					continue
 				}
 				if currentSlot > 0 && it.SlotIndex == currentSlot {
+					continue
+				}
+				if strings.EqualFold(strings.TrimSpace(it.AuditStatus), "rejected") {
 					continue
 				}
 				t := strings.TrimSpace(it.Title)
@@ -343,61 +396,27 @@ func (s *Server) collectJdSkuSiblingCopyContext(sku model.JdSkuPoolItem, current
 	return siblings, strings.Join(lines, "\n")
 }
 
-// buildJdCopyBaseUserPrompt 优先使用 Skill 资源模板渲染种草文案用户提示词，模板缺失时回退内置 Go 字符串模板。
+// buildJdCopyBaseUserPrompt 从 Skill 资源模板 resources/user_prompt_template.md 渲染种草文案用户提示词。
 func (s *Server) buildJdCopyBaseUserPrompt(
 	copySkill *model.CenterSkill,
 	arch jdLifestyleArchetype,
 	backConstraint, seasonContext, visualFactsContext, siblingDedupContext, factText, bodyStructureRule string,
 ) string {
-	if tpl := s.loadJdCopyUserPromptTemplate(copySkill); tpl != "" {
-		replacer := strings.NewReplacer(
-			"{{slot_index}}", strconv.Itoa(arch.SlotIndex),
-			"{{arch_code}}", arch.Code,
-			"{{arch_name}}", arch.Name,
-			"{{title_angle}}", arch.TitleAngle,
-			"{{copy_focus}}", arch.CopyFocus,
-			"{{back_constraint}}", backConstraint,
-			"{{season_context}}", seasonContext,
-			"{{visual_facts_context}}", visualFactsContext,
-			"{{sibling_dedup_context}}", siblingDedupContext,
-			"{{fact_text}}", factText,
-			"{{body_structure_rule}}", strings.TrimRight(bodyStructureRule, "\r\n"),
-		)
-		return replacer.Replace(tpl)
-	}
-	return fmt.Sprintf(
-		"请对照上传的 4 张 3:4 成图（顺序为 01～04）、《已核实视觉与时令约束》与《商品事实锚点》，按分配好的第 %d 槽位创作方向撰写 1 篇冲刺京东「人审优质」标准的种草图文。\n\n"+
-			"【创作方向（Slot %d）】%s（%s）\n"+
-			"- 标题公式：%s\n"+
-			"- 正文重点：%s\n"+
-			"- %s\n"+
-			"%s\n"+
-			"%s\n"+
-			"%s\n"+
-			"- 【看图说话防脑补锁（一票否决）】：只写 4 张成图中真实拍出的穿着形态与细节！图中模特未戴帽时严禁写“连帽戴上有型”，无袖口魔术贴特写时严禁编造“魔术贴调节带”，未拍变形穿法（如当围脖/一帽三戴/拆胆）严禁写入文案！局部未露主品的图（如仅拍鞋脚）仅作氛围呼应。\n"+
-			"- 【去水词与拒绝报菜名】：严禁挨个点名 ≥4 个普通部位（主拉链顺滑/手机钥匙放进去不担心掉等套话）凑字数；严禁“XX最怕/最烦…”苦情八股开头，严禁“都能用/都能兼顾/随便搭都好看/利落又耐看”万能尾巴收尾，严禁使用“姐妹/宝子/轻到没存在感/行头瞬间/氛围感拉满/XX神器”等软文词。\n\n"+
-			"%s\n\n"+
-			"【输出格式铁律】\n"+
-			"1. `title`：严格 12～20 字（冲优甜区 13～17 字）：12～15 字用紧凑单句，16～20 字必须用中文标点（，/！/：）或 ｜ 拆分为双分句；以生活切片＋颜色款型真实表达，不硬塞品牌名、禁“实测/扛风/不透寒”广告腔，严禁空格断句、半角标点及句尾句号。\n"+
-			"2. `alt_titles`：提供 2 个备选标题，分别覆盖紧凑单句式（12～15字）与双分句标点/｜式（15～18字），风格正交且不硬塞品牌。\n"+
-			"%s"+
-			"   - 排版硬规范：每个自然段首行缩进 2 个全角中文空格（　　），段与段之间严格单换行 \\n，严禁空行（\\n\\n）。\n"+
-			"4. `overlay_headline`：6～12 字封面主花字；`overlay_tags`：2～3 个 2～5 字短标签。\n\n"+
-			"请严格只输出如下 JSON 对象：\n"+
-			`{"title":"","alt_titles":["",""],"body_text":"","overlay_headline":"","overlay_tags":["",""]}`,
-		arch.SlotIndex,
-		arch.SlotIndex,
-		arch.Code,
-		arch.Name,
-		arch.TitleAngle,
-		arch.CopyFocus,
-		backConstraint,
-		seasonContext,
-		visualFactsContext,
-		siblingDedupContext,
-		factText,
-		bodyStructureRule,
+	tpl := s.loadJdCopyUserPromptTemplate(copySkill)
+	replacer := strings.NewReplacer(
+		"{{slot_index}}", strconv.Itoa(arch.SlotIndex),
+		"{{arch_code}}", arch.Code,
+		"{{arch_name}}", arch.Name,
+		"{{title_angle}}", arch.TitleAngle,
+		"{{copy_focus}}", arch.CopyFocus,
+		"{{back_constraint}}", backConstraint,
+		"{{season_context}}", seasonContext,
+		"{{visual_facts_context}}", visualFactsContext,
+		"{{sibling_dedup_context}}", siblingDedupContext,
+		"{{fact_text}}", factText,
+		"{{body_structure_rule}}", strings.TrimRight(bodyStructureRule, "\r\n"),
 	)
+	return replacer.Replace(tpl)
 }
 
 func runJdCopyLintScript(ctx context.Context, scriptPath string, payload map[string]any) (*jdCopyLintReport, error) {
@@ -510,14 +529,41 @@ func splitJdSentences(text string) []string {
 }
 
 func formatJdSeedParagraphIndent(line string) string {
-	trimmed := strings.TrimSpace(strings.TrimLeft(line, " \t　"))
-	if trimmed == "" || reJdBulletPrefix.MatchString(trimmed) {
-		return trimmed
-	}
-	return "　　" + trimmed
+	return strings.TrimSpace(strings.TrimLeft(line, " \t　"))
 }
 
-// normalizeJdSeedBodyParagraphs 将单行、粘连分点或含多余空格的种草正文归一化为「自然段首行缩进两字符（　　）+ 段间单换行不空行」文本。
+// cleanJdGraphicExportBody 清洗用于前端展示、人工保存及导出的图文正文，保证 100% 所见即所得：
+// - 单行未分段或粘连分点文本，委托 normalizeJdSeedBodyParagraphs 自动拆行；
+// - 已含换行（含历史缩进稿件或人工调好的空行/分段），剥离首行全角缩进空格与规范项目符号后保留实际换行。
+func cleanJdGraphicExportBody(raw string) string {
+	unescaped := strings.ReplaceAll(strings.ReplaceAll(raw, `\r\n`, "\n"), `\n`, "\n")
+	normalized := strings.ReplaceAll(strings.ReplaceAll(unescaped, "\r\n", "\n"), "\r", "\n")
+	normalized = strings.Trim(normalized, " \t　\n")
+	if normalized == "" {
+		return ""
+	}
+	if !strings.Contains(normalized, "\n") {
+		return normalizeJdSeedBodyParagraphs(normalized)
+	}
+	rawLines := strings.Split(normalized, "\n")
+	outLines := make([]string, 0, len(rawLines))
+	for _, rawLn := range rawLines {
+		ln := strings.Trim(rawLn, " \t　")
+		if ln == "" {
+			outLines = append(outLines, "")
+			continue
+		}
+		if m := reJdBulletPrefix.FindStringSubmatch(ln); len(m) > 1 {
+			outLines = append(outLines, "· "+strings.TrimSpace(m[1]))
+		} else {
+			outLines = append(outLines, ln)
+		}
+	}
+	res := reJdMultiNewline.ReplaceAllString(strings.Join(outLines, "\n"), "\n\n")
+	return strings.Trim(res, "\n")
+}
+
+// normalizeJdSeedBodyParagraphs 将单行、粘连分点或含多余空格的种草正文归一化为「自然段顶格无首行缩进 + 段间单换行不空行」文本。
 func normalizeJdSeedBodyParagraphs(raw string) string {
 	// 先还原模型偶发输出的字面量转义换行（\r\n / \n），再执行标准换行归一
 	unescaped := strings.ReplaceAll(strings.ReplaceAll(raw, `\r\n`, "\n"), `\n`, "\n")
@@ -691,6 +737,10 @@ var jdCopyBannedTextReplacer = strings.NewReplacer(
 	"天花板", "代表款",
 	"绝对", "确实",
 	"100%", "妥妥",
+	"冬日治愈", "冬日温暖治愈感",
+	"穿上这", "上身这",
+	"穿上", "上身",
+	"私服", "日常穿搭",
 )
 
 func sanitizeJdCopyFactTextForPrompt(factText string) string {
@@ -708,6 +758,8 @@ func normalizeJdCopyPunctuation(text string, isTitle bool) string {
 	s = strings.ReplaceAll(s, "?", "？")
 	s = strings.ReplaceAll(s, "|", "｜")
 	if isTitle {
+		s = strings.ReplaceAll(s, ":", "：")
+		s = strings.ReplaceAll(s, ";", "；")
 		s = strings.ReplaceAll(s, " ", "")
 		s = strings.TrimRight(s, "。.")
 	}
@@ -716,14 +768,14 @@ func normalizeJdCopyPunctuation(text string, isTitle bool) string {
 
 func isJdCopyTitleCompliant(t string) bool {
 	s := strings.TrimSpace(t)
-	if s == "" || strings.ContainsAny(s, " ,!?.|") || strings.HasSuffix(s, "。") {
+	if s == "" || strings.ContainsAny(s, " ,!?;:.|") || strings.HasSuffix(s, "。") {
 		return false
 	}
 	n := utf8.RuneCountInString(s)
 	if n < 12 || n > 20 {
 		return false
 	}
-	if n >= 16 && !strings.ContainsAny(s, "，｜：！；、") {
+	if n >= 16 && !strings.ContainsAny(s, "，｜：！？") {
 		return false
 	}
 	return true
@@ -732,7 +784,7 @@ func isJdCopyTitleCompliant(t string) bool {
 func splitLongJdTitleForCompliance(t string) string {
 	s := normalizeJdCopyPunctuation(jdCopyBannedTextReplacer.Replace(t), true)
 	runes := []rune(s)
-	if len(runes) < 16 || len(runes) > 20 || strings.ContainsAny(s, "，｜：！；、") {
+	if len(runes) < 16 || len(runes) > 20 || strings.ContainsAny(s, "，｜：！？") {
 		return s
 	}
 	for _, kw := range []string{"穿这件", "试了", "选这件", "出门", "防风", "通勤", "爬山", "徒步"} {
@@ -818,9 +870,21 @@ func (s *Server) generateAndHealJdSeedCopy(
 	var skillPrompt string
 	var copySkill *model.CenterSkill
 	if copySkillID > 0 {
-		skillPrompt = s.resolveJdGraphicSkillPrompt(copySkillID)
 		if sk, err := s.store.GetCenterSkill(copySkillID); err == nil && sk != nil {
 			copySkill = sk
+			if strings.TrimSpace(sk.SkillCode) != "" {
+				p, loadedSk, pErr := s.resolveProjectSkillPrompt("jd_graphic", sk.SkillCode, []string{"jd_graphic"}, "")
+				if pErr != nil {
+					return nil, nil, "", pErr
+				}
+				skillPrompt = p
+				if loadedSk != nil {
+					copySkill = loadedSk
+				}
+			}
+		}
+		if strings.TrimSpace(skillPrompt) == "" {
+			skillPrompt = s.resolveJdGraphicSkillPrompt(copySkillID)
 		}
 	} else {
 		p, sk, err := s.resolveProjectSkillPrompt(
@@ -840,16 +904,25 @@ func (s *Server) generateAndHealJdSeedCopy(
 	factText := buildJdSkuFactAnchorText(&sku)
 	factTextForPrompt := sanitizeJdCopyFactTextForPrompt(factText)
 	anchorMap := buildJdSkuStructuredAnchor(sku, factText)
-	mvMeta := map[string]any{
-		"verified_views": mv.VerifiedViews,
-		"has_side":       mv.HasSide,
-		"has_back":       mv.HasBack,
-	}
+	mvMeta := buildJdMultiviewLintMeta(&mv)
 	catJoined := strings.TrimSpace(strings.Trim(strings.Join([]string{sku.CatL1, sku.CatL2, sku.CatL3}, "/"), "/"))
 
 	backConstraint := "已核实包含背面视角，仅可描述图中真实可见细节。"
 	if !mv.HasBack {
 		backConstraint = "【铁律：has_back=false】当前商品无背面实证，且 4 张成图不含背面视图；全篇标题、正文与花字严禁出现任何后背印花、背面图案、后贴袋或背部剪裁描写！"
+	}
+	if !mv.HasSide && len(mv.VerifiedViews) > 0 {
+		hasSideView := false
+		for _, v := range mv.VerifiedViews {
+			nv := strings.ToLower(strings.TrimSpace(v))
+			if nv == "side" || nv == "angle_45" || nv == "angle45" {
+				hasSideView = true
+				break
+			}
+		}
+		if !hasSideView {
+			backConstraint += " 同时当前无侧面实证（has_side=false），严禁臆造侧边大贴袋、侧袖臂章等未出镜侧面结构。"
+		}
 	}
 
 	now := time.Now()
@@ -857,23 +930,25 @@ func (s *Server) generateAndHealJdSeedCopy(
 	visualFactsContext := buildJdCopyVisualFactsContext(mv, productVisualFacts, envVisualFacts)
 	siblingPosts, siblingDedupContext := s.collectJdSkuSiblingCopyContext(sku, arch.SlotIndex)
 
-	bodyStructureRule := "3. `body_text`：80～250 字（冲优黄金甜区 125～180 字），全角中文标点，**必须写成 2～3 个自然口语短段落（每段首行缩进 2 个全角中文空格 `　　`，段间单换行 `\\n` 不空行）**：①真实生活切片切入（不硬塞品牌） → ②第 2 段只抓 2～3 个成图可见细节写透真实体验（禁报零件菜名、禁“压手/走线密实”等报告词） → ③真实穿后感或留用感受自然收尾（严禁客服报身高体重拍大一码与擦洗说教，严禁“都能兼顾”尾巴）。**严禁使用「· 小标题｜」说明书式分点**，严禁连续 9 字照抄商详原文。\n"
+	bodyStructureRule := s.loadJdSkillResourceText(copySkill, SkillCodeJdSeedCopywriting, "resources/graphic_body_narrative_rule.md")
 	if isJdBulletStyleCategory(sku, arch.SlotIndex) {
-		bodyStructureRule = "3. `body_text`：80～250 字（冲优黄金甜区 125～185 字），全角中文标点，首段自然场景切入（首行 `　　` 缩进），单换行 `\\n` 后使用 2～3 条精炼的「· 记忆锚点｜核实参数 + 真实体感」分点（单条一行），末段用个人真实使用体会（首行 `　　` 缩进）单换行收尾，段间不空行，严禁连续 9 字照抄商详原文。\n"
+		bodyStructureRule = s.loadJdSkillResourceText(copySkill, SkillCodeJdSeedCopywriting, "resources/graphic_body_bullet_rule.md")
 	}
 
-	sysPrompt := strings.TrimSpace(skillPrompt) + "\n\n你现在是京东真实素人穿搭/生活买家笔记作者（非电商客服、非广告文案）。请严格对照传入的 4 张 3:4 实拍成图、《当前发帖时令锁》、《已核实视觉外观与场景事实》与《商品事实锚点》，做到：1) 标题 12～15 字用单句，16～20 字必须用中文逗号或｜拆双分句，以生活体感+颜色款型自然表达，**绝不生硬植入品牌名**；2) 同商品多篇必须错开标题前 5 字开头词与正文首句角度；3) 严格对齐当前真实季节与月份，忽略商详“26春季新品”等货盘批次词；4) 每段首行缩进 2 个全角中文空格（　　），段间单换行不空行；5) 严禁使用“实测/扛风/不透寒/压手/走线密实/辨识度高”等营销品控腔，除明确分配的 Slot 5 外绝不在末尾硬写身高体重码数与湿纸巾保养说教。内部思考请高度精炼（不超过150字，不要用英文逐张复述画面背景），直接快速输出纯 JSON，不要任何 Markdown 代码块以外的解释文字。"
+	roleSuffix := s.loadJdSkillResourceText(copySkill, SkillCodeJdSeedCopywriting, "resources/graphic_system_role_suffix.md")
+	sysPrompt := strings.TrimSpace(strings.TrimSpace(skillPrompt) + "\n\n" + roleSuffix)
 	baseUserPrompt := s.buildJdCopyBaseUserPrompt(copySkill, arch, backConstraint, seasonContext, visualFactsContext, siblingDedupContext, factTextForPrompt, bodyStructureRule)
 
 	lintScript := s.findJdCopyLintScriptPath(copySkill)
 	var draft jdCopyDraftOutput
 	var lastReport *jdCopyLintReport
 	currentPrompt := baseUserPrompt
+	needFallbackModel := false
 
-	for attempt := 0; attempt <= 1; attempt++ {
+	for attempt := 0; attempt <= 2; attempt++ {
 		callModel := copywritingModel
-		if attempt > 0 && !strings.EqualFold(callModel, "gemini-4-argon") && s.isJdAiModelReady("gemini-4-argon") {
-			// 若首轮思考型模型因推理过长被截断返回空 JSON 且 gemini-4-argon 有可用站点，次轮自动切至非长思考 VLM 兜底直出 JSON
+		if attempt > 0 && needFallbackModel && !strings.EqualFold(callModel, "gemini-4-argon") && s.isJdAiModelReady("gemini-4-argon") {
+			// 若上一轮思考型模型因推理过长被截断返回空/非JSON且 gemini-4-argon 有可用站点，次轮自动切至非长思考 VLM 兜底直出 JSON
 			callModel = "gemini-4-argon"
 		}
 		resp, err := aigateway.InvokeMultimodalChat(ctx, s.store, aigateway.ChatInvokeRequest{
@@ -893,9 +968,10 @@ func (s *Server) generateAndHealJdSeedCopy(
 		}
 		jsonStr := extractJSONBlock(resp.Content)
 		if jsonStr == "" || json.Unmarshal([]byte(jsonStr), &draft) != nil {
-			if attempt >= 1 {
+			if attempt >= 2 {
 				return nil, nil, baseUserPrompt, errors.New("文案模型未返回合法 JSON 稿件")
 			}
+			needFallbackModel = true
 			currentPrompt = baseUserPrompt + "\n\n【格式纠偏】上一次输出未能解析为合法 JSON，请严格仅输出合法 JSON 对象。"
 			continue
 		}
@@ -903,12 +979,14 @@ func (s *Server) generateAndHealJdSeedCopy(
 		draft.Title = strings.TrimSpace(draft.Title)
 		draft.BodyText = normalizeJdSeedBodyParagraphs(draft.BodyText)
 		if draft.Title == "" || draft.BodyText == "" {
-			if attempt >= 1 {
+			if attempt >= 2 {
 				return nil, nil, baseUserPrompt, errors.New("生成的种草标题或正文为空")
 			}
+			needFallbackModel = true
 			currentPrompt = baseUserPrompt + "\n\n【完整性纠偏】title 与 body_text 均不能为空，请重新输出完整 JSON。"
 			continue
 		}
+		needFallbackModel = false
 
 		localAutoHealJdCopyDraft(&draft)
 
@@ -941,8 +1019,8 @@ func (s *Server) generateAndHealJdSeedCopy(
 		}
 		rep.RetryCount = attempt
 		lastReport = rep
-		if len(rep.Errors) > 0 && attempt == 0 {
-			// 若命中违禁词、字数超限或同 SKU 标题撞前缀，自动带 AutoFixPrompt 触发一次定向自愈重写
+		if len(rep.Errors) > 0 && attempt < 2 {
+			// 若命中违禁词、字数超限或同 SKU 标题撞前缀，自动带 AutoFixPrompt 触发定向自愈重写（最多重试 2 次）
 			fixPrompt := strings.TrimSpace(rep.AutoFixPrompt)
 			if fixPrompt == "" {
 				fixPrompt = "请修复以下质检错误并严格输出合法 JSON：\n- " + strings.Join(rep.Errors, "\n- ")
@@ -951,6 +1029,10 @@ func (s *Server) generateAndHealJdSeedCopy(
 			continue
 		}
 		break
+	}
+
+	if lastReport != nil && len(lastReport.Errors) > 0 {
+		return &draft, lastReport, baseUserPrompt, fmt.Errorf("种草文案经 %d 次自愈仍未通过合规质检（严禁带病入库）：%s", lastReport.RetryCount, strings.Join(lastReport.Errors, "；"))
 	}
 
 	return &draft, lastReport, baseUserPrompt, nil

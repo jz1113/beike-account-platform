@@ -24,6 +24,7 @@ import {
   JdThumb,
   jdGridImageReducer,
   markJdImageLoaded,
+  preloadJdPostImages,
   preloadJdSkuImages,
   supportsJdThumbProxy,
 } from './JdSafeImage';
@@ -272,5 +273,49 @@ describe('JdSafeImage (JdThumb & JdGridPreviewImage)', () => {
     expect(html).toContain('min(86vw, 1240px)');
     expect(html).toContain('pointer-events:none');
     expect(html).toContain('pointer-events:auto');
+  });
+
+  it('preloadJdPostImages 对 4 张成品图统一预热带 thumb=1 的缩略图地址（与网格视图缓存对齐）', () => {
+    mocks.getAuthToken.mockReturnValue(null);
+    const requestedSrcs: string[] = [];
+    class MockImage {
+      decoding = '';
+      fetchPriority = '';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(val: string) {
+        requestedSrcs.push(val);
+        this.onload?.();
+      }
+    }
+    vi.stubGlobal('window', {
+      Image: MockImage,
+      location: {
+        href: 'http://127.0.0.1:5173/manage/jd/graphic/audit',
+        origin: 'http://127.0.0.1:5173',
+      },
+    });
+
+    const tosImages = [1, 2, 3, 4].map(
+      (i) =>
+        `https://jdtw.tos-cn-beijing.volces.com/posts/demo-slot/${i}.jpg`,
+    );
+    preloadJdPostImages(
+      {
+        coverUrl: tosImages[0],
+        mediaFiles: tosImages.map((url) => ({ url })),
+      },
+      { priority: 'high' },
+    );
+
+    expect(requestedSrcs).toHaveLength(4);
+    for (let i = 0; i < 4; i += 1) {
+      const parsed = new URL(requestedSrcs[i], 'http://127.0.0.1:5173');
+      expect(parsed.pathname).toBe('/api/jd/proxy-image');
+      expect(parsed.searchParams.get('url')).toBe(tosImages[i]);
+      expect(parsed.searchParams.get('thumb')).toBe('1');
+      expect(requestedSrcs[i]).toBe(buildJdThumbImageUrl(tosImages[i]));
+    }
+    vi.unstubAllGlobals();
   });
 });

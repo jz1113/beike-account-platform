@@ -79,6 +79,10 @@ func scanJdContent(sc jdScanner) (model.JdContentItem, error) {
 		return item, err
 	}
 	item.PublishedOnline = onlineInt == 1
+	if item.BizType == "graphic" || item.BizType == "" {
+		item.Title = strings.TrimSpace(item.Title)
+		item.BodyText = StripJdGraphicLeadingIndent(item.BodyText)
+	}
 	item.MediaFiles = make([]model.JdMediaFile, 0)
 	if strings.TrimSpace(mediaJSON) != "" {
 		_ = json.Unmarshal([]byte(mediaJSON), &item.MediaFiles)
@@ -318,6 +322,9 @@ func (s *Store) SaveJdContent(item model.JdContentItem) (int64, error) {
 		return 0, errors.New("无效的京东业务类型")
 	}
 	item.Title = strings.TrimSpace(item.Title)
+	if item.BizType == "graphic" || item.BizType == "" {
+		item.BodyText = StripJdGraphicLeadingIndent(item.BodyText)
+	}
 	if item.Title == "" {
 		return 0, errors.New("内容标题不能为空")
 	}
@@ -922,4 +929,34 @@ func CompressAndRotateSQLiteBackup(rawBackupPath, dbBaseName string, keepCount i
 		}
 	}
 	return gzPath, nil
+}
+
+// StripJdGraphicLeadingIndent 剥离种草正文自然段首的半角/全角缩进空格（如历史 \u3000\u3000），
+// 保持顶格左对齐，同时完整保留人工调整的换行与至多单个段落空行。
+func StripJdGraphicLeadingIndent(raw string) string {
+	unescaped := strings.ReplaceAll(strings.ReplaceAll(raw, `\r\n`, "\n"), `\n`, "\n")
+	normalized := strings.ReplaceAll(strings.ReplaceAll(unescaped, "\r\n", "\n"), "\r", "\n")
+	normalized = strings.Trim(normalized, " \t　\n")
+	if normalized == "" {
+		return ""
+	}
+	lines := strings.Split(normalized, "\n")
+	out := make([]string, 0, len(lines))
+	blankStreak := 0
+	for _, ln := range lines {
+		cleaned := strings.Trim(ln, " \t　")
+		if cleaned == "" {
+			blankStreak++
+			if blankStreak <= 1 && len(out) > 0 {
+				out = append(out, "")
+			}
+			continue
+		}
+		blankStreak = 0
+		out = append(out, cleaned)
+	}
+	for len(out) > 0 && out[len(out)-1] == "" {
+		out = out[:len(out)-1]
+	}
+	return strings.Join(out, "\n")
 }

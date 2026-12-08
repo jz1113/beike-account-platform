@@ -9,7 +9,6 @@ import {
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { history, useAccess, useSearchParams } from '@umijs/max';
 import {
-  Alert,
   App,
   Button,
   Card,
@@ -271,19 +270,6 @@ export const JdManualSalvagePoolView: React.FC<
 
   return (
     <Flex vertical gap={12}>
-      <Alert
-        type="warning"
-        showIcon
-        title={
-          <span>
-            以下商品经 AI 视觉核验后
-            <strong>未找到匹配当前标题与规格的图片</strong>
-            ，系统已自动放弃强行保底，并<strong>完整保留全部原始采集图</strong>
-            （含原主图/规格图/兄弟变体图）等待人工回捞。进入详情页手动勾选可用图或补充上传实拍图即可回归制作池；确认无图可做可直接放弃删除。
-          </span>
-        }
-      />
-
       <Card
         variant="outlined"
         styles={{ body: { padding: '14px 18px' } }}

@@ -26,11 +26,14 @@ import (
 const defaultJdSeedAssetLibDir = "/Volumes/H/运动户外_实拍资产库"
 
 type jdAssetPoseItem struct {
+	ID              string `json:"id"`
 	PoseID          string `json:"pose_id"`
 	Slot            string `json:"slot"`
+	CatL3           string `json:"cat_l3"`
 	Cate3           string `json:"cate3"`
 	SourceTier      string `json:"source_tier"`
 	WireframePath   string `json:"wireframe_path"`
+	FilePath        string `json:"file_path"`
 	Gender          string `json:"gender"`
 	BodyBuild       string `json:"body_build"`
 	ShotScale       string `json:"shot_scale"`
@@ -46,7 +49,9 @@ type jdAssetPoseItem struct {
 
 type jdAssetEnvItem struct {
 	Path        string `json:"path"`
+	FilePath    string `json:"file_path"`
 	PostID      string `json:"post_id"`
+	CatL3       string `json:"cat_l3"`
 	Cate3       string `json:"cate3"`
 	EnvPromptCN string `json:"env_prompt_cn"`
 }
@@ -160,6 +165,15 @@ func loadJdSeedAssetSnapshot() *jdSeedAssetSnapshot {
 		var list []jdAssetPoseItem
 		if json.Unmarshal(raw, &list) == nil {
 			for _, it := range list {
+				if strings.TrimSpace(it.WireframePath) == "" {
+					it.WireframePath = strings.TrimSpace(it.FilePath)
+				}
+				if strings.TrimSpace(it.PoseID) == "" {
+					it.PoseID = strings.TrimSpace(it.ID)
+				}
+				if strings.TrimSpace(it.Cate3) == "" {
+					it.Cate3 = strings.TrimSpace(it.CatL3)
+				}
 				if strings.TrimSpace(it.WireframePath) != "" {
 					snap.Poses = append(snap.Poses, it)
 				}
@@ -170,6 +184,12 @@ func loadJdSeedAssetSnapshot() *jdSeedAssetSnapshot {
 		var list []jdAssetEnvItem
 		if json.Unmarshal(raw, &list) == nil {
 			for _, it := range list {
+				if strings.TrimSpace(it.Path) == "" {
+					it.Path = strings.TrimSpace(it.FilePath)
+				}
+				if strings.TrimSpace(it.Cate3) == "" {
+					it.Cate3 = strings.TrimSpace(it.CatL3)
+				}
 				if strings.TrimSpace(it.Path) != "" {
 					snap.Envs = append(snap.Envs, it)
 				}
@@ -638,6 +658,51 @@ func fileToImageDataURI(path string) (string, error) {
 		mime = "image/png"
 	}
 	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(raw), nil
+}
+
+// encodeJdGridRefFileToDataURI 编码四宫格 1～9 独立参考图为紧凑 DataURI（<= 900KB 直接透传，超出时等比缩放到长边 <= 1600 并编码为 Quality 90 JPEG）。
+func encodeJdGridRefFileToDataURI(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	const maxDirectBytes = 900 * 1024
+	if len(raw) <= maxDirectBytes {
+		mime := http.DetectContentType(raw)
+		if !strings.HasPrefix(mime, "image/") {
+			mime = "image/png"
+		}
+		return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(raw), nil
+	}
+	src, _, decErr := image.Decode(bytes.NewReader(raw))
+	if decErr != nil || src == nil {
+		return fileToImageDataURI(path)
+	}
+	sb := src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	if sw <= 0 || sh <= 0 {
+		return fileToImageDataURI(path)
+	}
+	const maxLongEdge = 1600
+	targetImg := src
+	if sw > maxLongEdge || sh > maxLongEdge {
+		var nw, nh int
+		if sw >= sh {
+			nw = maxLongEdge
+			nh = max(1, int(float64(sh)*float64(maxLongEdge)/float64(sw)))
+		} else {
+			nh = maxLongEdge
+			nw = max(1, int(float64(sw)*float64(maxLongEdge)/float64(sh)))
+		}
+		dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
+		xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, sb, xdraw.Over, nil)
+		targetImg = dst
+	}
+	var buf bytes.Buffer
+	if jErr := jpeg.Encode(&buf, targetImg, &jpeg.Options{Quality: 90}); jErr != nil {
+		return fileToImageDataURI(path)
+	}
+	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }
 
 func pickPersonaCard(snap *jdSeedAssetSnapshot, sku model.JdSkuPoolItem, slotIndex int) jdAssetPersonaCard {

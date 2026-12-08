@@ -338,7 +338,7 @@ func TestJdGraphicQuotaGateAndOwnerSubject(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"choices": []map[string]any{{
 					"message": map[string]any{
-						"content": `{"title":"早晚通勤随手抓穿这件灰蓝夹克真省心","body_text":"　　早上出门风大，随手抓起这件灰蓝外套套上就走。\n　　立领挡风不勒脖子，口袋拉链顺滑不卡顿。\n　　连续穿了一周上下班，越穿越喜欢。","overlay_headline":"灰蓝通勤夹克","overlay_tags":["通勤穿搭"]}`,
+						"content": `{"title":"早晚通勤常穿，这件灰蓝夹克真省心","body_text":"　　早上出门赶地铁遇到起风降温，随手抓起这件灰蓝色立领外套配深色长裤就很利落。\n　　高领拉起来挡风不勒脖子，两侧口袋拉链顺滑不卡顿，哑光面料日常穿也不容易显皱。\n　　连续穿了一周上下班都很顺眼，算是衣柜里留用率很高的一件通勤外套。","overlay_headline":"灰蓝通勤夹克","overlay_tags":["通勤穿搭"]}`,
 					},
 				}},
 			})

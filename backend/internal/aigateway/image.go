@@ -661,7 +661,7 @@ func normalizeMultipartImageBytes(idx int, raw []byte) (multipartImageFile, erro
 		return multipartImageFile{}, fmt.Errorf("第 %d 张参考图无法解码为图片：%w", idx+1, err)
 	}
 	var jpgBuf bytes.Buffer
-	if err := jpeg.Encode(&jpgBuf, img, &jpeg.Options{Quality: 88}); err != nil {
+	if err := jpeg.Encode(&jpgBuf, img, &jpeg.Options{Quality: 95}); err != nil {
 		return multipartImageFile{}, fmt.Errorf("第 %d 张参考图重编码 JPEG 失败：%w", idx+1, err)
 	}
 	out := jpgBuf.Bytes()

@@ -5,7 +5,7 @@ import { JdGraphicAuditStudio } from './JdGraphicAuditStudio';
 const JdGraphicAuditPage: React.FC = () => (
   <PageContainer
     header={{ title: false, breadcrumb: {} }}
-    childrenContentStyle={{ paddingInline: 20, paddingBlock: 16 }}
+    childrenContentStyle={{ paddingInline: 16, paddingBlock: 10 }}
   >
     <JdGraphicAuditStudio />
   </PageContainer>

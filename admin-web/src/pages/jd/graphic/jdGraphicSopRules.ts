@@ -616,14 +616,12 @@ function finalizeSegmentEnding(
 }
 
 function formatJdSeedParagraphIndent(line: string): string {
-  const clean = line.replace(/^[ \t\u3000]+|[ \t\u3000]+$/g, '');
-  if (!clean || BULLET_LINE_RE.test(clean)) return clean;
-  return `　　${clean}`;
+  return line.replace(/^[ \t\u3000]+|[ \t\u3000]+$/g, '');
 }
 
 /**
  * 将「痛点/导语 + 分点清单 + 收尾总结」混排或单行散文正文规范化为
- * 「每段首行缩进 2 个全角中文空格（　　）+ 段间单换行不空行」的阅读文本，
+ * 「自然段顶格无首行缩进 + 段间单换行不空行」的阅读文本，
  * 保证对已分段文本完全幂等，且不误拆词中圆点（如「阿迪达斯·三叶草」「T12·S」）。
  */
 export function formatJdSeedBodyText(raw = ''): string {
@@ -706,7 +704,7 @@ export function formatJdSeedBodyText(raw = ''): string {
     lines.push(cleanBullet);
   }
 
-  // 3. 若全文仍为单行纯散文且无分点，按句末标点做三段式自然换行（首行缩进 2 字符，段间不空行）
+  // 3. 若全文仍为单行纯散文且无分点，按句末标点做三段式自然换行（顶格无首行缩进，段间不空行）
   const hasBullets = lines.some((l) => BULLET_LINE_RE.test(l));
   if (lines.length === 1 && !hasBullets) {
     const sentences = (lines[0].match(/[^。！？]+[。！？]+|[^。！？]+$/g) || [])
@@ -735,12 +733,43 @@ export function formatJdSeedBodyText(raw = ''): string {
     }
   }
 
-  // 4. 所有段落与分点均采用单换行（\n）不空行，非分点自然段统一首行缩进 2 个全角中文空格
+  // 4. 所有段落与分点均采用单换行（\n）不空行，顶格无首行缩进
   return lines
     .map(formatJdSeedParagraphIndent)
     .join('\n')
     .replace(/\n{2,}/g, '\n')
     .replace(/[ \t\r\n]+$/, '');
+}
+
+/**
+ * 清洗并规整用于「前端展示 / 人工保存 / 导出」的正文文本，确保 100% 所见即所得：
+ * - 单行未分段或挤在一起的分点文本，自动调用 formatJdSeedBodyText 分段；
+ * - 已含换行（包括人工在编辑器里调整的分段或单空行）按逐行剥离行首/尾半角及全角缩进空格、统一项目符号，保留实际换行节奏。
+ */
+export function cleanJdSeedExportBodyText(raw = ''): string {
+  const unescaped = (raw || '')
+    .replace(/\\r\\n/g, '\n')
+    .replace(/\\n/g, '\n');
+  const normalized = unescaped
+    .replace(/\r\n?/g, '\n')
+    .replace(/^[ \t\u3000\n]+|[ \t\u3000\n]+$/g, '');
+  if (!normalized) return '';
+  if (!normalized.includes('\n')) {
+    return formatJdSeedBodyText(normalized);
+  }
+  const cleanedLines = normalized.split('\n').map((rawLine) => {
+    const line = rawLine.replace(/^[ \t\u3000]+|[ \t\u3000]+$/g, '');
+    if (!line) return '';
+    const bulletMatch = line.match(BULLET_LINE_RE);
+    if (bulletMatch) {
+      return `· ${bulletMatch[1].trim()}`;
+    }
+    return line;
+  });
+  return cleanedLines
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/^\n+|\n+$/g, '');
 }
 
 /**

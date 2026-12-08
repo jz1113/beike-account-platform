@@ -378,6 +378,9 @@ func (s *Server) listJdSkusByBiz(w http.ResponseWriter, r *http.Request, bizType
 		}
 	}
 
+	for i := range items {
+		items[i].AutoProducing = s.isJdSkuAutoProducing(items[i])
+	}
 	s.enqueueJdSkuListPrewarm(items)
 
 	writeOK(w, map[string]any{
@@ -467,6 +470,7 @@ func (s *Server) getJdSkuDetailByBiz(w http.ResponseWriter, r *http.Request, biz
 		writeErr(w, http.StatusForbidden, "无权查看其他机构的 SKU 详情")
 		return
 	}
+	res.Item.AutoProducing = s.isJdSkuAutoProducing(*res.Item)
 	s.enqueueJdSkuDetailPrewarm(res)
 	writeOK(w, res)
 }
@@ -1138,18 +1142,18 @@ func (s *Server) importJdSkusByBiz(w http.ResponseWriter, r *http.Request, bizTy
 	}
 	s.store.RecordBizLog(projectKey, orgID, orgName, uid, actorName, "批量导入每日SKU表", fmt.Sprintf("日期=%s (%s·D%d) 新增 %d · 更新 %d", assignDate, coord.NodeLabel, coord.DayInNode, created, updated), sourceSheet)
 
-	// 导入图文表格后自动触发后台采集（已配置万邦凭据时生效；若正在采集中则登记待补采）
+	// 导入图文或视频表格后自动触发后台采集（已配置万邦凭据时生效；若正在采集中则登记待补采）
 	autoCollectStarted := false
-	if bizType == "graphic" && created+updated > 0 {
+	if (bizType == "graphic" || bizType == "video") && created+updated > 0 {
 		if wbKey, wbSecret, _ := s.resolveJdWanbangCredentials(r); wbKey != "" && wbSecret != "" {
-			_, colCode, _ := s.StartJdCollectJobInternal(jdCollectJobStartReq{
+			_, colCode, _ := s.StartJdCollectJobByBizInternal(bizType, jdCollectJobStartReq{
 				Concurrency: defaultJdCollectConcurrency,
 				MaxAttempts: defaultJdCollectMaxAttempts,
 			}, r, uid, orgID, orgName, actorName, isSupplier)
 			if colCode == http.StatusOK {
 				autoCollectStarted = true
 			} else if colCode == http.StatusConflict {
-				s.getJdCollectJobState().recheckPending.Store(true)
+				s.getJdCollectJobStateForBiz(bizType).recheckPending.Store(true)
 				autoCollectStarted = true
 			}
 		}
@@ -1420,6 +1424,9 @@ func (s *Server) collectOneJdSkuWithPolicy(ctx context.Context, r *http.Request,
 			updated = reloaded
 		}
 	}
+	if updated != nil && (updated.ImageFilter == nil || !strings.EqualFold(strings.TrimSpace(updated.ImageFilter.Status), "manual_salvage")) {
+		s.enqueueJdAutoProduce(updated, 0, updated.OrgID, updated.OrgName, "系统自动流水线", extractClientIP(r), false)
+	}
 	return updated, http.StatusOK, nil
 }
 
@@ -1537,6 +1544,13 @@ var jdDirectBypassDomains = []string{
 	"tbcdn.cn",
 	"xhscdn.com",
 	"byteimg.com",
+	"volces.com",
+	"volccdn.com",
+	"aliyuncs.com",
+	"myqcloud.com",
+	"qiniucdn.com",
+	"clouddn.com",
+	"qiniup.com",
 }
 
 func jdProxyFunc(req *http.Request) (*url.URL, error) {
@@ -1794,7 +1808,8 @@ func isProcessableRasterImagePath(p string) bool {
 }
 
 // buildVolcTosProcessURL 为火山 TOS 对象地址构造实时 WebP 缩放处理参数：
-// preferThumb=true 返回 640px 轻量卡片缩略图；preferThumb=false 返回 1920px 高清预览 WebP（严格控制在 4MB 单图缓存上限内）。
+// 历史存量 768x1664 _viewfinder_v2（未携带 vf=3）自动触发云端无损裁切掉顶底黑框，精准输出图2比例 768x1336；
+// 其余普通图片：preferThumb=true 返回 480px 轻量卡片缩略图；preferThumb=false 返回 1920px 高清预览 WebP。
 func buildVolcTosProcessURL(parsed *url.URL, preferThumb bool) (string, bool) {
 	if parsed == nil || !isVolcTosHost(parsed.Hostname()) {
 		return "", false
@@ -1806,11 +1821,19 @@ func buildVolcTosProcessURL(parsed *url.URL, preferThumb bool) (string, bool) {
 	if q.Has("x-tos-process") {
 		return "", false
 	}
+	isLegacyV2Viewfinder := strings.Contains(parsed.Path, "_viewfinder_v2.") && q.Get("vf") != "3"
 	proc := *parsed
 	q.Del("v")
-	if preferThumb {
-		q.Set("x-tos-process", "image/resize,w_640/quality,q_80/format,webp")
-	} else {
+	q.Del("vf")
+	q.Del("layout")
+	switch {
+	case isLegacyV2Viewfinder && preferThumb:
+		q.Set("x-tos-process", "image/crop,x_0,y_208,w_768,h_1336/resize,w_480/quality,q_78/format,webp")
+	case isLegacyV2Viewfinder:
+		q.Set("x-tos-process", "image/crop,x_0,y_208,w_768,h_1336/quality,q_90/format,webp")
+	case preferThumb:
+		q.Set("x-tos-process", "image/resize,w_480/quality,q_75/format,webp")
+	default:
 		q.Set("x-tos-process", "image/resize,w_1920/quality,q_88/format,webp")
 	}
 	proc.RawQuery = q.Encode()
@@ -1822,7 +1845,7 @@ func jdProxyCacheKey(rawURL string, preferThumb bool) string {
 	if preferThumb {
 		thumbFlag = "1"
 	}
-	sum := sha1.Sum([]byte(rawURL + "|thumb=" + thumbFlag))
+	sum := sha1.Sum([]byte(rawURL + "|thumb=" + thumbFlag + "|vf3"))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -1979,7 +2002,7 @@ func (s *Server) StartJdImagePrewarmer(ctx context.Context) {
 		return
 	}
 	s.jdPrewarmOnce.Do(func() {
-		s.jdPrewarmHighCh = make(chan jdProxyPrewarmReq, 512)
+		s.jdPrewarmHighCh = make(chan jdProxyPrewarmReq, 2048)
 		s.jdPrewarmLowCh = make(chan jdProxyPrewarmReq, 4096)
 		s.jdPrewarmActive.Store(true)
 
@@ -2001,7 +2024,7 @@ func (s *Server) StartJdImagePrewarmer(ctx context.Context) {
 			_, _, _, _, _ = loadJdProxyImageCachedOrFetch(ctx, raw, req.preferThumb)
 		}
 
-		for i := 0; i < 8; i++ {
+		for i := 0; i < 32; i++ {
 			go func() {
 				for {
 					select {
@@ -2023,7 +2046,73 @@ func (s *Server) StartJdImagePrewarmer(ctx context.Context) {
 			}()
 		}
 
+		pushLowBlocking := func(rawURL string, preferThumb bool) {
+			if ctx.Err() != nil || !s.jdPrewarmActive.Load() || s.jdPrewarmLowCh == nil {
+				return
+			}
+			u := strings.TrimSpace(rawURL)
+			if u == "" {
+				return
+			}
+			if strings.HasPrefix(u, "//") {
+				u = "https:" + u
+			}
+			if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+				return
+			}
+			if _, _, hit := getJdProxyMemCache(jdProxyCacheKey(u, preferThumb)); hit {
+				return
+			}
+			req := jdProxyPrewarmReq{rawURL: u, preferThumb: preferThumb}
+			select {
+			case <-ctx.Done():
+				return
+			case s.jdPrewarmLowCh <- req:
+			}
+		}
+
 		go func() {
+			// 1. 优先全量高优预热全部待审图文成品（CoverURL + 全部 MediaFiles），确保打开审核页首屏与全队列翻页秒出
+			if pendingPosts, pErr := s.store.ListJdContentsScoped("graphic", "pending", "", "", "", 0, 0); pErr == nil {
+				for i := range pendingPosts {
+					if ctx.Err() != nil {
+						return
+					}
+					p := &pendingPosts[i]
+					if isHTTPURL(p.CoverURL) {
+						s.enqueueJdProxyPrewarm(p.CoverURL, true, true)
+					}
+					for _, mf := range p.MediaFiles {
+						if !isHTTPURL(mf.URL) {
+							continue
+						}
+						s.enqueueJdProxyPrewarm(mf.URL, true, true)
+					}
+				}
+			}
+
+			// 2. 补充其余已审/历史图文成品缩略图
+			if posts, pErr := s.store.ListJdContentsScoped("graphic", "", "", "", "", 0, 0); pErr == nil {
+				for i := range posts {
+					if ctx.Err() != nil {
+						return
+					}
+					p := &posts[i]
+					if strings.EqualFold(strings.TrimSpace(p.AuditStatus), "pending") {
+						continue
+					}
+					if isHTTPURL(p.CoverURL) {
+						pushLowBlocking(p.CoverURL, true)
+					}
+					for _, mf := range p.MediaFiles {
+						if isHTTPURL(mf.URL) {
+							pushLowBlocking(mf.URL, true)
+						}
+					}
+				}
+			}
+
+			// 3. 预热 SKU 采集图与视觉资产库缩略图（阻塞入队不丢弃）
 			items, err := s.store.ListJdSkuPoolScoped(0, "", "", "", "", "", "", "", "", 0)
 			if err == nil {
 				for i := range items {
@@ -2034,22 +2123,8 @@ func (s *Server) StartJdImagePrewarmer(ctx context.Context) {
 					if it.CollectStatus != "success" && it.CollectStatus != "manual" {
 						continue
 					}
-					s.enqueueJdSkuPrewarm(it, false, false)
-				}
-			}
-			if posts, pErr := s.store.ListJdContentsScoped("graphic", "", "", "", "", 0, 0); pErr == nil {
-				for i := range posts {
-					if ctx.Err() != nil {
-						return
-					}
-					p := &posts[i]
-					if isHTTPURL(p.CoverURL) {
-						s.enqueueJdProxyPrewarm(p.CoverURL, true, false)
-					}
-					for _, mf := range p.MediaFiles {
-						if isHTTPURL(mf.URL) {
-							s.enqueueJdProxyPrewarm(mf.URL, true, false)
-						}
+					for _, u := range extractJdSkuPrewarmURLs(it) {
+						pushLowBlocking(u, true)
 					}
 				}
 			}
@@ -2059,7 +2134,7 @@ func (s *Server) StartJdImagePrewarmer(ctx context.Context) {
 						return
 					}
 					if isHTTPURL(assets[i].FileURL) {
-						s.enqueueJdProxyPrewarm(assets[i].FileURL, true, false)
+						pushLowBlocking(assets[i].FileURL, true)
 					}
 				}
 			}
@@ -2195,8 +2270,30 @@ func (s *Server) enqueueJdSkuListPrewarm(items []model.JdSkuPoolItem) {
 	if limit > 48 {
 		limit = 48
 	}
-	// 先入队各商品封面缩略图，再入队其余保留图，确保首屏表格封面最先命中
+	// 1. 最先高优预热列表中含待审成品的成片缩略图，确保点击「去审核」或商品卡时右栏秒出
 	for i := 0; i < limit; i++ {
+		it := &items[i]
+		for j := range it.Items {
+			post := &it.Items[j]
+			if !strings.EqualFold(strings.TrimSpace(post.AuditStatus), "pending") {
+				continue
+			}
+			if isHTTPURL(post.CoverURL) {
+				s.enqueueJdProxyPrewarm(post.CoverURL, true, true)
+			}
+			for _, mf := range post.MediaFiles {
+				if isHTTPURL(mf.URL) {
+					s.enqueueJdProxyPrewarm(mf.URL, true, true)
+				}
+			}
+		}
+	}
+	// 2. 仅前 24 条商品的 1 张列表封面缩略图走高优，其余内页采集图全部走低优通道，防止挤占待审成品通道
+	coverLimit := limit
+	if coverLimit > 24 {
+		coverLimit = 24
+	}
+	for i := 0; i < coverLimit; i++ {
 		it := &items[i]
 		if it.CollectStatus != "success" && it.CollectStatus != "manual" {
 			continue
@@ -2210,7 +2307,75 @@ func (s *Server) enqueueJdSkuListPrewarm(items []model.JdSkuPoolItem) {
 		if it.CollectStatus != "success" && it.CollectStatus != "manual" {
 			continue
 		}
-		s.enqueueJdSkuPrewarm(it, false, true)
+		s.enqueueJdSkuPrewarm(it, false, false)
+	}
+}
+
+func (s *Server) enqueueJdContentItemsPrewarm(items []model.JdContentItem, highPriorityLimit int) {
+	if s == nil || !s.jdPrewarmActive.Load() || len(items) == 0 {
+		return
+	}
+	if highPriorityLimit < 0 {
+		highPriorityLimit = 0
+	}
+	highCount := highPriorityLimit
+	if highCount > len(items) {
+		highCount = len(items)
+	}
+	pushItem := func(p *model.JdContentItem, high bool) {
+		if p == nil {
+			return
+		}
+		if isHTTPURL(p.CoverURL) {
+			s.enqueueJdProxyPrewarm(p.CoverURL, true, high)
+		}
+		for _, mf := range p.MediaFiles {
+			if isHTTPURL(mf.URL) {
+				s.enqueueJdProxyPrewarm(mf.URL, true, high)
+			}
+		}
+	}
+	for i := 0; i < highCount; i++ {
+		pushItem(&items[i], true)
+	}
+	if len(items) > highCount && s.jdPrewarmLowCh != nil {
+		rest := append([]model.JdContentItem(nil), items[highCount:]...)
+		go func() {
+			for i := range rest {
+				if !s.jdPrewarmActive.Load() {
+					return
+				}
+				p := &rest[i]
+				enqueueLow := func(rawURL string) {
+					u := strings.TrimSpace(rawURL)
+					if u == "" {
+						return
+					}
+					if strings.HasPrefix(u, "//") {
+						u = "https:" + u
+					}
+					if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+						return
+					}
+					if _, _, hit := getJdProxyMemCache(jdProxyCacheKey(u, true)); hit {
+						return
+					}
+					req := jdProxyPrewarmReq{rawURL: u, preferThumb: true}
+					select {
+					case s.jdPrewarmLowCh <- req:
+					case <-time.After(500 * time.Millisecond):
+					}
+				}
+				if isHTTPURL(p.CoverURL) {
+					enqueueLow(p.CoverURL)
+				}
+				for _, mf := range p.MediaFiles {
+					if isHTTPURL(mf.URL) {
+						enqueueLow(mf.URL)
+					}
+				}
+			}
+		}()
 	}
 }
 
@@ -2219,19 +2384,49 @@ func (s *Server) enqueueJdSkuDetailPrewarm(res *store.JdSkuPoolDetailResult) {
 		return
 	}
 	if res.Item != nil {
-		s.enqueueJdSkuPrewarm(res.Item, true, true)
+		// 优先高优预热当前 SKU 名下所有槽位的成片缩略图，确保审核与画廊切槽位秒出
+		for i := range res.Item.Items {
+			post := &res.Item.Items[i]
+			if isHTTPURL(post.CoverURL) {
+				s.enqueueJdProxyPrewarm(post.CoverURL, true, true)
+			}
+			for _, mf := range post.MediaFiles {
+				if isHTTPURL(mf.URL) {
+					s.enqueueJdProxyPrewarm(mf.URL, true, true)
+				}
+			}
+		}
+		// 左栏采集参考图走低优，不抢占高优成片缩略图通道
+		s.enqueueJdSkuPrewarm(res.Item, false, false)
 	}
 	prevID, nextID := res.PrevID, res.NextID
 	if prevID > 0 || nextID > 0 {
 		go func() {
+			prewarmNeighbor := func(item *model.JdSkuPoolItem) {
+				if item == nil {
+					return
+				}
+				for i := range item.Items {
+					post := &item.Items[i]
+					if isHTTPURL(post.CoverURL) {
+						s.enqueueJdProxyPrewarm(post.CoverURL, true, true)
+					}
+					for _, mf := range post.MediaFiles {
+						if isHTTPURL(mf.URL) {
+							s.enqueueJdProxyPrewarm(mf.URL, true, true)
+						}
+					}
+				}
+				s.enqueueJdSkuPrewarm(item, false, false)
+			}
 			if prevID > 0 {
 				if prevItem, err := s.store.GetJdSkuPoolItem(prevID); err == nil && prevItem != nil {
-					s.enqueueJdSkuPrewarm(prevItem, false, true)
+					prewarmNeighbor(prevItem)
 				}
 			}
 			if nextID > 0 {
 				if nextItem, err := s.store.GetJdSkuPoolItem(nextID); err == nil && nextItem != nil {
-					s.enqueueJdSkuPrewarm(nextItem, false, true)
+					prewarmNeighbor(nextItem)
 				}
 			}
 		}()
@@ -2594,6 +2789,9 @@ func (s *Server) manualCollectJdSkuByBiz(w http.ResponseWriter, r *http.Request,
 		queryOrg = orgID
 	}
 	detail, _ := s.store.GetJdSkuPoolWithItemsByBiz(bizType, queryOrg, id, "")
+	if detail != nil && detail.Item != nil {
+		s.enqueueJdAutoProduce(detail.Item, uid, orgID, orgName, actorName, extractClientIP(r), isSupplier)
+	}
 	s.store.RecordBizLog(projectKey, orgID, orgName, uid, actorName, "人工采编商品锚点", title, fmt.Sprintf("SKU=%s · 参数=%d · 主图=%d", existing.SkuID, len(mergedProps), len(mainImgs)))
 	writeOK(w, detail)
 }

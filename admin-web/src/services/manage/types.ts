@@ -922,6 +922,10 @@ export interface JdVisualAssetItem {
   excellentCount?: number;
   rejectCount?: number;
   singleDeleteCount?: number;
+  usageCount?: number;
+  recent7dUsageCount?: number;
+  groupUsageCount?: number;
+  lastUsedAt?: number;
   createdAt?: number;
   updatedAt?: number;
 }
@@ -931,9 +935,16 @@ export interface JdVisualAssetStats {
   enabledCount?: number;
   needsAdjustCount?: number;
   poseCount: number;
+  poseUsedCount?: number;
+  poseUnusedCount?: number;
   posePools?: Record<string, number>;
   envCount: number;
+  envUsedCount?: number;
+  envUnusedCount?: number;
   sceneGroupCount?: number;
+  sceneGroupUsedCount?: number;
+  sceneGroupUnusedCount?: number;
+  hotThreshold?: number;
   cardCount: number;
   colorCount?: number;
   personaCount?: number;
@@ -1511,6 +1522,7 @@ export interface JdSkuPoolItem {
   creatorName: string;
   createdAt: number;
   updatedAt: number;
+  autoProducing?: boolean;
   producedCount: number;
   approvedCount: number;
   excellentCount: number;

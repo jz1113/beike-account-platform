@@ -88,6 +88,18 @@ export const UNIFIED_STATUS_OPTIONS: Array<{
   { label: '已停用', value: 'disabled' },
 ];
 
+export type VisualUsageFilterValue = 'ALL' | 'unused' | 'used' | 'hot';
+
+export const USAGE_FILTER_OPTIONS: Array<{
+  label: string;
+  value: VisualUsageFilterValue;
+}> = [
+  { label: '全部使用', value: 'ALL' },
+  { label: '零使用（闲置）', value: 'unused' },
+  { label: '已使用', value: 'used' },
+  { label: '高频复用', value: 'hot' },
+];
+
 export interface EnvSceneGroupEntry {
   entryType: 'env_group';
   key: string;
