@@ -8,6 +8,7 @@ import (
 	"beike.local/cloud/src/backend/internal/config"
 	"beike.local/cloud/src/backend/internal/gateway"
 	"beike.local/cloud/src/backend/internal/httpx"
+	"beike.local/cloud/src/backend/internal/platform/network"
 )
 
 func lookupImageTaskByKey(ctx context.Context, cfg config.Config, key string) (keyedImageTask, error) {
@@ -84,12 +85,16 @@ func pollImageResult(ctx context.Context, cfg config.Config, input MediaInput, t
 	}
 	base, apiKey, routeProto, _ := resolvePollRouteInput(ctx, cfg, input, taskID)
 	protocol := gateway.ImageAdapterFor(base, routeProto)
+	pollCtx := ctx
+	if protocol.ID() == "minimax_h3" && !cfg.Production() {
+		pollCtx = gateway.WithModelHTTP(ctx, network.LoopbackOrSafeClient(true))
+	}
 	model := input.Query.Get("model")
 	if storedModel != "" {
 		model = storedModel
 	}
 	parsed, data, ok := protocol.Poll(gateway.ImagePollRequest{
-		Ctx: ctx, Base: base, APIKey: apiKey, TaskID: taskID, Model: model, Template: input.imagePollTemplate,
+		Ctx: pollCtx, Base: base, APIKey: apiKey, TaskID: taskID, Model: model, Template: input.imagePollTemplate,
 	})
 	if !ok {
 		return probeMissResultInput(ctx, cfg, input, "image", taskID, "生图任务失败", "暂时无法查询云端任务状态")

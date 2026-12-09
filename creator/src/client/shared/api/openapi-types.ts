@@ -1972,6 +1972,7 @@ export interface components {
             upstreamTaskId?: string;
             userId: string;
             userEmail: string;
+            userNickname?: string;
             keyId: string;
             keyPrefix: string;
             keyNote?: string;
@@ -4127,6 +4128,7 @@ export interface operations {
                 model?: string;
                 channelId?: string;
                 status?: string;
+                source?: string;
                 userId?: string;
                 tokenName?: string;
                 startAt?: string;
@@ -4148,6 +4150,16 @@ export interface operations {
                         /** @enum {boolean} */
                         success: true;
                         total?: number;
+                        summary?: {
+                            totalCount?: number;
+                            successCount?: number;
+                            refundedCount?: number;
+                            reservedCount?: number;
+                            selfHostedFreeCount?: number;
+                            settledPoints?: number;
+                            reservedPoints?: number;
+                            costYuan?: number;
+                        };
                         logs: components["schemas"]["AdminRelayLogRow"][];
                     };
                 };
@@ -8533,8 +8545,9 @@ export interface operations {
             query?: {
                 /** @description 原提交操作标识 */
                 operationKey?: string;
+                status?: string;
                 /** @description 传 1 查询节点执行状态 */
-                status?: "1";
+                source?: "1";
             };
             header?: never;
             path?: never;
@@ -10425,6 +10438,7 @@ export interface operations {
         parameters: {
             query?: {
                 status?: string;
+                source?: string;
                 format?: string;
                 q?: string;
             };

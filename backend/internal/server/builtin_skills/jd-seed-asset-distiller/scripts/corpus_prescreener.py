@@ -472,15 +472,54 @@ def _is_prescreen_env_view(im: dict[str, Any], pmode: str) -> bool:
     return int(im.get("meaningful_text_count") or 0) <= 3
 
 
-def _count_valid_env_posts(posts: list[dict[str, Any]], min_views: int = 1) -> tuple[int, int]:
+def _infer_prescreen_env_homo_key(im: dict[str, Any]) -> tuple[bool, str]:
+    """根据已有字段推导空镜预拆组所需的同质键：(is_indoor, daylight|night)。"""
+    tags = {str(t).strip().lower() for t in (im.get("scene_tags") or [])}
+    if "is_indoor" in im:
+        is_ind = bool(im.get("is_indoor"))
+    else:
+        is_ind = ("indoor" in tags) and ("outdoor" not in tags)
+    ltag = str(im.get("lighting_tag") or "").strip().lower()
+    has_luma = "mean_luma" in im and im.get("mean_luma") is not None
+    is_night = (ltag == "night_trail") or (has_luma and float(im.get("mean_luma") or 128.0) < 72.0)
+    return (is_ind, "night" if is_night else "daylight")
+
+
+def _filter_homogeneous_prescreen_env_views(
+    ims: list[dict[str, Any]],
+    min_views: int = 3,
+) -> list[dict[str, Any]]:
+    """源头按 (室内/室外, 白昼/夜晚) 预拆同质子簇，剔除不足 min_views 的异景残图/伪多图帖。"""
+    eff_min = max(1, int(min_views or 1))
+    if eff_min <= 1 or not ims:
+        return list(ims)
+    buckets: dict[tuple[bool, str], list[dict[str, Any]]] = defaultdict(list)
+    for im in ims:
+        buckets[_infer_prescreen_env_homo_key(im)].append(im)
+    kept_ids = {
+        id(x)
+        for grp in buckets.values()
+        if len(grp) >= eff_min
+        for x in grp
+    }
+    return [im for im in ims if id(im) in kept_ids]
+
+
+def _count_valid_env_posts(posts: list[dict[str, Any]], min_views: int = 3) -> tuple[int, int]:
     p_cnt = 0
     v_cnt = 0
     for post in posts:
         pmode = str(post.get("product_mode") or "wearable").strip().lower()
-        ok_views = sum(1 for im in (post.get("images") or []) if _is_prescreen_env_view(im, pmode))
-        if ok_views >= min_views:
+        ok_all = [im for im in (post.get("images") or []) if _is_prescreen_env_view(im, pmode)]
+        non_flat = [im for im in ok_all if str(im.get("style_kind") or "") != "flatlay_still"]
+        homo_non_flat = _filter_homogeneous_prescreen_env_views(non_flat, min_views=min_views)
+        flat_cnt = len(ok_all) - len(non_flat)
+        if homo_non_flat:
             p_cnt += 1
-            v_cnt += ok_views
+            v_cnt += len(homo_non_flat)
+        elif min_views <= 1 and flat_cnt >= 1:
+            p_cnt += 1
+            v_cnt += flat_cnt
     return p_cnt, v_cnt
 
 
@@ -489,7 +528,7 @@ def select_curated_quota_posts(
     max_poses_per_cat: int,
     max_scene_posts_per_cat: int,
     dedup_threshold: float,
-    min_env_views: int = 1,
+    min_env_views: int = 3,
     max_flatlays_per_cat: int = 15,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """按类目筛选 Top N 不重样动作 + Top K 平铺摆拍 + Top M 多视角空镜帖。"""
@@ -574,7 +613,11 @@ def select_curated_quota_posts(
         env_cands: list[tuple[int, dict[str, Any], list[dict[str, Any]]]] = []
         for post in c_posts:
             pmode = str(post.get("product_mode") or "wearable").lower()
-            ok_ims = [im for im in (post.get("images") or []) if _is_prescreen_env_view(im, pmode)]
+            raw_env_ims = [
+                im for im in (post.get("images") or [])
+                if _is_prescreen_env_view(im, pmode) and str(im.get("style_kind") or "") != "flatlay_still"
+            ]
+            ok_ims = _filter_homogeneous_prescreen_env_views(raw_env_ims, min_views=min_env_views)
             if len(ok_ims) >= min_env_views:
                 env_cands.append((len(ok_ims), post, ok_ims))
         env_cands.sort(key=lambda x: x[0], reverse=True)
@@ -619,7 +662,9 @@ def _process_category_units(
     delete_waste: bool = False,
     in_root: Path | None = None,
     waste_log_records: list[dict[str, str]] | None = None,
+    scene_mode: str = "curated",
 ) -> dict[str, Any]:
+    eff_scene_mode = (scene_mode or "curated").strip().lower()
     cate3 = cat_fs.replace("_", "/")
     all_raw_imgs = [fp for u in units for fp in u[4]]
     raw_count = len(all_raw_imgs)
@@ -632,6 +677,7 @@ def _process_category_units(
                 isinstance(cached, dict)
                 and cached.get("meta", {}).get("raw_files") == raw_count
                 and "waste_breakdown" in (cached.get("meta") or {})
+                and (eff_scene_mode != "full" or (cached.get("meta") or {}).get("scene_mode") == "full")
             ):
                 return cached
         except Exception:
@@ -782,13 +828,19 @@ def _process_category_units(
                 "max_hand_joint_count": max_hand_j,
                 "hand_near_upper_center": hand_upper,
                 "dhash": dhash_hex,
+                "is_white_studio": bool(st.get("is_white_studio", False)),
+                "fg_salience": st.get("fg_salience", 0.0),
             }
 
             style_kind, waste_reason = classify_image_style_and_waste(im_obj, prod_mode=prod_mode, cate3=cate3)
             if waste_reason:
-                waste_breakdown[waste_reason] = waste_breakdown.get(waste_reason, 0) + 1
-                waste_paths.append((fp, waste_reason))
-                continue
+                if eff_scene_mode == "full" and (not delete_waste) and _is_raw_all_scene_eligible(im_obj):
+                    im_obj["pose_waste_reason"] = waste_reason
+                    style_kind = "human_closeup" if p_area > 0.07 else "human_body"
+                else:
+                    waste_breakdown[waste_reason] = waste_breakdown.get(waste_reason, 0) + 1
+                    waste_paths.append((fp, waste_reason))
+                    continue
 
             im_obj["style_kind"] = style_kind
             slot, shot_scale = dd._infer_slot_and_scale(im_obj, body_zone, prod_mode, i_idx)
@@ -858,6 +910,7 @@ def _process_category_units(
         "meta": {
             "cat_fs": cat_fs,
             "cate3": cate3,
+            "scene_mode": eff_scene_mode,
             "raw_files": eff_raw_after,
             "raw_files_before_delete": raw_count,
             "deleted_waste_files": deleted_count,
@@ -1274,24 +1327,45 @@ def _is_v7_env_view(im: dict[str, Any], pmode: str) -> bool:
     return int(im.get("meaningful_text_count") or 0) <= 3
 
 
+def _is_raw_all_scene_eligible(im: dict[str, Any]) -> bool:
+    """判定单图在 scene_mode='full' 下是否具备 raw_all 全量实景底图资格（对齐 scene_distiller allow_all_valid）。"""
+    if _is_pure_studio_solid_bg(im):
+        return False
+    if bool(im.get("is_white_studio")):
+        tags = {str(t).strip().lower() for t in (im.get("scene_tags") or [])}
+        if not (tags & {"outdoor", "park", "street", "wood", "tabletop", "floor_surface", "forest", "camp", "waterfront"}):
+            return False
+    sh = float(im.get("sharpness") or 0.0)
+    lu = float(im.get("mean_luma") or 0.0)
+    if sh < 35.0 or lu < 18.0 or lu > 246.0:
+        return False
+    if int(im.get("meaningful_text_count") or 0) > 9:
+        return False
+    pa = float(im.get("person_area_ratio") or 0.0)
+    fg = float(im.get("fg_area_ratio") or 0.0)
+    return max(pa, fg) <= 0.90
+
+
 def select_v70_dedup_full_queue(
     all_posts: list[dict[str, Any]],
     *,
     pose_dedup_angle: float = 12.0,
     env_dedup_threshold: float = 0.0,
-    min_env_views: int = 1,
+    min_env_views: int = 3,
     baseline_cache_paths: list[Path] | None = None,
     out_cache_dir: Path | None = None,
     exclude_input_dir: Path | None = None,
+    scene_mode: str = "curated",
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """
     v7.0 真·去重全量队列筛选（跨池、跨品类、镜像等价）：
     1) 预加载精品池已入库/待产动作与空镜特征作为已占坑底库；
     2) 穿戴四池使用 14 段骨骼夹角差 (>= pose_dedup_angle 度) + 左右镜像合并；
     3) 无全身骨骼的纯低机位下肢鞋履与静物使用 spatial_vec / dHash 去重（压制海量相似鞋脚照）；
-    4) 空镜使用同室内外场地签名 (bg RGB + spatial_vec) 去重（>=4 干净视角）；
+    4) 空镜在 curated 下按单图 dHash<=4 去重；在 scene_mode='full' 下按 raw_all 全量保留；
     5) 返回精准打标 (_skip_pose / _skip_env / _skip_env_view) 的帖子子集与分池明细。
     """
+    eff_scene_mode = (scene_mode or "curated").strip().lower()
     chord_thr = 2.0 * math.sin(math.radians(pose_dedup_angle) * 0.5)
     pose_pools: dict[str, list[tuple[np.ndarray, np.ndarray]]] = defaultdict(list)
     lowshoe_closeup_sigs: list[tuple[str, np.ndarray]] = []
@@ -1364,10 +1438,18 @@ def select_v70_dedup_full_queue(
         except Exception:
             continue
 
-    # 2. 对待洗全量图片打分并排序（优先保留有清晰人脸、完整正面且更锐利的图）
+    # 2. 对待洗全量图片打分并排序（优先保留有清晰人脸、完整正面且更锐利的图；过滤仅场景复用图）
     pose_cands: list[tuple[float, str, dict[str, Any], dict[str, Any]]] = []
     for post in all_posts:
+        pmode_p = str(post.get("product_mode") or "wearable")
+        cate3_p = str(post.get("cate3") or "")
         for im in post.get("images") or []:
+            if im.get("pose_waste_reason"):
+                continue
+            if eff_scene_mode == "full":
+                _, strict_wr = classify_image_style_and_waste(im, prod_mode=pmode_p, cate3=cate3_p, strict_v70=True)
+                if strict_wr:
+                    continue
             vp = _classify_v7_pose_pool(post, im)
             if vp is None:
                 continue
@@ -1454,68 +1536,96 @@ def select_v70_dedup_full_queue(
             selected_pose_paths.add(pth)
             pose_pool_counts[vp] += 1
 
-    # 3A. 穿戴/全量实景套景收集（应提尽提：1 张起留，废除粗糙色调跨帖误杀，仅按单图 dHash<=4 去像素级重复）
-    wear_env_cands: list[tuple[float, bool, np.ndarray, dict[str, Any], list[dict[str, Any]]]] = []
-    flatlay_env_cands: list[tuple[float, bool, str, np.ndarray, dict[str, Any], str]] = []
-    seen_env_dhashes: list[str] = []
-    for post in all_posts:
-        pmode = str(post.get("product_mode") or "wearable").lower()
-        wear_ok_ims = []
-        for im in (post.get("images") or []):
-            if not _is_v7_env_view(im, pmode):
-                continue
-            if str(im.get("style_kind") or "") == "flatlay_still":
-                fg = float(im.get("fg_area_ratio") or 0.0)
-                if (0.03 <= fg <= 0.75 or "fg_area_ratio" not in im) and int(im.get("meaningful_text_count") or 0) <= 3:
-                    flatlay_env_cands.append((
-                        float(im.get("sharpness") or 0.0),
-                        bool(im.get("is_indoor")),
-                        str(im.get("dhash") or ""),
-                        _build_env_post_sig([im]),
-                        post,
-                        str(im["path"]),
-                    ))
-            else:
-                wear_ok_ims.append(im)
-        if len(wear_ok_ims) >= min_env_views:
-            wear_ok_sorted = sorted(wear_ok_ims, key=lambda x: float(x.get("sharpness") or 0.0), reverse=True)
-            sharp = float(np.mean([float(x.get("sharpness") or 0.0) for x in wear_ok_sorted[:4]]))
-            sig = _build_env_post_sig(wear_ok_sorted)
-            wear_env_cands.append((sharp, bool(wear_ok_sorted[0].get("is_indoor")), sig, post, wear_ok_sorted))
-    wear_env_cands.sort(key=lambda x: x[0], reverse=True)
-    flatlay_env_cands.sort(key=lambda x: x[0], reverse=True)
-
     selected_env_post_uids: dict[str, set[str]] = {}
     wear_env_posts = 0
     wear_env_views = 0
-    for _, is_ind, sig, post, ok_ims in wear_env_cands:
-        kept_paths: list[str] = []
-        for im_v in ok_ims:
-            dh = str(im_v.get("dhash") or "")
-            if dh and any(_dhash_hamming(dh, odh) <= 4 for odh in seen_env_dhashes):
+    flatlay_env_views = 0
+    if eff_scene_mode == "full":
+        # 场景全量模式：对齐 scene_distiller(allow_all_valid=True)，先源头按同质子簇预拆，绝不让伪多图残帖上云
+        for post in all_posts:
+            uid = str(post["post_uid"])
+            full_wear_ims: list[dict[str, Any]] = []
+            full_flat_paths: list[str] = []
+            for im in (post.get("images") or []):
+                if not _is_raw_all_scene_eligible(im):
+                    continue
+                pth = str(im.get("path") or "")
+                if not pth:
+                    continue
+                if str(im.get("style_kind") or "") == "flatlay_still":
+                    full_flat_paths.append(pth)
+                else:
+                    full_wear_ims.append(im)
+            homo_wear_ims = _filter_homogeneous_prescreen_env_views(full_wear_ims, min_views=min_env_views)
+            if len(homo_wear_ims) >= min_env_views:
+                full_wear_paths = [str(x["path"]) for x in homo_wear_ims]
+                selected_env_post_uids.setdefault(uid, set()).update(full_wear_paths)
+                wear_env_posts += 1
+                wear_env_views += len(full_wear_paths)
+            if full_flat_paths:
+                selected_env_post_uids.setdefault(uid, set()).update(full_flat_paths)
+                flatlay_env_views += len(full_flat_paths)
+    else:
+        # 3A. 穿戴/全量实景套景收集（源头同质预拆 >= min_env_views，仅按单图 dHash<=4 去像素级重复）
+        wear_env_cands: list[tuple[float, bool, np.ndarray, dict[str, Any], list[dict[str, Any]]]] = []
+        flatlay_env_cands: list[tuple[float, bool, str, np.ndarray, dict[str, Any], str]] = []
+        seen_env_dhashes: list[str] = []
+        for post in all_posts:
+            pmode = str(post.get("product_mode") or "wearable").lower()
+            wear_ok_ims = []
+            for im in (post.get("images") or []):
+                if not _is_v7_env_view(im, pmode):
+                    continue
+                if str(im.get("style_kind") or "") == "flatlay_still":
+                    fg = float(im.get("fg_area_ratio") or 0.0)
+                    if (0.03 <= fg <= 0.75 or "fg_area_ratio" not in im) and int(im.get("meaningful_text_count") or 0) <= 3:
+                        flatlay_env_cands.append((
+                            float(im.get("sharpness") or 0.0),
+                            bool(im.get("is_indoor")),
+                            str(im.get("dhash") or ""),
+                            _build_env_post_sig([im]),
+                            post,
+                            str(im["path"]),
+                        ))
+                else:
+                    wear_ok_ims.append(im)
+            wear_homo_ims = _filter_homogeneous_prescreen_env_views(wear_ok_ims, min_views=min_env_views)
+            if len(wear_homo_ims) >= min_env_views:
+                wear_ok_sorted = sorted(wear_homo_ims, key=lambda x: float(x.get("sharpness") or 0.0), reverse=True)
+                sharp = float(np.mean([float(x.get("sharpness") or 0.0) for x in wear_ok_sorted[:4]]))
+                sig = _build_env_post_sig(wear_ok_sorted)
+                wear_env_cands.append((sharp, bool(wear_ok_sorted[0].get("is_indoor")), sig, post, wear_ok_sorted))
+        wear_env_cands.sort(key=lambda x: x[0], reverse=True)
+        flatlay_env_cands.sort(key=lambda x: x[0], reverse=True)
+
+        for _, is_ind, sig, post, ok_ims in wear_env_cands:
+            kept_ims: list[dict[str, Any]] = []
+            for im_v in ok_ims:
+                dh = str(im_v.get("dhash") or "")
+                if dh and any(_dhash_hamming(dh, odh) <= 4 for odh in seen_env_dhashes):
+                    continue
+                if dh:
+                    seen_env_dhashes.append(dh)
+                kept_ims.append(im_v)
+            kept_homo_ims = _filter_homogeneous_prescreen_env_views(kept_ims, min_views=min_env_views)
+            if len(kept_homo_ims) >= min_env_views:
+                selected_env_post_uids[str(post["post_uid"])] = {str(im_v["path"]) for im_v in kept_homo_ims}
+                wear_env_posts += 1
+                wear_env_views += len(kept_homo_ims)
+
+        # 3B. 平铺「桌面台面」空镜去重（>=1 张干净平铺图，仅按 dHash 汉明距离 <= 4 去重复帧）
+        for _, is_ind, dh, sig, post, pth in flatlay_env_cands:
+            f_arr = flatlay_env_sigs[is_ind]
+            if dh and (
+                any(_dhash_hamming(dh, odh) <= 4 for odh, _ in f_arr if odh)
+                or any(_dhash_hamming(dh, odh) <= 4 for odh in seen_env_dhashes)
+            ):
                 continue
             if dh:
                 seen_env_dhashes.append(dh)
-            kept_paths.append(str(im_v["path"]))
-        if len(kept_paths) >= min_env_views:
-            selected_env_post_uids[str(post["post_uid"])] = set(kept_paths)
-            wear_env_posts += 1
-            wear_env_views += len(kept_paths)
-
-    # 3B. 平铺「桌面台面」空镜去重（>=1 张干净平铺图，仅按 dHash 汉明距离 <= 4 去重复帧）
-    flatlay_env_views = 0
-    for _, is_ind, dh, sig, post, pth in flatlay_env_cands:
-        f_arr = flatlay_env_sigs[is_ind]
-        if dh and (
-            any(_dhash_hamming(dh, odh) <= 4 for odh, _ in f_arr if odh)
-            or any(_dhash_hamming(dh, odh) <= 4 for odh in seen_env_dhashes)
-        ):
-            continue
-        if dh:
-            seen_env_dhashes.append(dh)
-        f_arr.append((dh, sig))
-        selected_env_post_uids.setdefault(str(post["post_uid"]), set()).add(pth)
-        flatlay_env_views += 1
+            f_arr.append((dh, sig))
+            selected_env_post_uids.setdefault(str(post["post_uid"]), set()).add(pth)
+            flatlay_env_views += 1
 
     env_views_total = sum(len(v) for v in selected_env_post_uids.values())
 
@@ -1555,6 +1665,7 @@ def select_v70_dedup_full_queue(
 
     clean_counts = {k: int(v) for k, v in pose_pool_counts.items() if k != "下肢鞋履_无骨骼特写"}
     summary = {
+        "scene_mode": eff_scene_mode,
         "pose_dedup_angle_deg": pose_dedup_angle,
         "env_dedup_threshold": env_dedup_threshold,
         "selected_posts": len(queue_posts),
@@ -1583,8 +1694,9 @@ def run_v70_deep_rescreen(
     dry_run_delete: bool = False,
     delete_waste: bool = False,
     allow_mutate_input: bool = False,
-    min_env_views: int = 1,
+    min_env_views: int = 3,
     min_side: int = 600,
+    scene_mode: str = "curated",
 ) -> dict[str, Any]:
     """
     v7.0 增量深度重筛 + 安全物理清删 + 零水分全量去重队列生成：
@@ -1593,6 +1705,7 @@ def run_v70_deep_rescreen(
     3) dry_run_delete=True 仅导出拟删样本报告不删文件；delete_waste=True 校验边界后物理清删；
     4) 运行 select_v70_dedup_full_queue 导出 v70_dedup_full_queue.json 与 v40_scanned_posts_curated_quota.json。
     """
+    eff_scene_mode = (scene_mode or "curated").strip().lower()
     if delete_waste and (not allow_mutate_input):
         raise PermissionError("安全锁拦截：默认严禁修改或删除输入原目录文件；如确需物理删除废片，请显式传入 --allow-mutate-input")
     t_start = time.monotonic()
@@ -1732,9 +1845,10 @@ def run_v70_deep_rescreen(
         for cf, cdata in loaded_cats:
             v4_common.save_json_atomic(cf, cdata)
 
-    # Step B: 运行严格 v7.0 排废判定与分类更新
+    # Step B: 运行严格 v7.0 排废判定与分类更新（scene_mode='full' 时对动作排废、对合规实景保留并标记 pose_waste_reason）
     waste_plan: list[tuple[Path, str, str]] = []  # (path, cate3, reason)
     waste_breakdown_tot: Counter[str] = Counter()
+    pose_only_waste_tot: Counter[str] = Counter()
     waste_samples_by_reason: dict[str, list[str]] = defaultdict(list)
 
     updated_cats: list[tuple[Path, dict[str, Any]]] = []
@@ -1748,6 +1862,7 @@ def run_v70_deep_rescreen(
         cate3 = str(cmeta.get("cate3") or cf.stem.replace("_", "/"))
         kept_posts: list[dict[str, Any]] = []
         cat_waste_bd: Counter[str] = Counter()
+        cat_pose_waste_bd: Counter[str] = Counter()
         style_cnt: Counter[str] = Counter()
         valid_imgs = 0
         wear_human = 0
@@ -1765,25 +1880,40 @@ def run_v70_deep_rescreen(
                 fp = Path(pth)
                 if not fp.is_file():
                     continue
+                pose_wreason = ""
                 if pth in dup_waste_paths:
                     wreason = "exact_duplicate_image"
-                    waste_plan.append((fp, cate3, wreason))
-                    cat_waste_bd[wreason] += 1
-                    waste_breakdown_tot[wreason] += 1
-                    if len(waste_samples_by_reason[wreason]) < 6:
-                        waste_samples_by_reason[wreason].append(pth)
-                    continue
-
-                sk, wreason = classify_image_style_and_waste(im, prod_mode=pmode, cate3=cate3, strict_v70=True)
-                if wreason:
-                    waste_plan.append((fp, cate3, wreason))
-                    cat_waste_bd[wreason] += 1
-                    waste_breakdown_tot[wreason] += 1
-                    if len(waste_samples_by_reason[wreason]) < 6:
-                        waste_samples_by_reason[wreason].append(pth)
-                    continue
+                    if eff_scene_mode == "full" and (not delete_waste) and _is_raw_all_scene_eligible(im):
+                        pose_wreason = wreason
+                        sk = str(im.get("style_kind") or ("human_closeup" if float(im.get("person_area_ratio") or 0.0) > 0.07 else "human_body"))
+                    else:
+                        waste_plan.append((fp, cate3, wreason))
+                        cat_waste_bd[wreason] += 1
+                        waste_breakdown_tot[wreason] += 1
+                        if len(waste_samples_by_reason[wreason]) < 6:
+                            waste_samples_by_reason[wreason].append(pth)
+                        continue
+                else:
+                    sk, wreason = classify_image_style_and_waste(im, prod_mode=pmode, cate3=cate3, strict_v70=True)
+                    if wreason:
+                        if eff_scene_mode == "full" and (not delete_waste) and _is_raw_all_scene_eligible(im):
+                            pose_wreason = wreason
+                            sk = "flatlay_still" if sk == "flatlay_still" else ("human_closeup" if float(im.get("person_area_ratio") or 0.0) > 0.07 else "human_body")
+                        else:
+                            waste_plan.append((fp, cate3, wreason))
+                            cat_waste_bd[wreason] += 1
+                            waste_breakdown_tot[wreason] += 1
+                            if len(waste_samples_by_reason[wreason]) < 6:
+                                waste_samples_by_reason[wreason].append(pth)
+                            continue
 
                 nim = dict(im)
+                if pose_wreason:
+                    nim["pose_waste_reason"] = pose_wreason
+                    cat_pose_waste_bd[pose_wreason] += 1
+                    pose_only_waste_tot[pose_wreason] += 1
+                else:
+                    nim.pop("pose_waste_reason", None)
                 nim["style_kind"] = sk
                 slot, shot_scale = dd._infer_slot_and_scale(nim, bzone, pmode, int(nim.get("index") or 1))
                 if sk == "flatlay_still":
@@ -1826,12 +1956,14 @@ def run_v70_deep_rescreen(
             disp_deleted = cat_deleted if delete_waste else hist_deleted
             disp_waste_bd = dict(cat_waste_bd)
         cmeta.update({
+            "scene_mode": eff_scene_mode,
             "raw_files": valid_imgs if (delete_waste or hist_deleted > 0) else cat_raw_before,
             "raw_files_before_delete": cat_raw_before,
             "deleted_waste_files": disp_deleted,
             "planned_delete_waste_files": cat_deleted,
             "valid_3_4_files": valid_imgs,
             "waste_breakdown": disp_waste_bd,
+            "pose_waste_breakdown": dict(cat_pose_waste_bd),
             "valid_posts": len(kept_posts),
             "valid_images": valid_imgs,
             "human_body_imgs": style_cnt["human_body"],
@@ -1854,17 +1986,28 @@ def run_v70_deep_rescreen(
         min_env_views=min_env_views,
         out_cache_dir=cache_dir,
         exclude_input_dir=in_dir,
+        scene_mode=eff_scene_mode,
     )
 
     cat_selected_paths: dict[str, set[str]] = defaultdict(set)
+    cat_selected_poses: dict[str, set[str]] = defaultdict(set)
+    cat_selected_envs: dict[str, set[str]] = defaultdict(set)
     for qp in queue_posts:
         qc3 = str(qp.get("cate3") or "")
         for qim in qp.get("images") or []:
-            if qim.get("path"):
-                cat_selected_paths[qc3].add(str(qim["path"]))
+            qpth = str(qim.get("path") or "")
+            if qpth:
+                cat_selected_paths[qc3].add(qpth)
+                if not qim.get("_skip_pose"):
+                    cat_selected_poses[qc3].add(qpth)
+                if (not qp.get("_skip_env")) and (not qim.get("_skip_env_view")):
+                    cat_selected_envs[qc3].add(qpth)
     for m in cat_summaries:
-        sel_cnt = len(cat_selected_paths.get(str(m.get("cate3") or ""), set()))
+        mc3 = str(m.get("cate3") or "")
+        sel_cnt = len(cat_selected_paths.get(mc3, set()))
         m["selected_dedup_images"] = sel_cnt
+        m["selected_pose_tasks"] = len(cat_selected_poses.get(mc3, set()))
+        m["selected_env_views"] = len(cat_selected_envs.get(mc3, set()))
         m["duplicate_skipped_images"] = max(0, int(m.get("valid_images") or 0) - sel_cnt)
 
     total_before = sum(int(m["raw_files_before_delete"]) for m in cat_summaries)
@@ -1951,6 +2094,7 @@ def run_v70_deep_rescreen(
     report_obj = {
         "schema_version": "7.0.0",
         "mode": "v70_deep_rescreen_dedup_full",
+        "scene_mode": eff_scene_mode,
         "input_dir": str(in_dir),
         "out_dir": str(out_root),
         "elapsed_minutes": round((time.monotonic() - t_start) / 60.0, 2),
@@ -1964,6 +2108,7 @@ def run_v70_deep_rescreen(
             "final_clean_posts": len(all_kept_posts),
             "duplicate_skipped_images": total_dup_skipped,
             "waste_breakdown": dict(disp_waste_breakdown_tot),
+            "pose_waste_breakdown": dict(pose_only_waste_tot),
             "v70_dedup_full_queue": queue_summary,
             "est_pro6000_1gpu_hours": est_qwen21_1gpu_h,
             "est_pro6000_2gpu_hours": round(est_qwen21_1gpu_h * 0.52, 2),
@@ -1975,30 +2120,33 @@ def run_v70_deep_rescreen(
 
     md_lines = [
         "# 普通池 · 在产类目 v7.0 深度精筛与全量去重闭环对账报告\n",
-        f"- 作用目录：`{in_dir}`",
-        f"- 精筛前有效文件：**{total_before:,} 张** ｜ **累计物理删废（坏片）：-{total_deleted_disp:,} 张** ｜ **磁盘留存合格图：{total_valid:,} 张**（{len(all_kept_posts):,} 帖 = **{total_dup_skipped:,} 张同姿势/同景重复跳过** + **{queue_summary['selected_total_unique_images']:,} 张去重上云全量**）",
+        f"- 作用目录：`{in_dir}` ｜ 场景模式：`{eff_scene_mode}`",
+        f"- 精筛前有效文件：**{total_before:,} 张** ｜ **累计物理删废（坏片）：-{total_deleted_disp:,} 张** ｜ **磁盘留存合格图：{total_valid:,} 张**（{len(all_kept_posts):,} 帖 = **{total_dup_skipped:,} 张跳过** + **{queue_summary['selected_total_unique_images']:,} 张入列原图**）",
         f"- 废片明细：" + "、".join(f"`{k}`={v:,}" for k, v in disp_waste_breakdown_tot.most_common()),
-        f"- **v7.0 真·去重全量任务单**（已跨池合并资产库+精品池已清洗/在产，骨骼夹角 `>={pose_dedup_angle}°` + 镜像等价 + 空镜同场地去重）：",
+        f"- 仅动作筛除（场景仍保留）：" + ("、".join(f"`{k}`={v:,}" for k, v in pose_only_waste_tot.most_common()) or "无"),
+        f"- **v7.0 真·去重任务单**（骨骼夹角 `>={pose_dedup_angle}°` + 镜像等价；场景模式=`{eff_scene_mode}`）：",
         f"  - 去重后独立动作任务：**{queue_summary['selected_pose_tasks']:,} 张**（{queue_summary['pose_pool_breakdown']}）",
-        f"  - 跨帖不重样空镜：**{queue_summary['selected_env_posts']:,} 组 / {queue_summary['selected_env_views']:,} 张**（其中穿戴人物空间 {queue_summary['selected_wear_env_posts']:,} 组/{queue_summary['selected_wear_env_views']:,} 张 + 平铺桌面台面 {queue_summary['selected_flatlay_env_views']:,} 张）",
-        f"  - 本阶段合计去重上云唯一原图：**{queue_summary['selected_total_unique_images']:,} 张**",
+        f"  - 入选实景空镜：**{queue_summary['selected_env_posts']:,} 组 / {queue_summary['selected_env_views']:,} 张**（其中穿戴人物空间 {queue_summary['selected_wear_env_posts']:,} 组/{queue_summary['selected_wear_env_views']:,} 张 + 平铺桌面台面 {queue_summary['selected_flatlay_env_views']:,} 张）",
+        f"  - 本阶段合计入列唯一原图：**{queue_summary['selected_total_unique_images']:,} 张**",
         f"- 仅普通池本阶段 PRO 6000 预计耗时：1卡 **{est_qwen21_1gpu_h}h** ｜ 2卡 **{round(est_qwen21_1gpu_h*0.52, 2)}h** ｜ 4卡 **{round(est_qwen21_1gpu_h*0.27, 2)}h**\n",
-        "| 类目 | 精筛前 | 本轮删废(坏片) | 磁盘留存合格图 | 同姿势/同景重复跳过 | 去重上云全量 |",
-        "| :--- | ---: | ---: | ---: | ---: | ---: |",
+        "| 类目 | 精筛前 | 本轮删废(坏片) | 留存合格图 | 去重动作 | 全量/入选空镜 | 去重跳过 |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for m in cat_summaries:
         md_lines.append(
             f"| {m['cate3']} | {m['raw_files_before_delete']:,} | -{m['deleted_waste_files']:,} | "
-            f"{m['valid_images']:,} | {m['duplicate_skipped_images']:,} | {m['selected_dedup_images']:,} |"
+            f"{m['valid_images']:,} | {m.get('selected_pose_tasks', 0):,} | {m.get('selected_env_views', 0):,} | {m['duplicate_skipped_images']:,} |"
         )
     (out_root / "prescreen_summary.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
 
     return {
         "status": "ok",
+        "scene_mode": eff_scene_mode,
         "deleted_waste_files": total_deleted_disp,
         "remaining_valid_images": total_valid,
         "duplicate_skipped_images": total_dup_skipped,
         "waste_breakdown": dict(disp_waste_breakdown_tot),
+        "pose_waste_breakdown": dict(pose_only_waste_tot),
         "v70_dedup_full_queue_summary": queue_summary,
         "est_pro6000_1gpu_hours": est_qwen21_1gpu_h,
         "report_path": str(out_root / "prescreen_report.json"),
@@ -2016,7 +2164,7 @@ def run_corpus_prescreen(
     max_poses_per_cat: int = 40,
     max_flatlays_per_cat: int = 15,
     max_scene_posts_per_cat: int = 15,
-    min_env_views: int = 1,
+    min_env_views: int = 3,
     min_side: int = 600,
     io_workers: int = 8,
     vision_workers: int = 6,
@@ -2027,10 +2175,14 @@ def run_corpus_prescreen(
     dry_run_delete: bool = False,
     pose_dedup_angle: float = 12.0,
     allow_mutate_input: bool = False,
+    scene_mode: str = "curated",
 ) -> dict[str, Any]:
     """
-    执行零 GPU 本机多核断点预筛（支持 --delete-waste 物理删废 与 --v70-deep-rescreen 增量深筛），生成标准化三风格缓存与漏斗报告。
+    执行零 GPU 本机多核断点预筛（支持 --delete-waste 物理删废、--v70-deep-rescreen 增量深筛 与 --scene-mode full 全量场景），生成标准化三风格缓存与漏斗报告。
     """
+    eff_scene_mode = (scene_mode or "curated").strip().lower()
+    if eff_scene_mode not in ("curated", "full"):
+        raise ValueError(f"不支持的 scene_mode: {scene_mode}（可选 curated/full）")
     if delete_waste and (not allow_mutate_input):
         raise PermissionError("安全锁拦截：默认严禁修改或删除输入原目录文件；如确需物理删除废片，请显式传入 --allow-mutate-input")
     if v70_deep_rescreen:
@@ -2047,6 +2199,7 @@ def run_corpus_prescreen(
             allow_mutate_input=allow_mutate_input,
             min_env_views=min_env_views,
             min_side=min_side,
+            scene_mode=eff_scene_mode,
         )
     in_dir = Path(input_dir).expanduser().resolve()
     out_root = Path(out_dir).expanduser().resolve()
@@ -2088,6 +2241,7 @@ def run_corpus_prescreen(
                 delete_waste=delete_waste,
                 in_root=in_dir,
                 waste_log_records=waste_log_records,
+                scene_mode=eff_scene_mode,
             )
             meta = res["meta"]
             scanned_metas[c_fs] = meta

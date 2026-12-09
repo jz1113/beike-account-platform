@@ -249,7 +249,10 @@ export const JdOutfitSelectionGallery: React.FC<
         );
       }
       if (s.personaId) {
-        personaCounts.set(s.personaId, (personaCounts.get(s.personaId) || 0) + 1);
+        personaCounts.set(
+          s.personaId,
+          (personaCounts.get(s.personaId) || 0) + 1,
+        );
       }
       if (s.titlePrefix.length >= 5) {
         prefixCounts.set(
@@ -347,7 +350,9 @@ export const JdOutfitSelectionGallery: React.FC<
         ) || displaySlots[0]
       );
     }
-    return displaySlots.find((item) => Boolean(item.summary)) || displaySlots[0];
+    return (
+      displaySlots.find((item) => Boolean(item.summary)) || displaySlots[0]
+    );
   }, [displaySlots, focusedSummary]);
 
   // 其余 4 个席位（右列 2 格 + 底行 2 等分格 = 严格 1 主推 + 4 副席位 = 5 席）
@@ -395,7 +400,8 @@ export const JdOutfitSelectionGallery: React.FC<
           style={{ fontSize: 28, color: token.colorTextTertiary }}
         />
         <Text type="secondary" style={{ fontSize: 13 }}>
-          当前 SKU 尚未生成成片，点击上方「一键单图直出图文」后即可在此预览京东端侧穿搭精选墙。
+          当前 SKU
+          尚未生成成片，点击上方「一键单图直出图文」后即可在此预览京东端侧穿搭精选墙。
         </Text>
       </Flex>
     );
@@ -528,7 +534,9 @@ export const JdOutfitSelectionGallery: React.FC<
       summaries.some(
         (s) => Boolean(s.personaId) && !s.personaLabel.includes('免人'),
       );
-    const activeAuditSlots = displaySlots.filter((item) => Boolean(item.summary));
+    const activeAuditSlots = displaySlots.filter((item) =>
+      Boolean(item.summary),
+    );
 
     return (
       <JdImagePreviewGroup rawUrls={previewAllUrls}>
@@ -579,8 +587,8 @@ export const JdOutfitSelectionGallery: React.FC<
                 }
                 style={{ margin: 0, fontSize: 12 }}
               >
-                场景多样：{stats.uniqueScenes}/{stats.sceneChecked || stats.total}{' '}
-                不重样
+                场景多样：{stats.uniqueScenes}/
+                {stats.sceneChecked || stats.total} 不重样
               </Tag>
               {hasRealPersona && (
                 <Tag
@@ -598,7 +606,8 @@ export const JdOutfitSelectionGallery: React.FC<
                   }
                   style={{ margin: 0, fontSize: 12 }}
                 >
-                  模特区分：{stats.uniquePersonas}/{stats.personaChecked} 不同素人
+                  模特区分：{stats.uniquePersonas}/{stats.personaChecked}{' '}
+                  不同素人
                 </Tag>
               )}
               <Tag
@@ -1087,7 +1096,8 @@ export const JdOutfitSelectionGallery: React.FC<
                     textOverflow: 'ellipsis',
                   }}
                 >
-                  端侧 5 席精选预览 · 已产 {sortedPosts.length}/{effectiveMaxSlots} 组
+                  端侧 5 席精选预览 · 已产 {sortedPosts.length}/
+                  {effectiveMaxSlots} 组
                 </div>
               </div>
             </Flex>
@@ -1116,7 +1126,8 @@ export const JdOutfitSelectionGallery: React.FC<
                   padding: '0 14px',
                   height: 30,
                   borderRadius: 999,
-                  background: 'linear-gradient(90deg, #ff4142 0%, #e1251b 100%)',
+                  background:
+                    'linear-gradient(90deg, #ff4142 0%, #e1251b 100%)',
                   color: '#ffffff',
                   fontSize: 12.5,
                   fontWeight: 600,
@@ -1172,8 +1183,8 @@ export const JdOutfitSelectionGallery: React.FC<
                 }
                 style={{ margin: 0, fontSize: 12 }}
               >
-                场景多样：{stats.uniqueScenes}/{stats.sceneChecked || stats.total}{' '}
-                不重样
+                场景多样：{stats.uniqueScenes}/
+                {stats.sceneChecked || stats.total} 不重样
               </Tag>
               <Tag
                 icon={

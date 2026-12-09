@@ -96,7 +96,7 @@ func sanitizeAndAlignShotPromptRefs(prompt string, refRoles []string) string {
 			case "persona":
 				missingHints = append(missingHints, fmt.Sprintf("第%d张参考图（%s）抽取同一东亚素人五官发丝与体态真值", idx+1, tag))
 			case "pose":
-				missingHints = append(missingHints, fmt.Sprintf("第%d张参考图（%s）1:1严格复刻动作骨骼姿态", idx+1, tag))
+				missingHints = append(missingHints, fmt.Sprintf("第%d张参考图（%s）1:1严格复刻动作骨骼姿态与左右朝向（严禁镜像翻转或改动作）", idx+1, tag))
 			case "env":
 				missingHints = append(missingHints, fmt.Sprintf("第%d张参考图（%s）1:1保留真实实景空镜地貌与天光色温", idx+1, tag))
 			}
@@ -285,21 +285,26 @@ func (s *Server) runStage2VlmPromptReintegration(
 	).Replace(tpl)
 
 	resolved := s.resolveJdGraphicAiConfig()
-	modelsToTry := make([]string, 0, 2)
-	if m := strings.TrimSpace(resolved.PromptGenModel); m != "" {
-		modelsToTry = append(modelsToTry, m)
-	} else {
-		modelsToTry = append(modelsToTry, "gemini-4-argon")
+	type modelCand struct {
+		modelID string
+		siteID  int64
 	}
-	if fb := strings.TrimSpace(resolved.CopywritingModel); fb != "" && !strings.EqualFold(fb, modelsToTry[0]) {
-		modelsToTry = append(modelsToTry, fb)
-	} else if !strings.EqualFold("glm-5.3-flash", modelsToTry[0]) {
-		modelsToTry = append(modelsToTry, "glm-5.3-flash")
+	modelsToTry := make([]modelCand, 0, 2)
+	if m := strings.TrimSpace(resolved.PromptGenModel); m != "" {
+		modelsToTry = append(modelsToTry, modelCand{modelID: m, siteID: resolved.PromptGenSiteID})
+	} else {
+		modelsToTry = append(modelsToTry, modelCand{modelID: "glm-5.3-flash", siteID: resolved.PromptGenSiteID})
+	}
+	if fb := strings.TrimSpace(resolved.CopywritingModel); fb != "" && !strings.EqualFold(fb, modelsToTry[0].modelID) {
+		modelsToTry = append(modelsToTry, modelCand{modelID: fb, siteID: resolved.CopywritingSiteID})
+	} else if !strings.EqualFold("glm-5.3-flash", modelsToTry[0].modelID) {
+		modelsToTry = append(modelsToTry, modelCand{modelID: "glm-5.3-flash", siteID: resolved.CopywritingSiteID})
 	}
 
 	var parsed *vlmOrchestrateReintegrationResp
 	usedModel := ""
-	for idx, m := range modelsToTry {
+	for idx, cand := range modelsToTry {
+		m := cand.modelID
 		perModelTimeout := 25 * time.Second
 		if idx > 0 || len(modelsToTry) == 1 || strings.EqualFold(m, "glm-5.3-flash") {
 			perModelTimeout = 60 * time.Second
@@ -310,6 +315,7 @@ func (s *Server) runStage2VlmPromptReintegration(
 			Prompt:       vlmPrompt,
 			Images:       refURIs,
 			MaxTokens:    2048,
+			SiteID:       cand.siteID,
 			ScopeType:    "project",
 			ProjectKey:   "jd_graphic",
 			DisablePE:    true,
@@ -401,12 +407,9 @@ func (s *Server) persistStage2VlmFactsToDB(
 	}
 }
 
-// sanitizeStage2VlmSelectedEnv 在穿戴模式下屏蔽 Stage-2 VLM 的跨组换景指令，防止其把跨 SKU 均衡分散后的场景改回热门树林组。
+// sanitizeStage2VlmSelectedEnv 屏蔽 Stage-2 VLM 的跨组换景指令，防止其把跨 SKU 均衡分散后的场景改回热门组。
 func sanitizeStage2VlmSelectedEnv(parsed *vlmOrchestrateReintegrationResp, out *rawPromptOrchestratorStdout, shotsPlan []JdOrchestratorShotPlan) {
 	if parsed == nil || out == nil {
-		return
-	}
-	if strings.EqualFold(strings.TrimSpace(out.ProductMode), "object") {
 		return
 	}
 	if len(shotsPlan) > 0 && strings.TrimSpace(shotsPlan[0].EnvUID) != "" {

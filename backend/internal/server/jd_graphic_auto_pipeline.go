@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -118,7 +119,7 @@ func (s *Server) resolveJdPostImageModelRoute(
 		} else if req.StrictSelfHost {
 			return jdPostImageRoute{}, http.StatusServiceUnavailable, fmt.Errorf("已锁定仅自建 MiniMax-H3-Image（strictSelfHost=true），当前隧道未连通：%s", probeMsg)
 		} else {
-			route.imageModel = s.pickJdPostImageModel("gemini-nano-banana-2.1-2k")
+			route.imageModel = s.pickJdPostImageModel("gemini-nano-banana-2.1-4k")
 		}
 	} else if wantModel == "" || wantModel == "auto" {
 		if runMode == "grid" {
@@ -146,6 +147,9 @@ func (s *Server) resolveJdPostImageModelRoute(
 				route.imageModel = promoted
 			}
 		}
+	}
+	if route.targetSiteID == 0 && !route.strictSelfHost && resolved.ImageSiteID > 0 {
+		route.targetSiteID = resolved.ImageSiteID
 	}
 	return route, http.StatusOK, nil
 }
@@ -518,10 +522,19 @@ func (s *Server) GenerateOneJdSkuPost(
 		sku.Multiview = built
 	}
 
-	// 1. 严格仅取 sku.Multiview.URL 作为物理事实锚点（本地热缓存失效时自动回源）
-	s.EnsureJdSkuMultiviewLocal(ctx, sku.ID, mv.URL)
-	mvRaw, _, err := s.loadJdCandidateImage(ctx, sku.ID, mv.URL)
-	if err != nil || len(mvRaw) == 0 {
+	// 1. 严格仅取 sku.Multiview.URL 作为物理事实锚点（优先直读本地热缓存文件，缺失或不可读时再回退远端下载）
+	var mvRaw []byte
+	if mvLocalPath := s.EnsureJdSkuMultiviewLocal(ctx, sku.ID, mv.URL); mvLocalPath != "" {
+		if data, rErr := os.ReadFile(mvLocalPath); rErr == nil && len(data) > 0 {
+			mvRaw = data
+		}
+	}
+	if len(mvRaw) == 0 {
+		if loaded, _, lErr := s.loadJdCandidateImage(ctx, sku.ID, mv.URL); lErr == nil && len(loaded) > 0 {
+			mvRaw = loaded
+		}
+	}
+	if len(mvRaw) == 0 {
 		return nil, http.StatusBadRequest, errors.New("无法读取 16:9 多视图档案板文件，请重新生成多视图后再试")
 	}
 	mvMime := http.DetectContentType(mvRaw)
@@ -834,7 +847,7 @@ func (s *Server) GenerateOneJdSkuPost(
 				shotPrompt = strings.TrimSpace(orchResult.SinglePrompts[fmt.Sprintf("shot_%d", shotIdx+1)])
 				promptSyncMu.Unlock()
 			}
-			shotPrompt = sanitizeAndAlignShotPromptRefs(shotPrompt, refRoles)
+			shotPrompt = sanitizeJdSafetyPromptTerms(sanitizeAndAlignShotPromptRefs(shotPrompt, refRoles))
 
 			promptSyncMu.Lock()
 			if shotIdx < len(orchResult.ShotsPlan) {
@@ -866,6 +879,9 @@ func (s *Server) GenerateOneJdSkuPost(
 
 			var lastErr error
 			excludedSites := append([]int64(nil), baseExcludedSites...)
+			curShotPrompt := shotPrompt
+			curShotRefs := append([]string(nil), shotRefs...)
+			curRefRoles := append([]string(nil), refRoles...)
 			for attempt := 0; attempt <= 2; attempt++ {
 				if ctx.Err() != nil {
 					lastErr = ctx.Err()
@@ -877,11 +893,11 @@ func (s *Server) GenerateOneJdSkuPost(
 				}
 				task, sErr := aigateway.SubmitImageGeneration(ctx, s.store, aigateway.ImageInvokeRequest{
 					Model:             imageModel,
-					Prompt:            shotPrompt,
+					Prompt:            curShotPrompt,
 					AspectRatio:       aspect,
 					Resolution:        resParam,
 					Quality:           qualityParam,
-					Refs:              shotRefs,
+					Refs:              curShotRefs,
 					Lora:              recLoraName,
 					LoraScale:         recLoraScale,
 					MinGenerationArea: minGenArea,
@@ -899,9 +915,11 @@ func (s *Server) GenerateOneJdSkuPost(
 				var doneTask *model.AiTask
 				if sErr == nil {
 					doneTask, sErr = s.pollAiTaskUntilTerminal(ctx, task, 10*time.Minute)
-					if sErr != nil && task != nil && task.SiteID > 0 {
+					if sErr != nil && task != nil && task.SiteID > 0 && !isAiContentSafetyError(sErr) {
 						excludedSites = appendUniqueSiteID(excludedSites, task.SiteID)
 					}
+				} else if task != nil && task.SiteID > 0 && !isAiContentSafetyError(sErr) {
+					excludedSites = appendUniqueSiteID(excludedSites, task.SiteID)
 				}
 				releaseSem()
 
@@ -925,6 +943,10 @@ func (s *Server) GenerateOneJdSkuPost(
 
 				if isAiHardQuotaError(lastErr.Error()) || attempt == 2 {
 					break
+				}
+				if isAiContentSafetyError(lastErr) {
+					curShotPrompt, curShotRefs, curRefRoles = downgradeSingleShotForSafety(curShotPrompt, curShotRefs, curRefRoles)
+					extraGateway["safety_downgraded"] = true
 				}
 				select {
 				case <-ctx.Done():
@@ -1000,6 +1022,8 @@ func (s *Server) GenerateOneJdSkuPost(
 		var doneTask *model.AiTask
 		var lastErr error
 		excludedSites := append([]int64(nil), baseExcludedSites...)
+		curGridPrompt := sanitizeJdSafetyPromptTerms(fusion.Prompt)
+		curGridRefs := append([]string(nil), fusion.Refs...)
 		for attempt := 0; attempt <= 2; attempt++ {
 			if ctx.Err() != nil {
 				lastErr = ctx.Err()
@@ -1011,11 +1035,11 @@ func (s *Server) GenerateOneJdSkuPost(
 			}
 			task, tErr := aigateway.SubmitImageGeneration(ctx, s.store, aigateway.ImageInvokeRequest{
 				Model:             imageModel,
-				Prompt:            fusion.Prompt,
+				Prompt:            curGridPrompt,
 				AspectRatio:       aspect,
 				Resolution:        resParam,
 				Quality:           qualityParam,
-				Refs:              fusion.Refs,
+				Refs:              curGridRefs,
 				Lora:              recLoraName,
 				LoraScale:         recLoraScale,
 				MinGenerationArea: minGenArea,
@@ -1033,10 +1057,11 @@ func (s *Server) GenerateOneJdSkuPost(
 			var polledTask *model.AiTask
 			if tErr == nil {
 				polledTask, tErr = s.pollAiTaskUntilTerminal(ctx, task, 10*time.Minute)
-				if tErr != nil && task != nil && task.SiteID > 0 {
+				// 内容安全拒单时绝不把健康生图站点拉黑到 excludedSites（否则重试将撞向失效主站）
+				if tErr != nil && task != nil && task.SiteID > 0 && !isAiContentSafetyError(tErr) {
 					excludedSites = appendUniqueSiteID(excludedSites, task.SiteID)
 				}
-			} else if task != nil && task.SiteID > 0 {
+			} else if task != nil && task.SiteID > 0 && !isAiContentSafetyError(tErr) {
 				excludedSites = appendUniqueSiteID(excludedSites, task.SiteID)
 			}
 			releaseSem()
@@ -1056,6 +1081,10 @@ func (s *Server) GenerateOneJdSkuPost(
 
 			if isAiHardQuotaError(lastErr.Error()) || attempt == 2 {
 				break
+			}
+			if isAiContentSafetyError(lastErr) {
+				curGridPrompt, curGridRefs = downgradeGridRequestForSafety(curGridPrompt, curGridRefs)
+				extraGateway["safety_downgraded"] = true
 			}
 			select {
 			case <-ctx.Done():
@@ -1369,6 +1398,8 @@ func (s *Server) GenerateOneJdSkuPost(
 		"routeMode":            fusion.RouteMode,
 		"fusion_mode":          fusion.RouteMode,
 		"fusionMode":           fusion.RouteMode,
+		"pose_plan_mode":       orchResult.PosePlanMode,
+		"posePlanMode":         orchResult.PosePlanMode,
 		"image_model":          imageModel,
 		"copywriting_model":    copyModel,
 		"single_prompts":       orchResult.SinglePrompts,
@@ -1440,6 +1471,8 @@ func (s *Server) GenerateOneJdSkuPost(
 			savedID, sku.ID, sku.SkuID, slotIndex, recSceneGroup, recEnvUIDs, recPoseUIDs, time.Now().Unix(),
 		); uErr != nil {
 			log.Printf("[jd-usage] record usage failed content=%d err=%v", savedID, uErr)
+		} else {
+			releaseSkuRecipeSlot(sku.ID, slotIndex)
 		}
 	}
 
@@ -1482,15 +1515,32 @@ func (s *Server) GenerateOneJdSkuPost(
 	}, http.StatusOK, nil
 }
 
+const (
+	defaultJdAutoProduceGraphicConcurrency = defaultJdMultiviewConcurrency
+	defaultJdAutoProduceVideoConcurrency   = 4
+)
+
 type jdAutoProduceReq struct {
 	skuPoolID  int64
 	bizType    string
+	stage      string
 	uid        int64
 	orgID      int64
 	orgName    string
 	actorName  string
 	clientIP   string
 	isSupplier bool
+}
+
+func normalizeJdAutoProduceStage(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "multiview":
+		return "multiview"
+	case "post":
+		return "post"
+	default:
+		return "all"
+	}
 }
 
 // StartJdAutoProduceWorker 启动新入池 SKU 自动制作后台队列（图文/视频隔离，绝不扫描历史存量旧数据）。
@@ -1510,7 +1560,8 @@ func (s *Server) StartJdAutoProduceWorker(ctx context.Context) {
 		s.jdAutoProduceActive.Store(true)
 		s.jdAutoProduceMu.Unlock()
 
-		for i := 0; i < 2; i++ {
+		graphicGate := newJdAdaptiveConcurrencyGate(defaultJdAutoProduceGraphicConcurrency)
+		for i := 0; i < defaultJdAutoProduceGraphicConcurrency; i++ {
 			go func() {
 				for {
 					select {
@@ -1523,10 +1574,22 @@ func (s *Server) StartJdAutoProduceWorker(ctx context.Context) {
 						if batchCtx == nil {
 							batchCtx = ctx
 						}
-						s.runOneJdAutoProduce(batchCtx, req)
+						if graphicGate.Acquire(batchCtx) {
+							pErr := s.runOneJdAutoProduce(batchCtx, req)
+							graphicGate.Release()
+							if pErr != nil {
+								graphicGate.OnProblem(pErr)
+							} else {
+								graphicGate.OnSuccess()
+							}
+						} else {
+							s.jdAutoProduceQueued.Delete(req.skuPoolID)
+						}
 					}
 				}
 			}()
+		}
+		for i := 0; i < defaultJdAutoProduceVideoConcurrency; i++ {
 			go func() {
 				for {
 					select {
@@ -1539,7 +1602,7 @@ func (s *Server) StartJdAutoProduceWorker(ctx context.Context) {
 						if batchCtx == nil {
 							batchCtx = ctx
 						}
-						s.runOneJdAutoProduce(batchCtx, req)
+						_ = s.runOneJdAutoProduce(batchCtx, req)
 					}
 				}
 			}()
@@ -1634,12 +1697,14 @@ func (s *Server) handleStopJdVideoAutoProduce(w http.ResponseWriter, r *http.Req
 func (s *Server) handleEnqueueJdAutoProduceByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
 	bizType = store.NormalizeJdSkuBizType(bizType)
 	var req struct {
-		IDs []int64 `json:"ids"`
+		IDs   []int64 `json:"ids"`
+		Stage string  `json:"stage"`
 	}
 	if err := decodeJSON(r, &req); err != nil || len(req.IDs) == 0 {
 		writeErr(w, http.StatusBadRequest, "请选择需要重试或补做的商品")
 		return
 	}
+	stage := normalizeJdAutoProduceStage(req.Stage)
 	if bizType == "video" {
 		resolved := s.resolveJdProjectAiConfig("jd_video")
 		if resolved.HasRecord && !resolved.AiEnabled {
@@ -1662,6 +1727,8 @@ func (s *Server) handleEnqueueJdAutoProduceByBiz(w http.ResponseWriter, r *http.
 	seen := make(map[int64]bool, len(req.IDs))
 	enqueued := 0
 	alreadyRunning := 0
+	skippedReady := 0
+	skippedNoMultiview := 0
 	for _, id := range req.IDs {
 		if id <= 0 || seen[id] {
 			continue
@@ -1674,42 +1741,60 @@ func (s *Server) handleEnqueueJdAutoProduceByBiz(w http.ResponseWriter, r *http.
 		if isSupplier && sku.OrgID != orgID {
 			continue
 		}
-		if sku.ImageFilter != nil && strings.EqualFold(strings.TrimSpace(sku.ImageFilter.Status), "manual_salvage") {
+		if store.IsJdSkuImageFilterSalvage(*sku) {
+			continue
+		}
+		if stage != "multiview" && store.IsJdSkuMultiviewFailedSalvage(*sku) {
 			continue
 		}
 		if !hasJdSkuUsableImage(sku) {
 			continue
 		}
-		maxSlots := store.ClampJdMaxCount(sku.MaxCount)
-		detail, dErr := s.store.GetJdSkuPoolWithItemsByBiz(bizType, sku.OrgID, sku.ID, sku.SkuID)
-		if dErr != nil || detail == nil || detail.Item == nil {
-			continue
-		}
-		nonRejected := 0
-		hasRejected := false
-		for _, ct := range detail.Item.Items {
-			if strings.EqualFold(strings.TrimSpace(ct.AuditStatus), "rejected") {
-				hasRejected = true
-			} else {
-				nonRejected++
+		mvReady := isJdSkuMultiviewReady(*sku)
+		if stage == "multiview" {
+			if mvReady {
+				skippedReady++
+				continue
 			}
-		}
-		if nonRejected >= maxSlots && !hasRejected {
-			continue
+		} else {
+			if stage == "post" && !mvReady {
+				skippedNoMultiview++
+				continue
+			}
+			maxSlots := store.ClampJdMaxCount(sku.MaxCount)
+			detail, dErr := s.store.GetJdSkuPoolWithItemsByBiz(bizType, sku.OrgID, sku.ID, sku.SkuID)
+			if dErr != nil || detail == nil || detail.Item == nil {
+				continue
+			}
+			nonRejected := 0
+			hasRejected := false
+			for _, ct := range detail.Item.Items {
+				if strings.EqualFold(strings.TrimSpace(ct.AuditStatus), "rejected") {
+					hasRejected = true
+				} else {
+					nonRejected++
+				}
+			}
+			if nonRejected >= maxSlots && !hasRejected {
+				continue
+			}
 		}
 		if s.isJdSkuAutoProducing(*sku) {
 			alreadyRunning++
 			continue
 		}
-		if s.enqueueJdAutoProduce(sku, uid, orgID, orgName, actorName, clientIP, isSupplier) {
+		if s.enqueueJdAutoProduceWithStage(sku, uid, orgID, orgName, actorName, clientIP, isSupplier, stage) {
 			enqueued++
 		}
 	}
 
-	writeOK(w, map[string]int{
-		"enqueued":       enqueued,
-		"alreadyRunning": alreadyRunning,
-		"total":          len(seen),
+	writeOK(w, map[string]any{
+		"enqueued":           enqueued,
+		"alreadyRunning":     alreadyRunning,
+		"skippedReady":       skippedReady,
+		"skippedNoMultiview": skippedNoMultiview,
+		"total":              len(seen),
+		"stage":              stage,
 	})
 }
 
@@ -1769,10 +1854,18 @@ func hasJdSkuUsableImage(item *model.JdSkuPoolItem) bool {
 }
 
 func (s *Server) enqueueJdAutoProduce(item *model.JdSkuPoolItem, uid, orgID int64, orgName, actorName, clientIP string, isSupplier bool) bool {
+	return s.enqueueJdAutoProduceWithStage(item, uid, orgID, orgName, actorName, clientIP, isSupplier, "all")
+}
+
+func (s *Server) enqueueJdAutoProduceWithStage(item *model.JdSkuPoolItem, uid, orgID int64, orgName, actorName, clientIP string, isSupplier bool, stage string) bool {
 	if s == nil || !s.jdAutoProduceActive.Load() || item == nil || item.ID <= 0 {
 		return false
 	}
-	if item.ImageFilter != nil && strings.EqualFold(strings.TrimSpace(item.ImageFilter.Status), "manual_salvage") {
+	normalizedStage := normalizeJdAutoProduceStage(stage)
+	if store.IsJdSkuImageFilterSalvage(*item) {
+		return false
+	}
+	if normalizedStage != "multiview" && store.IsJdSkuMultiviewFailedSalvage(*item) {
 		return false
 	}
 	if !hasJdSkuUsableImage(item) {
@@ -1785,6 +1878,7 @@ func (s *Server) enqueueJdAutoProduce(item *model.JdSkuPoolItem, uid, orgID int6
 	req := jdAutoProduceReq{
 		skuPoolID:  item.ID,
 		bizType:    bizType,
+		stage:      normalizeJdAutoProduceStage(stage),
 		uid:        uid,
 		orgID:      orgID,
 		orgName:    orgName,
@@ -1809,23 +1903,27 @@ func (s *Server) enqueueJdAutoProduce(item *model.JdSkuPoolItem, uid, orgID int6
 	}
 }
 
-func (s *Server) runOneJdAutoProduce(ctx context.Context, req jdAutoProduceReq) {
+func (s *Server) runOneJdAutoProduce(ctx context.Context, req jdAutoProduceReq) error {
 	defer s.jdAutoProduceQueued.Delete(req.skuPoolID)
 	if s == nil || s.store == nil || ctx.Err() != nil {
-		return
+		return ctx.Err()
 	}
 	sku, err := s.store.GetJdSkuPoolItem(req.skuPoolID)
 	if err != nil || sku == nil {
-		return
+		return err
 	}
-	if sku.ImageFilter != nil && strings.EqualFold(strings.TrimSpace(sku.ImageFilter.Status), "manual_salvage") {
-		return
+	if store.IsJdSkuImageFilterSalvage(*sku) {
+		return nil
+	}
+	if normalizeJdAutoProduceStage(req.stage) != "multiview" && store.IsJdSkuMultiviewFailedSalvage(*sku) {
+		return nil
 	}
 	if !hasJdSkuUsableImage(sku) {
-		return
+		return nil
 	}
 
 	bizType := store.NormalizeJdSkuBizType(sku.BizType)
+	stage := normalizeJdAutoProduceStage(req.stage)
 	actorName := strings.TrimSpace(req.actorName)
 	if actorName == "" {
 		actorName = "系统自动流水线"
@@ -1838,16 +1936,42 @@ func (s *Server) runOneJdAutoProduce(ctx context.Context, req jdAutoProduceReq) 
 	if orgName == "" {
 		orgName = sku.OrgName
 	}
+
+	if stage == "multiview" {
+		projectKey := "jd_graphic"
+		if bizType == "video" {
+			projectKey = "jd_video"
+		}
+		resolvedProj := s.resolveJdProjectAiConfig(projectKey)
+		if resolvedProj.HasRecord && !resolvedProj.AiEnabled {
+			return nil
+		}
+		if isJdSkuMultiviewReady(*sku) {
+			return nil
+		}
+		mvCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+		_, mvErr := s.GenerateOneJdSkuMultiview(mvCtx, *sku, jdMultiviewGenerateReq{
+			LabelMode:    "none",
+			ReuseIfReady: true,
+		}, actorName, req.clientIP)
+		cancel()
+		return mvErr
+	}
+
+	if stage == "post" && !isJdSkuMultiviewReady(*sku) {
+		return nil
+	}
+
 	maxSlots := store.ClampJdMaxCount(sku.MaxCount)
 
 	if bizType == "video" {
 		resolved := s.resolveJdProjectAiConfig("jd_video")
 		if resolved.HasRecord && !resolved.AiEnabled {
-			return
+			return nil
 		}
 		detail, dErr := s.store.GetJdSkuPoolWithItemsByBiz("video", sku.OrgID, sku.ID, sku.SkuID)
 		if dErr != nil || detail == nil || detail.Item == nil {
-			return
+			return dErr
 		}
 		nonRejected := 0
 		for _, ct := range detail.Item.Items {
@@ -1857,11 +1981,11 @@ func (s *Server) runOneJdAutoProduce(ctx context.Context, req jdAutoProduceReq) 
 		}
 		remaining := maxSlots - nonRejected
 		if remaining <= 0 {
-			return
+			return nil
 		}
 		for i := 0; i < remaining; i++ {
 			if ctx.Err() != nil {
-				return
+				return ctx.Err()
 			}
 			slotIdx, _, allocErr := s.allocateAndMarkJdVideoSlot(*sku, 0)
 			if allocErr != nil {
@@ -1890,23 +2014,23 @@ func (s *Server) runOneJdAutoProduce(ctx context.Context, req jdAutoProduceReq) 
 			}
 			slotCtx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 			_, _ = s.ExecuteJdVideoJob(slotCtx, jobID, JdVideoExecOptions{
-				AutoMultiview: true,
+				AutoMultiview: stage != "post",
 				ClientIP:      req.clientIP,
 			})
 			cancel()
 			unmarkJdVideoJobInFlight(jobID)
 			releaseVideoSlotInFlight(sku.ID, slotIdx)
 		}
-		return
+		return nil
 	}
 
 	resolved := s.resolveJdGraphicAiConfig()
 	if resolved.HasRecord && !resolved.AiEnabled {
-		return
+		return nil
 	}
 	preDetail, err := s.store.GetJdSkuPoolWithItems(0, sku.ID, "")
 	if err != nil || preDetail == nil || preDetail.Item == nil {
-		return
+		return err
 	}
 	usedSlots := make(map[int]bool, len(preDetail.Item.Items))
 	for _, it := range preDetail.Item.Items {
@@ -1914,24 +2038,135 @@ func (s *Server) runOneJdAutoProduce(ctx context.Context, req jdAutoProduceReq) 
 			usedSlots[it.SlotIndex] = true
 		}
 	}
+	var lastErr error
 	for slotIdx := 1; slotIdx <= maxSlots; slotIdx++ {
 		if ctx.Err() != nil {
-			return
+			return ctx.Err()
 		}
 		if usedSlots[slotIdx] {
 			continue
 		}
+		// 每轮补产前刷新一次最新 SKU 快照，确保首槽位生成的 16:9 多视图及运行期间扩容的 MaxCount 及时生效
+		if latestSku, gErr := s.store.GetJdSkuPoolItem(sku.ID); gErr == nil && latestSku != nil {
+			sku = latestSku
+			maxSlots = store.ClampJdMaxCount(sku.MaxCount)
+			if slotIdx > maxSlots {
+				break
+			}
+		}
 		slotCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
-		_, _, gErr := s.GenerateOneJdSkuPost(slotCtx, *sku, JdAutoGeneratePostReq{
+		_, gStatus, gErr := s.GenerateOneJdSkuPost(slotCtx, *sku, JdAutoGeneratePostReq{
 			SlotIndex:          slotIdx,
-			AutoBuildMultiview: true,
+			AutoBuildMultiview: stage != "post",
 			AspectRatio:        "3:4",
 			Mode:               "grid",
 			EnvMode:            "multi_angle",
 		}, req.uid, orgID, orgName, actorName, req.clientIP, req.isSupplier)
 		cancel()
 		if gErr != nil {
+			if gStatus == http.StatusConflict {
+				// 仅当前槽位并发占用时跳过，继续尝试补齐后续空闲槽位
+				continue
+			}
+			lastErr = gErr
 			break
 		}
 	}
+	return lastErr
+}
+
+// isAiContentSafetyError 识别上游生图站点返回的模型内容安全/NSFW/未成年/暴力拦截错误。
+func isAiContentSafetyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	for _, tok := range []string{
+		"content safety",
+		"safety policy",
+		"safety filter",
+		"blocked by safety",
+		"content_policy",
+		"unsafe",
+		"nsfw",
+		"prohibited",
+		"moderation",
+		"sexual",
+		"minor",
+		"gore",
+		"violence",
+		"安全审核",
+		"内容安全",
+		"安全策略",
+		"违规内容",
+		"敏感内容",
+	} {
+		if strings.Contains(lower, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	safetyGridPoseGuideRe   = regexp.MustCompile(`(?:<Picture\s*\d+>|@图\d+)→[^；。\n]*?为对应格的动作走势与站位软参考（[^）]*）[；;]?`)
+	safetyGridQuadPairRe    = regexp.MustCompile(`其中\s*[^，。\n]*?柔和参考对应线稿动势[，,]\s*(?:其余格|其余)?`)
+	safetyGridShotPoseRefRe = regexp.MustCompile(`[，,]?\s*动作走势柔和参考\s*(?:<Picture\s*\d+>|@图\d+)（[^）]*）`)
+)
+
+// downgradeGridRequestForSafety 在触发内容安全拦截后，自动剥离全部木偶线稿降级为纯净 5ref 并重映射 @图2..@图5 空镜索引。
+func downgradeGridRequestForSafety(prompt string, refs []string) (string, []string) {
+	cleaned := sanitizeJdSafetyPromptTerms(prompt)
+	nextRefs := append([]string(nil), refs...)
+	if len(refs) > 5 {
+		poseCount := len(refs) - 5
+		trimmed := make([]string, 0, 5)
+		trimmed = append(trimmed, refs[0])
+		trimmed = append(trimmed, refs[len(refs)-4:]...)
+		nextRefs = trimmed
+
+		// 必须在空镜重编号（@图(2+poseCount+i) -> @图(2+i)）之前先剥离所有旧线稿 @图2..@图(1+poseCount) 引用，
+		// 避免当 poseCount=1 时 @图2→左上格 被误保留或错指到重编号后的空镜 @图2。
+		cleaned = safetyGridPoseGuideRe.ReplaceAllString(cleaned, "")
+		cleaned = safetyGridQuadPairRe.ReplaceAllString(cleaned, "全组")
+		cleaned = safetyGridShotPoseRefRe.ReplaceAllString(cleaned, "，自由舒展日常抓拍")
+		cleaned = strings.ReplaceAll(cleaned, "柔和参考对应线稿动势", "自由生动日常抓拍")
+		for k := 2; k <= 1+poseCount; k++ {
+			cleaned = strings.ReplaceAll(cleaned, fmt.Sprintf("动作走势柔和参考 @图%d", k), "自由舒展日常抓拍")
+		}
+		cleaned = strings.ReplaceAll(cleaned, "：；", "：")
+		cleaned = strings.ReplaceAll(cleaned, "。。", "。")
+
+		// 安全完成空镜重新编号：@图(2+poseCount+i) -> @图(2+i)
+		pairs := make([]string, 0, 8)
+		for i := 0; i < 4; i++ {
+			pairs = append(pairs, fmt.Sprintf("@图%d", 2+poseCount+i), fmt.Sprintf("@图%d", 2+i))
+		}
+		cleaned = strings.NewReplacer(pairs...).Replace(cleaned)
+	}
+	const safetyNote = "【合规安全自愈重拍】：仅呈现成年人正常得体日常穿搭生活实拍，画面松弛健康自然，不依赖骨架线稿，不含任何敏感或未成年人要素。"
+	if !strings.Contains(cleaned, "【合规安全自愈重拍】") {
+		cleaned = strings.TrimSpace(cleaned) + "\n" + safetyNote
+	}
+	return cleaned, nextRefs
+}
+
+// downgradeSingleShotForSafety 在单镜头重试触发安全拦截时剥离线稿参考并脱敏提示词。
+func downgradeSingleShotForSafety(prompt string, refs []string, roles []string) (string, []string, []string) {
+	cleaned := sanitizeJdSafetyPromptTerms(prompt)
+	nextRefs := make([]string, 0, len(refs))
+	nextRoles := make([]string, 0, len(roles))
+	for i, role := range roles {
+		if role == "pose" {
+			continue
+		}
+		nextRoles = append(nextRoles, role)
+		if i < len(refs) {
+			nextRefs = append(nextRefs, refs[i])
+		}
+	}
+	if len(nextRoles) == len(nextRefs) && len(nextRoles) > 0 {
+		cleaned = sanitizeAndAlignShotPromptRefs(cleaned, nextRoles)
+	}
+	return cleaned, nextRefs, nextRoles
 }

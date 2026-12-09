@@ -452,13 +452,13 @@ def _rebuild_homogeneous_env_groups(
     pack_dir: Path,
     raw_items: list[dict[str, Any]],
     cat_map: dict[str, tuple[int, str, str]],
-    min_group_views: int = 1,
+    min_group_views: int = 3,
     only_cats: list[str] | None = None,
     record_deferred_cache_dir: Path | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """
     将空镜列表（同源组）按真实像素特征拆分为同质纯净组（室内/户外 + 昼夜光影一致 + 异景杂图过滤），
-    1 张起留绝不漏提（>=4 张标 multi_angle，1~3 张标 single）；
+    默认仅保留 >= 3 视角完整组（禁用 1/2 视角残组，>=3 张标 multi_angle，<3 张仅在显式降阈时标 single）；
     v7.3 中文版直接零拷贝落盘至 场景/场景1-1.jpg .. 场景2-1.jpg，全部语义写进 规则/场景索引.json。
     """
     p_info = _pack_paths(pack_dir)
@@ -637,7 +637,7 @@ def _rebuild_homogeneous_env_groups(
                 raw_group_tags.append("daily_scene")
 
             total_v = len(sub)
-            env_variant = "single" if total_v < 4 else "multi_angle"
+            env_variant = "multi_angle" if total_v >= 3 else "single"
             for v_idx, row in enumerate(sub, 1):
                 file_stem = (f"{set_dir_name}-{v_idx}" if is_zh else f"{set_dir_name}_{v_idx:02d}")
                 out_img = set_sub_dir / f"{file_stem}.jpg"
@@ -915,8 +915,8 @@ def _rebuild_homogeneous_env_groups(
     return combined_envs, report
 
 
-def reorganize_existing_env_groups(out_dir: Path, min_group_views: int = 1) -> dict[str, Any]:
-    """对已清洗产出的空镜目录执行离线同质子簇拆组与净度重整（1张起留，兼容中文与旧版目录）。"""
+def reorganize_existing_env_groups(out_dir: Path, min_group_views: int = 3) -> dict[str, Any]:
+    """对已清洗产出的空镜目录执行离线同质子簇拆组与 >= 3 视角净度重整（禁用 1/2 视角残组，兼容中文与旧版目录）。"""
     out_dir, pack_dir, is_zh = _resolve_pack_layout(out_dir, for_write=False)
     p_info = _pack_paths(pack_dir, is_zh=is_zh)
     env_idx_p = _pick_existing_path(p_info["env_index"], p_info["env_index_legacy"])
@@ -949,7 +949,7 @@ def distill_dynamic_scenes(
     h3_url: str = "http://127.0.0.1:6006",
     vlm_bridge_url: str = "http://127.0.0.1:16008",
     max_scene_posts: int = 0,
-    min_views_per_post: int = 1,
+    min_views_per_post: int = 3,
     concurrency: int = 8,
     dry_run: bool = False,
     task_logger: AsyncTaskLogger | None = None,
@@ -964,9 +964,12 @@ def distill_dynamic_scenes(
 ) -> list[dict[str, Any]]:
     """
     从输入实拍帖中动态提取同质多视角空镜：
-    - 默认仅收录 >= 4 张合规图的帖子（min_views_per_post=4），确保生图可组内无放回抽 4 张；
-    - 出图后自动按室内/户外与昼夜光影切分子簇，剔除异景杂图与不足 4 张的残组。
+    - 默认仅收录 >= 3 张合规图的帖子（min_views_per_post=3），从源头拦截 1/2 视角残帖不烧云算力；
+    - 出图后自动按室内/户外与昼夜光影切分子簇，剔除异景杂图与不足 min_views_per_post 张的残组。
     """
+    env_min_override = os.environ.get("MIN_SCENE_GROUP_VIEWS", "").strip()
+    if env_min_override.isdigit() and int(env_min_override) >= 1 and min_views_per_post == 3:
+        min_views_per_post = int(env_min_override)
     out_dir, pack_dir, is_zh = _resolve_pack_layout(out_dir, for_write=True)
     p_info = _pack_paths(pack_dir, is_zh=is_zh)
     env_dir = p_info["env_dir"]
@@ -1059,6 +1062,21 @@ def distill_dynamic_scenes(
             continue
         pmode = str(post.get("product_mode") or "wearable")
         wear_imgs = [im for im in post["images"] if (allow_all_valid or (not bool(im.get("_skip_env_view")))) and _is_wearon_env_source(im, product_mode=pmode)]
+        if min_views_per_post > 1 and wear_imgs:
+            # 源头按 (是否室内, 白昼/夜晚) 同质预分桶，剔除拆组后必定不足 min_views_per_post 的伪多图帖
+            homo_buckets: dict[tuple[bool, str], list[dict[str, Any]]] = defaultdict(list)
+            for im in wear_imgs:
+                ltag_w = str(im.get("lighting_tag") or "").strip().lower()
+                has_lw = "mean_luma" in im and im.get("mean_luma") is not None
+                is_night_w = (ltag_w == "night_trail") or (has_lw and float(im.get("mean_luma") or 128.0) < 72.0)
+                homo_buckets[(bool(im.get("is_indoor")), "night" if is_night_w else "daylight")].append(im)
+            keep_ids = {
+                id(x)
+                for grp in homo_buckets.values()
+                if len(grp) >= min_views_per_post
+                for x in grp
+            }
+            wear_imgs = [im for im in wear_imgs if id(im) in keep_ids]
         if len(wear_imgs) >= min_views_per_post:
             fp = dict(post)
             fp["images"] = wear_imgs
@@ -1324,7 +1342,7 @@ def distill_dynamic_scenes(
             "title": title,
             "cat_l3": post["cate3"],
             "product_mode": ("object" if is_flat_grp else post["product_mode"]),
-            "env_variant": ("single" if total_v < 4 else "multi_angle"),
+            "env_variant": ("single" if total_v < 3 else "multi_angle"),
             "is_indoor": job["is_indoor"],
             "space_type": space_type,
             "placement": placement,

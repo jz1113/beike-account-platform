@@ -1349,6 +1349,9 @@ func (s *Server) handleUpdateAiProject(w http.ResponseWriter, r *http.Request) {
 	if updated.ProjectKey == "jd_graphic" {
 		detail += fmt.Sprintf(" · 选图(%s) · 文案(%s) · 提示词(%s)", updated.AiConfig.ImageFilterModel, updated.AiConfig.CopywritingModel, updated.AiConfig.PromptGenModel)
 	}
+	if updated.AiConfig.MultiviewModel != "" {
+		detail += fmt.Sprintf(" · 多视图(%s)", updated.AiConfig.MultiviewModel)
+	}
 	if updated.AiConfig.ImageModel != "" {
 		detail += fmt.Sprintf(" · 图像(%s %s %s)", updated.AiConfig.ImageModel, updated.AiConfig.ImageResolution, updated.AiConfig.ImageAspectRatio)
 	}

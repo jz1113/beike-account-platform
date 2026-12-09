@@ -21,14 +21,14 @@ import {
 import React from 'react';
 import type { JdContentItem, JdSkuPoolItem } from '@/services/manage/types';
 import { JdGraphicPromptWorkspaceCard } from './JdGraphicPromptWorkspaceCard';
+import { JdOutfitSelectionGallery } from './JdOutfitSelectionGallery';
+import { JdGridPreviewImage, JdImagePreviewGroup } from './JdSafeImage';
+import { JdSeedPostCopyCard } from './JdSeedPostCopyCard';
 import {
   type FinishedImageItem,
   type JdRecipeSkipState,
   PLACEHOLDER_SLOTS,
 } from './jdGraphicSplitHelpers';
-import { JdOutfitSelectionGallery } from './JdOutfitSelectionGallery';
-import { JdGridPreviewImage, JdImagePreviewGroup } from './JdSafeImage';
-import { JdSeedPostCopyCard } from './JdSeedPostCopyCard';
 
 const { Text } = Typography;
 
@@ -172,12 +172,7 @@ export const JdGraphicRightPane: React.FC<JdGraphicRightPaneProps> = ({
               border: `1px solid ${token.colorBorderSecondary}`,
             }}
           >
-            <Flex
-              justify="space-between"
-              align="center"
-              wrap="wrap"
-              gap={10}
-            >
+            <Flex justify="space-between" align="center" wrap="wrap" gap={10}>
               <Space size={8} wrap align="center">
                 <Text strong style={{ fontSize: 13 }}>
                   生图槽位
@@ -568,7 +563,9 @@ export const JdGraphicRightPane: React.FC<JdGraphicRightPaneProps> = ({
               sku={sku}
               isSalvageMode={isSalvageMode}
               auditMode={auditMode}
-              editable={Boolean((editableImages || editableCopy) && !isSalvageMode)}
+              editable={Boolean(
+                (editableImages || editableCopy) && !isSalvageMode,
+              )}
               onPostSaved={() => onSkuChange?.()}
             />
 

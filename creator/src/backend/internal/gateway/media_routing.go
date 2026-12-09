@@ -71,6 +71,12 @@ func ImageChannelError(base, protocol, model string) string {
 	if (route.Format == "qwen" || route.Format == "muse") && !fal {
 		return "该模型需要 Fal 生图线路，请在设置中选择 Fal 直连或明确配置的 Fal 中转"
 	}
+	if isMossSelfHostModel(model) || isFluxKleinSelfHostModel(model) {
+		if protocol == "minimax_h3" {
+			return ""
+		}
+		return "该模型仅支持绑定 AutoDL 云卡（英伟达自建）渠道"
+	}
 	if IsNativeDashScopeImageModel(model) && protocol != "dashscope" {
 		if protocol == "minimax_h3" && isQwenSelfHostModel(model) {
 			return ""

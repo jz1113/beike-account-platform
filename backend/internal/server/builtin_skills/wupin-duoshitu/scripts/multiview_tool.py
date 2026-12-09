@@ -1279,12 +1279,38 @@ def verify_single_output(image_path: Path, expected_size: str | None = None) -> 
             rgb = im.convert("RGB")
             ratio = round(w / max(1, h), 4)
             is_16_9 = abs(ratio - (16.0 / 9.0)) <= 0.03
-            # 采样四角 16x16 区域平均亮度与 RGB 通道极差，拦截灰暗底、米黄底与偏色背景
+            # 采样上区 4 锚点与四角 16x16 区域平均亮度与 RGB 通道极差；若上区纯白锚点全合格则允许下区无字微距满出血贴齐底边/左右下角
+            cw, ch = min(16, w), min(16, h)
+            y_mid = max(0, min(h - ch, int(h * 0.26)))
+            upper_boxes = [
+                (0, 0, cw, ch),
+                (max(0, w - cw), 0, w, ch),
+                (0, y_mid, cw, y_mid + ch),
+                (max(0, w - cw), y_mid, w, y_mid + ch),
+            ]
+            upper_lumas: list[float] = []
+            upper_spreads: list[float] = []
+            for box in upper_boxes:
+                patch_rgb = rgb.crop(box)
+                vals = patch_rgb.convert("L").tobytes()
+                upper_lumas.append(sum(vals) / max(1, len(vals)))
+                rgb_bytes = patch_rgb.tobytes()
+                pix_cnt = max(1, len(rgb_bytes) // 3)
+                spread_sum = 0
+                for idx_p in range(0, len(rgb_bytes), 3):
+                    r_v, g_v, b_v = rgb_bytes[idx_p], rgb_bytes[idx_p + 1], rgb_bytes[idx_p + 2]
+                    spread_sum += max(r_v, g_v, b_v) - min(r_v, g_v, b_v)
+                upper_spreads.append(spread_sum / pix_cnt)
+            upper_mean_luma = round(sum(upper_lumas) / len(upper_lumas), 2)
+            upper_mean_spread = round(sum(upper_spreads) / len(upper_spreads), 2)
+            upper_min_luma = min(upper_lumas)
+            upper_clean_white = upper_mean_luma >= 238.0 and upper_mean_spread <= 12.0 and upper_min_luma >= 225.0
+
             corners = [
-                (0, 0, min(16, w), min(16, h)),
-                (max(0, w - 16), 0, w, min(16, h)),
-                (0, max(0, h - 16), min(16, w), h),
-                (max(0, w - 16), max(0, h - 16), w, h),
+                (0, 0, cw, ch),
+                (max(0, w - cw), 0, w, ch),
+                (0, max(0, h - ch), cw, h),
+                (max(0, w - cw), max(0, h - ch), w, h),
             ]
             lumas: list[float] = []
             spreads: list[float] = []
@@ -1311,10 +1337,11 @@ def verify_single_output(image_path: Path, expected_size: str | None = None) -> 
                 issues.append(f"size_mismatch:{w}x{h}!={expected_size}")
         elif w < 1536 or h < 864:
             issues.append(f"resolution_too_low:{w}x{h}")
-        if corner_mean < 215.0:
-            issues.append(f"background_too_dark_luma:{corner_mean}")
-        if corner_tint_spread > 22.0:
-            issues.append(f"background_tinted_or_yellowish:{corner_tint_spread}")
+        if not upper_clean_white:
+            if corner_mean < 215.0:
+                issues.append(f"background_too_dark_luma:{corner_mean}")
+            if corner_tint_spread > 22.0:
+                issues.append(f"background_tinted_or_yellowish:{corner_tint_spread}")
         if sharp < 0.4:
             issues.append("image_nearly_blank")
 
@@ -1429,7 +1456,7 @@ def generate_one_sku(
     enforce_exact_size: bool = False,
     clean_anchor: bool = False,
     vlm_audit: bool = False,
-    vlm_model: str = "gemini-4-argon",
+    vlm_model: str = "glm-5.3-flash",
 ) -> dict[str, Any]:
     if not sources:
         raise RuntimeError("未找到可用的生图 API 凭证，请检查 ai-media.env 或 platform.env")
@@ -1836,7 +1863,7 @@ def cmd_generate(args: argparse.Namespace) -> int:
         enforce_exact_size=bool(args.enforce_exact_size),
         clean_anchor=bool(args.clean_anchor),
         vlm_audit=bool(getattr(args, "vlm_audit", False)),
-        vlm_model=str(getattr(args, "vlm_model", "gemini-4-argon") or "gemini-4-argon"),
+        vlm_model=str(getattr(args, "vlm_model", "glm-5.3-flash") or "glm-5.3-flash"),
     )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0 if res.get("status") in ("SUCCESS", "SKIPPED_ALREADY_DONE") else 1
@@ -2011,7 +2038,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
                     bool(args.enforce_exact_size),
                     bool(args.clean_anchor),
                     bool(getattr(args, "vlm_audit", False)),
-                    str(getattr(args, "vlm_model", "gemini-4-argon") or "gemini-4-argon"),
+                    str(getattr(args, "vlm_model", "glm-5.3-flash") or "glm-5.3-flash"),
                 )
             except Exception as e:
                 reason = classify_adaptive_backoff_error(e)
@@ -2159,7 +2186,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--enforce-exact-size", action="store_true", help="严格要求输出像素等于目标档位（如 3840x2160）")
     p_gen.add_argument("--clean-anchor", action="store_true", help="防展板串字净板模式（强制无字 + 极简弱分隔留白）")
     p_gen.add_argument("--vlm-audit", action="store_true", help="成图后调用多模态视觉模型终审 Logo/文字/防串标，不通过自动纠偏重绘 1 次")
-    p_gen.add_argument("--vlm-model", default="gemini-4-argon", help="VLM 视觉终审模型（默认 gemini-4-argon）")
+    p_gen.add_argument("--vlm-model", default="glm-5.3-flash", help="VLM 视觉终审模型（默认 glm-5.3-flash）")
     p_gen.set_defaults(func=cmd_generate)
 
     p_bat = sub.add_parser("batch", help="批量并发执行多商品生成（每批最多 50 个，默认 50 并发含自适应降速）")
@@ -2179,7 +2206,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_bat.add_argument("--enforce-exact-size", action="store_true")
     p_bat.add_argument("--clean-anchor", action="store_true", help="防展板串字净板模式（强制无字 + 极简弱分隔留白）")
     p_bat.add_argument("--vlm-audit", action="store_true", help="成图后调用多模态视觉模型终审 Logo/文字/防串标，不通过自动纠偏重绘 1 次")
-    p_bat.add_argument("--vlm-model", default="gemini-4-argon", help="VLM 视觉终审模型（默认 gemini-4-argon）")
+    p_bat.add_argument("--vlm-model", default="glm-5.3-flash", help="VLM 视觉终审模型（默认 glm-5.3-flash）")
     p_bat.set_defaults(func=cmd_batch)
 
     p_ver = sub.add_parser("verify", help="对成品图执行 16:9、底色与交付目录纯净度校验")

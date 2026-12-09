@@ -80,12 +80,7 @@ export const JdVisualAssetCardHeader: React.FC<
           },
           {
             k: '构图规则',
-            v: readStringField(
-              meta,
-              'rule_text',
-              'composition',
-              'color_rule',
-            ),
+            v: readStringField(meta, 'rule_text', 'composition', 'color_rule'),
           },
         ].filter((r) => r.v);
 

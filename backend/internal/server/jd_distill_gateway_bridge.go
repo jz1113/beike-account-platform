@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,6 +40,110 @@ func (s *Server) ImportJdVisualAssetsFromLocalDir(packRoot, sourceBatch string) 
 		return imported, updated, skipped, model.JdVisualAssetStats{}, err
 	}
 	return imported, updated, skipped, stats, nil
+}
+
+// PruneMissingJdEnvAssetsFromPackDir 对比资产包 规则/场景索引.json，安全清理数据库中已被淘汰隔离的 env_sheet 记录，
+// 并按零引用门禁并发删除对应的火山 TOS 孤儿空镜对象与本地缓存副本。
+func (s *Server) PruneMissingJdEnvAssetsFromPackDir(ctx context.Context, packDir string) (deletedDB int, deletedCloud int, deletedLocal int, err error) {
+	if s == nil || s.store == nil {
+		return 0, 0, 0, fmt.Errorf("store 未初始化")
+	}
+	effectiveRoot := resolveEffectiveVisualAssetPackRoot(packDir)
+	envIndexPath := resolveFirstExistingVisualPackFile(
+		effectiveRoot,
+		filepath.Join("规则", "场景索引.json"),
+		filepath.Join("场景", "场景索引.json"),
+		filepath.Join("env_sheets", "env_index.json"),
+	)
+	raw, rErr := os.ReadFile(envIndexPath)
+	if rErr != nil {
+		return 0, 0, 0, fmt.Errorf("读取场景索引失败 (%s): %w", envIndexPath, rErr)
+	}
+	var envEntries []struct {
+		ID        string `json:"id"`
+		PostID    string `json:"post_id"`
+		AssetUID  string `json:"asset_uid"`
+		Path      string `json:"path"`
+		ImagePath string `json:"image_path"`
+	}
+	if uErr := json.Unmarshal(raw, &envEntries); uErr != nil {
+		return 0, 0, 0, fmt.Errorf("解析场景索引失败: %w", uErr)
+	}
+	keepUIDs := make(map[string]bool, len(envEntries))
+	for _, e := range envEntries {
+		uid := strings.TrimSpace(e.AssetUID)
+		if uid == "" {
+			uid = strings.TrimSpace(e.ID)
+		}
+		if uid == "" {
+			uid = strings.TrimSpace(e.PostID)
+		}
+		if uid == "" && e.Path != "" {
+			uid = strings.TrimSuffix(filepath.Base(e.Path), filepath.Ext(e.Path))
+		}
+		if uid == "" && e.ImagePath != "" {
+			uid = strings.TrimSuffix(filepath.Base(e.ImagePath), filepath.Ext(e.ImagePath))
+		}
+		if uid == "" {
+			continue
+		}
+		if !strings.HasPrefix(uid, "env:") {
+			uid = "env:" + uid
+		}
+		keepUIDs[uid] = true
+	}
+	if len(keepUIDs) == 0 {
+		return 0, 0, 0, fmt.Errorf("场景索引有效 UID 为空，触发安全锁中止清理")
+	}
+
+	existingEnvs, _, lErr := s.store.ListJdVisualAssets(model.JdVisualAssetFilter{
+		Kind: model.JdVisualAssetKindEnvSheet,
+	})
+	if lErr != nil {
+		return 0, 0, 0, lErr
+	}
+	staleItems := make([]model.JdVisualAssetItem, 0)
+	staleIDs := make([]int64, 0)
+	for _, it := range existingEnvs {
+		if !keepUIDs[strings.TrimSpace(it.AssetUID)] {
+			staleItems = append(staleItems, it)
+			staleIDs = append(staleIDs, it.ID)
+		}
+	}
+	if len(staleIDs) == 0 {
+		return 0, 0, 0, nil
+	}
+
+	delCnt, dErr := s.store.DeleteJdVisualAssetsByIDs(staleIDs)
+	if dErr != nil {
+		return 0, 0, 0, dErr
+	}
+	deletedDB = int(delCnt)
+
+	var (
+		mu sync.Mutex
+		wg sync.WaitGroup
+	)
+	sem := make(chan struct{}, 12)
+	for idx := range staleItems {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(item model.JdVisualAssetItem) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			rec := s.deleteVisualAssetPhysicalFiles(ctx, &item, true)
+			mu.Lock()
+			if rec.CloudDeleted {
+				deletedCloud++
+			}
+			if rec.LocalDeleted {
+				deletedLocal++
+			}
+			mu.Unlock()
+		}(staleItems[idx])
+	}
+	wg.Wait()
+	return deletedDB, deletedCloud, deletedLocal, nil
 }
 
 // ServeLocalDistillGatewayBridge 启动本地轻量协议桥（/health, /vlm, /vlm_batch, /edit），

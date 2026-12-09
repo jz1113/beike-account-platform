@@ -542,4 +542,94 @@ describe('JdSkuVisualRecipeCard 与 JdGraphicSplitView 防死循环回归', () =
     expect(photoText).toContain('24岁东亚男性素人');
     expect(photoText).toContain('素人骨相档案');
   });
+
+  it('动作线稿视图对无线稿格展示柔和占位卡（区分细节微距与自由抓拍）并展示弹性路由徽章', () => {
+    const collectText = (node: unknown): string => {
+      if (typeof node === 'string' || typeof node === 'number') {
+        return String(node);
+      }
+      if (!node || typeof node !== 'object') return '';
+      if (Array.isArray(node)) return node.map(collectText).join('');
+      const el = node as { props?: { children?: unknown } };
+      return el.props?.children !== undefined
+        ? collectText(el.props.children)
+        : '';
+    };
+
+    hookRuntime.reset({
+      status: 'OK',
+      productMode: 'wearable',
+      body_zone: 'footwear',
+      route_mode: 'wearable-elastic-7ref',
+      selected_assets: {
+        env_sheet: {
+          title: '公园石板步道',
+          fileUrl: '/api/jd/graphic/visual-assets/files/env_sheet/e1.png',
+        },
+        pose_urls: [
+          '/api/jd/graphic/visual-assets/files/pose_single/p2.png',
+          '/api/jd/graphic/visual-assets/files/pose_single/p3.png',
+        ],
+      },
+      shots_plan: [
+        {
+          shot_index: 1,
+          shot_scale: 'FULL_BODY',
+          shot_label: '全身穿搭',
+          use_pose_ref: false,
+          env_url: '/api/jd/graphic/visual-assets/files/env_sheet/e1.png',
+        },
+        {
+          shot_index: 2,
+          shot_scale: 'THREE_QUARTER',
+          shot_label: '七分全身',
+          use_pose_ref: true,
+          pose_uid: 'pose:P2',
+          pose_url: '/api/jd/graphic/visual-assets/files/pose_single/p2.png',
+          env_url: '/api/jd/graphic/visual-assets/files/env_sheet/e2.png',
+        },
+        {
+          shot_index: 3,
+          shot_scale: 'LOW_ANGLE_SHOE',
+          shot_label: '低机位拍鞋',
+          use_pose_ref: true,
+          pose_uid: 'pose:P3',
+          pose_url: '/api/jd/graphic/visual-assets/files/pose_single/p3.png',
+          env_url: '/api/jd/graphic/visual-assets/files/env_sheet/e3.png',
+        },
+        {
+          shot_index: 4,
+          shot_scale: 'MACRO_DETAIL',
+          shot_label: '细节微距',
+          use_pose_ref: false,
+          env_url: '/api/jd/graphic/visual-assets/files/env_sheet/e4.png',
+        },
+      ],
+    });
+
+    // 非 compactAudit 模式默认 viewfinder，但因无 viewfinderUrl 会自动回落到 recomposed（动作线稿）
+    hookRuntime.beginRender();
+    const tree = invokeCard({
+      skuId: 4331,
+      slotIndex: 1,
+      orchestrateTriggered: true,
+      onOpenAssetLibrary: () => {},
+    });
+    hookRuntime.flushEffects();
+
+    const text = collectText(tree);
+    expect(text).toContain('7图弹性（2线稿+1自由+1微距）');
+    expect(text).toContain('自由抓拍');
+    expect(text).toContain('无线稿发挥');
+    expect(text).toContain('细节微距');
+    expect(text).toContain('免线稿直拍');
+
+    // 验证 preview 组中仅包含 2 张实际存在的线稿 URL，不含空项也不含重复项
+    const json = JSON.stringify(tree);
+    expect(json).toContain('p2.png');
+    expect(json).toContain('p3.png');
+    const p2Matches = json.match(/pose_single\/p2\.png/g) || [];
+    // 1 次在 JdImagePreviewGroup rawUrls + 1 次在第 2 格 JdGridPreviewImage，不会错贴到第 1 格
+    expect(p2Matches.length).toBe(2);
+  });
 });

@@ -625,9 +625,7 @@ function formatJdSeedParagraphIndent(line: string): string {
  * 保证对已分段文本完全幂等，且不误拆词中圆点（如「阿迪达斯·三叶草」「T12·S」）。
  */
 export function formatJdSeedBodyText(raw = ''): string {
-  const unescaped = (raw || '')
-    .replace(/\\r\\n/g, '\n')
-    .replace(/\\n/g, '\n');
+  const unescaped = (raw || '').replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n');
   const normalized = unescaped
     .replace(/\r\n?/g, '\n')
     .replace(/^[ \t\u3000\n]+|[ \t\u3000\n]+$/g, '');
@@ -715,11 +713,7 @@ export function formatJdSeedBodyText(raw = ''): string {
         return sentences.map(formatJdSeedParagraphIndent).join('\n');
       }
       if (sentences.length === 4) {
-        return [
-          sentences[0],
-          `${sentences[1]}${sentences[2]}`,
-          sentences[3],
-        ]
+        return [sentences[0], `${sentences[1]}${sentences[2]}`, sentences[3]]
           .map(formatJdSeedParagraphIndent)
           .join('\n');
       }
@@ -747,9 +741,7 @@ export function formatJdSeedBodyText(raw = ''): string {
  * - 已含换行（包括人工在编辑器里调整的分段或单空行）按逐行剥离行首/尾半角及全角缩进空格、统一项目符号，保留实际换行节奏。
  */
 export function cleanJdSeedExportBodyText(raw = ''): string {
-  const unescaped = (raw || '')
-    .replace(/\\r\\n/g, '\n')
-    .replace(/\\n/g, '\n');
+  const unescaped = (raw || '').replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n');
   const normalized = unescaped
     .replace(/\r\n?/g, '\n')
     .replace(/^[ \t\u3000\n]+|[ \t\u3000\n]+$/g, '');

@@ -1554,14 +1554,29 @@ func (s *Server) handleGetJdGraphicContentRecipe(w http.ResponseWriter, r *http.
 	if recipe == nil {
 		recipe = map[string]any{}
 	}
-	if _, bErr := s.ensureJdRecipePhotographerAssets(r.Context(), id, recipePath, recipe); bErr != nil {
-		log.Printf("[jd-recipe-selfheal] 补全历史配方相机取景失败: content_id=%d err=%v", id, bErr)
+	if _, loaded := jdRecipeAsyncBackfillRunning.LoadOrStore(id, struct{}{}); !loaded {
+		recipeCloneBytes := append([]byte(nil), raw...)
+		go func(contentID int64, rPath string, rawBytes []byte) {
+			defer jdRecipeAsyncBackfillRunning.Delete(contentID)
+			var asyncRecipe map[string]any
+			if json.Unmarshal(rawBytes, &asyncRecipe) != nil || asyncRecipe == nil {
+				return
+			}
+			bgCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			if _, bErr := s.ensureJdRecipePhotographerAssets(bgCtx, contentID, rPath, asyncRecipe); bErr != nil {
+				log.Printf("[jd-recipe-selfheal] 后台异步补全历史配方相机取景失败: content_id=%d err=%v", contentID, bErr)
+			}
+		}(id, recipePath, recipeCloneBytes)
 	}
 	s.hydrateAndSanitizeJdRecipeMeta(id, recipe)
 	writeOK(w, recipe)
 }
 
-var jdRecipeBackfillLocks sync.Map
+var (
+	jdRecipeBackfillLocks        sync.Map
+	jdRecipeAsyncBackfillRunning sync.Map
+)
 
 func getJdRecipeBackfillLock(contentID int64) *sync.Mutex {
 	v, _ := jdRecipeBackfillLocks.LoadOrStore(contentID, &sync.Mutex{})
@@ -2357,11 +2372,49 @@ func (s *Server) hydrateAndSanitizeJdRecipeMeta(contentID int64, recipe map[stri
 			)
 		}
 	}
+	prodMode := strings.ToLower(firstNonEmptyRecipeStr(recipe["product_mode"], recipe["productMode"]))
+	bodyZone := strings.ToLower(firstNonEmptyRecipeStr(recipe["body_zone"], recipe["bodyZone"]))
+	isObject := prodMode == "object" || bodyZone == "object"
+	setSnakeAndOptionalCamel := func(target map[string]any, snakeKey, camelKey, val string) {
+		target[snakeKey] = val
+		if _, hasCamel := target[camelKey]; hasCamel {
+			target[camelKey] = val
+		}
+	}
 	if rawShots, ok := recipe["shots_plan"].([]any); ok {
-		for _, item := range rawShots {
+		for idx, item := range rawShots {
 			sm, ok2 := item.(map[string]any)
 			if !ok2 {
 				continue
+			}
+			shotIdx := idx + 1
+			if v, okNum := sm["shot_index"].(float64); okNum && int(v) > 0 {
+				shotIdx = int(v)
+			}
+			shotLabel := firstNonEmptyRecipeStr(sm["shot_label"], sm["shotLabel"])
+			curScale := strings.ToUpper(firstNonEmptyRecipeStr(sm["shot_scale"], sm["shotScale"]))
+			scaleNormalized := false
+			if isObject {
+				if expScale := expectedObjectShotScale(shotIdx, shotLabel); expScale != "" && curScale != expScale {
+					curScale = expScale
+					setSnakeAndOptionalCamel(sm, "shot_scale", "shotScale", curScale)
+					scaleNormalized = true
+				}
+			} else if curScale == "" {
+				wearableScales := []string{"FULL_BODY", "THREE_QUARTER", "CHEST_HALF", "MACRO_DETAIL"}
+				curScale = wearableScales[(shotIdx-1)%len(wearableScales)]
+				setSnakeAndOptionalCamel(sm, "shot_scale", "shotScale", curScale)
+				scaleNormalized = true
+			}
+			defZoom, defFocal, defComp := defaultPhotographerZoomByScale(curScale)
+			if scaleNormalized || firstNonEmptyRecipeStr(sm["zoom_factor"], sm["zoomFactor"]) == "" {
+				setSnakeAndOptionalCamel(sm, "zoom_factor", "zoomFactor", defZoom)
+			}
+			if scaleNormalized || firstNonEmptyRecipeStr(sm["focal_equiv"], sm["focalEquiv"]) == "" {
+				setSnakeAndOptionalCamel(sm, "focal_equiv", "focalEquiv", defFocal)
+			}
+			if scaleNormalized || firstNonEmptyRecipeStr(sm["composition_rule"], sm["compositionRule"]) == "" {
+				setSnakeAndOptionalCamel(sm, "composition_rule", "compositionRule", defComp)
 			}
 			s.sanitizeComposedRecipeURLMap(
 				contentID,

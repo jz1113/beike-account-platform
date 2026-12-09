@@ -82,4 +82,10 @@ func TestGeminiNanoBananaExtendedAndAutoAspectRatios(t *testing.T) {
 	if legacy.Size != "864x1184" {
 		t.Fatalf("expected 864x1184 for nano-banana 3:4, got %s", legacy.Size)
 	}
+
+	// Nano Banana 3 keeps modern Gemini image_size and all 14 extended aspect ratios
+	nb3 := buildImagePayloadWithAspect("gemini-nano-banana-3", "测试", "1:4", "1:4", "high", "", nil)
+	if nb3.payload["image_size"] != "4K" || nb3.payload["aspect_ratio"] != "1:4" {
+		t.Fatalf("gemini-nano-banana-3 must preserve image_size=4K and aspect_ratio=1:4, got %#v", nb3.payload)
+	}
 }

@@ -89,6 +89,7 @@ export function isGeminiLegacy25ImageModel(modelId?: string): boolean {
   if (
     id.includes('2.1') ||
     id.includes('3.1') ||
+    id.includes('nano-banana-3') ||
     id.includes('pro') ||
     id.includes('lite') ||
     id.includes('-hd') ||
@@ -103,7 +104,7 @@ function geminiSupportsExtendedAspectRatios(modelId?: string): boolean {
   const id = (modelId || '').trim().toLowerCase();
   if (!isGeminiImageModel(id)) return false;
   if (isGeminiLiteImageModel(id) || id.includes('pro') || isGeminiLegacy25ImageModel(id)) return false;
-  return id.includes('2.1') || id.includes('3.1-flash') || /nano-banana-2(?:$|-)/.test(id);
+  return id.includes('2.1') || id.includes('3.1-flash') || id.includes('nano-banana-3') || /nano-banana-2(?:$|-)/.test(id);
 }
 
 export function geminiSupportedAspectRatios(modelId?: string): readonly string[] {

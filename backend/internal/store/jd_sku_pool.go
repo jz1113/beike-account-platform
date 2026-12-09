@@ -600,9 +600,19 @@ func EffectiveJdSkuImages(sku *model.JdSkuPoolItem) []string {
 	return out
 }
 
-// IsJdSkuManualSalvage 判断商品是否处于“AI 零命中放弃、保留全图待人工回捞”状态。
-func IsJdSkuManualSalvage(it model.JdSkuPoolItem) bool {
+// IsJdSkuImageFilterSalvage 判断商品是否处于“AI 筛图零命中、保留全图待人工挑图回捞”状态。
+func IsJdSkuImageFilterSalvage(it model.JdSkuPoolItem) bool {
 	return it.ImageFilter != nil && strings.EqualFold(strings.TrimSpace(it.ImageFilter.Status), "manual_salvage")
+}
+
+// IsJdSkuMultiviewFailedSalvage 判断商品是否处于“多视图生成失败、待人工复核采用或删除”状态。
+func IsJdSkuMultiviewFailedSalvage(it model.JdSkuPoolItem) bool {
+	return it.Multiview != nil && strings.EqualFold(strings.TrimSpace(it.Multiview.Status), "failed")
+}
+
+// IsJdSkuManualSalvage 判断商品是否处于人工回捞池（筛图零匹配回捞 或 多视图生成失败回捞）。
+func IsJdSkuManualSalvage(it model.JdSkuPoolItem) bool {
+	return IsJdSkuImageFilterSalvage(it) || IsJdSkuMultiviewFailedSalvage(it)
 }
 
 // ResolveJdSkillCluster 将细碎的三级类目收敛归并到高内聚技能训练簇（含全量鞋靴合并与兜底兼容）。

@@ -64,6 +64,7 @@ import {
   filterJdProductionItemsByTrack,
   isJdSkuActivelyProducing,
   type ProductionTrackKey,
+  partitionJdProductionRetryTargets,
   resolveJdProductionBarColor,
   resolveJdProductionCardStatusMeta,
 } from '../graphic/jdProductionPoolTrack';
@@ -226,7 +227,9 @@ export const JdVideoProductionPoolView: React.FC<
   });
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
   const [exportingTable, setExportingTable] = useState(false);
-  const [enqueuingAuto, setEnqueuingAuto] = useState(false);
+  const [enqueuingStage, setEnqueuingStage] = useState<
+    'multiview' | 'post' | null
+  >(null);
   const [stoppingAuto, setStoppingAuto] = useState(false);
   const [resumingJobId, setResumingJobId] = useState<number>(0);
   const [previewItem, setPreviewItem] = useState<JdContentItem | null>(null);
@@ -357,6 +360,18 @@ export const JdVideoProductionPoolView: React.FC<
     () => filterJdProductionItemsByTrack(rawItems, track),
     [rawItems, track],
   );
+  const retryTargetsSummary = useMemo(() => {
+    const selectedSet = new Set(
+      selectedRowKeys
+        .map((k) => Number(k))
+        .filter((n) => Number.isFinite(n) && n > 0),
+    );
+    const scopeItems =
+      selectedSet.size > 0
+        ? filteredItems.filter((it) => selectedSet.has(it.id))
+        : filteredItems;
+    return partitionJdProductionRetryTargets(scopeItems);
+  }, [filteredItems, selectedRowKeys]);
   const pagedCardItems = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
     return filteredItems.slice(start, start + pageSize);
@@ -499,33 +514,46 @@ export const JdVideoProductionPoolView: React.FC<
     }
   };
 
-  const handleEnqueueRetry = async () => {
-    if (enqueuingAuto) return;
-    const selectedIds = selectedRowKeys
-      .map((k) => Number(k))
-      .filter((n) => Number.isFinite(n) && n > 0);
+  const handleEnqueueByStage = async (stage: 'multiview' | 'post') => {
+    if (enqueuingStage) return;
     const targetIds =
-      selectedIds.length > 0 ? selectedIds : filteredItems.map((it) => it.id);
+      stage === 'multiview'
+        ? retryTargetsSummary.multiviewIds
+        : retryTargetsSummary.postIds;
     if (targetIds.length === 0) {
-      message.warning('当前暂无需要重试或补做的视频商品');
+      message.warning(
+        stage === 'multiview'
+          ? '当前范围内视频商品多视图均已就绪'
+          : '当前范围内暂无多视图已就绪的视频商品，请先补做多视图',
+      );
       return;
     }
-    setEnqueuingAuto(true);
+    setEnqueuingStage(stage);
     try {
-      const res = await jdApi.enqueueJdVideoAutoProduce(targetIds);
+      const res = await jdApi.enqueueJdVideoAutoProduce(targetIds, stage);
       setSelectedRowKeys([]);
       if (res.enqueued > 0) {
-        message.success(`已将 ${res.enqueued} 个视频商品排入后台自动制作队列`);
+        message.success(
+          stage === 'multiview'
+            ? `已将 ${res.enqueued} 个视频商品排入 16:9 多视图生成队列（gpt-image-2）`
+            : `已将 ${res.enqueued} 个视频商品排入正式视频生成队列`,
+        );
       } else if (res.alreadyRunning > 0) {
         message.info(`所选商品中有 ${res.alreadyRunning} 个已在后台制作中`);
+      } else if (stage === 'post' && (res.skippedNoMultiview || 0) > 0) {
+        message.info('所选视频商品尚未完成 16:9 多视图生成，请先补做多视图');
       } else {
-        message.info('当前选定商品暂无待补做或可重做的槽位');
+        message.info(
+          stage === 'multiview'
+            ? '当前选定视频商品多视图均已就绪'
+            : '当前选定视频商品暂无待补做或可重做的槽位',
+        );
       }
       await refreshAll();
     } catch (err) {
       message.error(err instanceof Error ? err.message : '排入后台队列失败');
     } finally {
-      setEnqueuingAuto(false);
+      setEnqueuingStage(null);
     }
   };
 
@@ -615,20 +643,72 @@ export const JdVideoProductionPoolView: React.FC<
     summary?.pendingAuditPosts ?? externalSummary?.pendingAuditPosts ?? 0;
 
   const renderTrackPrimaryAction = () => {
-    if (track === 'unproduced') {
+    const hasSelection = selectedRowKeys.length > 0;
+    if (track === 'all') {
+      const mvCount = retryTargetsSummary.multiviewIds.length;
+      const mvHasFailed = retryTargetsSummary.multiviewFailedCount > 0;
+      const mvLabel = hasSelection
+        ? mvHasFailed
+          ? `多视图重试已选 (${mvCount})`
+          : `补做已选多视图 (${mvCount})`
+        : mvHasFailed
+          ? `多视图重试 / 补做 (${mvCount})`
+          : `补做多视图 (${mvCount})`;
+
       return (
-        <Button
-          type="primary"
-          icon={<ReloadOutlined />}
-          loading={enqueuingAuto}
-          disabled={filteredItems.length === 0}
-          style={{ height: 36, borderRadius: 9 }}
-          onClick={() => void handleEnqueueRetry()}
+        <Tooltip
+          title={
+            mvCount === 0
+              ? '当前范围内视频商品 16:9 多视图均已就绪'
+              : '仅对多视图「待生成/失败」商品生成 16:9 实物档案板（gpt-image-2），不触发正式视频生成'
+          }
         >
-          {selectedRowKeys.length > 0
-            ? `重试 / 补做已选 (${selectedRowKeys.length})`
-            : `一键重试 / 补做 (${filteredItems.length})`}
-        </Button>
+          <span style={{ display: 'inline-block' }}>
+            <Button
+              type={mvCount > 0 ? 'primary' : 'default'}
+              danger={mvHasFailed}
+              icon={<AppstoreOutlined />}
+              loading={enqueuingStage === 'multiview'}
+              disabled={mvCount === 0 || enqueuingStage !== null}
+              style={{ height: 36, borderRadius: 9 }}
+              onClick={() => void handleEnqueueByStage('multiview')}
+            >
+              {mvLabel}
+            </Button>
+          </span>
+        </Tooltip>
+      );
+    }
+    if (track === 'unproduced') {
+      const postCount = retryTargetsSummary.postIds.length;
+      const mvPendingCount = retryTargetsSummary.multiviewIds.length;
+      const postLabel = hasSelection
+        ? `正式生视频已选 (${postCount})`
+        : `正式生视频 / 补做 (${postCount})`;
+
+      return (
+        <Tooltip
+          title={
+            postCount === 0
+              ? mvPendingCount > 0
+                ? '请先切至「全部就绪」完成视频商品 16:9 多视图补做后再触发正式视频生成'
+                : '当前范围内暂无待制作视频商品'
+              : '仅对多视图已就绪的视频商品生成 9:16 首镜与 15s 成片'
+          }
+        >
+          <span style={{ display: 'inline-block' }}>
+            <Button
+              type={postCount > 0 ? 'primary' : 'default'}
+              icon={<ReloadOutlined />}
+              loading={enqueuingStage === 'post'}
+              disabled={postCount === 0 || enqueuingStage !== null}
+              style={{ height: 36, borderRadius: 9 }}
+              onClick={() => void handleEnqueueByStage('post')}
+            >
+              {postLabel}
+            </Button>
+          </span>
+        </Tooltip>
       );
     }
     if (track === 'producing') {
@@ -684,18 +764,19 @@ export const JdVideoProductionPoolView: React.FC<
       );
     }
     if (track === 'rejected') {
+      const rejPostCount = retryTargetsSummary.postIds.length;
       return (
         <Button
           type="primary"
           icon={<ReloadOutlined />}
-          loading={enqueuingAuto}
-          disabled={filteredItems.length === 0}
+          loading={enqueuingStage === 'post'}
+          disabled={rejPostCount === 0}
           style={{ height: 36, borderRadius: 9 }}
-          onClick={() => void handleEnqueueRetry()}
+          onClick={() => void handleEnqueueByStage('post')}
         >
-          {selectedRowKeys.length > 0
-            ? `重做已选 (${selectedRowKeys.length})`
-            : `一键重做驳回 (${filteredItems.length})`}
+          {hasSelection
+            ? `重做已选驳回视频 (${rejPostCount})`
+            : `一键重做驳回视频 (${rejPostCount})`}
         </Button>
       );
     }
@@ -804,7 +885,9 @@ export const JdVideoProductionPoolView: React.FC<
                   const cnt = maxCountCounts[String(n)];
                   return {
                     label:
-                      cnt !== undefined ? `可制 ${n} 条 (${cnt})` : `可制 ${n} 条`,
+                      cnt !== undefined
+                        ? `可制 ${n} 条 (${cnt})`
+                        : `可制 ${n} 条`,
                     value: n,
                     rawName: `可制 ${n} 条`,
                     count: cnt,
@@ -1287,7 +1370,7 @@ export const JdVideoProductionPoolView: React.FC<
                   <Flex gap={10} align="flex-start">
                     <JdThumb
                       src={buildJdThumbImageUrl(
-                        r.multiview?.url || r.coverUrl,
+                        mvMeta.ready ? r.multiview?.url : r.coverUrl,
                       )}
                       width={60}
                       height={60}

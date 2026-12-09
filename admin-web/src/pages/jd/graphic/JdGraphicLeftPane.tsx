@@ -19,7 +19,6 @@ import {
   Button,
   Col,
   Flex,
-  Image,
   Input,
   Space,
   Tag,
@@ -28,16 +27,13 @@ import {
   theme,
 } from 'antd';
 import React from 'react';
-import { buildJdImageUrl } from '@/services/manage/jd';
 import type { JdContentItem, JdSkuPoolItem } from '@/services/manage/types';
-import type { JdPartitionedImages } from './jdGraphicSplitHelpers';
 import {
-  buildJdThumbImageUrl,
-  JD_IMAGE_FALLBACK_DATA_URI,
   JdGridPreviewImage,
   JdImagePreviewGroup,
 } from './JdSafeImage';
 import { JdSkuVisualRecipeCard } from './JdSkuVisualRecipeCard';
+import type { JdPartitionedImages } from './jdGraphicSplitHelpers';
 import type { CleanJdSpecItem } from './jdSkuSpecCleaner';
 
 const { Text } = Typography;
@@ -92,9 +88,11 @@ export interface JdGraphicLeftPaneProps {
   mvGenerating: boolean;
   mvFailed: boolean;
   generatingMultiview: boolean;
+  acceptingMultiview?: boolean;
   generatingPost: boolean;
   cleanMvSummary: string;
   onGenerateMultiview: () => void;
+  onAcceptMultiview?: () => void;
   activePostId?: number;
   activeRecipeSlot: number;
   envMode: 'multi_angle' | 'single';
@@ -156,9 +154,11 @@ export const JdGraphicLeftPane: React.FC<JdGraphicLeftPaneProps> = ({
   mvGenerating,
   mvFailed,
   generatingMultiview,
+  acceptingMultiview = false,
   generatingPost,
   cleanMvSummary,
   onGenerateMultiview,
+  onAcceptMultiview,
   activePostId,
   activeRecipeSlot,
   envMode,
@@ -190,7 +190,9 @@ export const JdGraphicLeftPane: React.FC<JdGraphicLeftPaneProps> = ({
       >
         <Space size={8} align="center">
           <Text strong style={{ fontSize: 13, color: token.colorText }}>
-            {auditMode ? '商品多视图真值' : '① 商品多视图（@图1 · 16:9 实物档案板）'}
+            {auditMode
+              ? '商品多视图真值'
+              : '① 商品多视图（@图1 · 16:9 实物档案板）'}
           </Text>
           <Tag
             color={
@@ -277,13 +279,12 @@ export const JdGraphicLeftPane: React.FC<JdGraphicLeftPaneProps> = ({
               background: '#ffffff',
             }}
           >
-            <Image
-              src={buildJdThumbImageUrl(multiview.url)}
-              preview={{ src: buildJdImageUrl(multiview.url) }}
-              alt=""
-              fallback={JD_IMAGE_FALLBACK_DATA_URI}
+            <JdGridPreviewImage
+              rawUrl={multiview.url}
+              alt="生成多视图"
               width="100%"
               height="100%"
+              priority="high"
               style={{
                 objectFit: 'contain',
                 display: 'block',
@@ -315,49 +316,103 @@ export const JdGraphicLeftPane: React.FC<JdGraphicLeftPaneProps> = ({
           justify="center"
           gap={8}
           style={{
-            aspectRatio: '16 / 9',
             borderRadius: 8,
             border: `1px dashed ${mvFailed ? token.colorErrorBorder : token.colorBorder}`,
             background: token.colorFillQuaternary,
             padding: 12,
             textAlign: 'center',
+            ...(mvFailed && multiview?.url ? {} : { aspectRatio: '16 / 9' }),
           }}
         >
-          <PictureOutlined
-            style={{
-              fontSize: 20,
-              color: token.colorTextTertiary,
-            }}
-          />
-          <Text
-            type="secondary"
-            style={{
-              fontSize: 11.5,
-              lineHeight: 1.5,
-              maxWidth: 300,
-            }}
-          >
-            提交上方保留的全部 SKU 图片生成唯一 16:9 多视图锚点（缺背不造背 · 无字防串字）
-          </Text>
+          {mvFailed && multiview?.url ? (
+            <div
+              style={{
+                width: '100%',
+                aspectRatio: '16 / 9',
+                borderRadius: 8,
+                overflow: 'hidden',
+                border: `1px solid ${token.colorBorderSecondary}`,
+                background: '#ffffff',
+              }}
+            >
+              <JdGridPreviewImage
+                rawUrl={multiview.url}
+                alt="生成多视图"
+                width="100%"
+                height="100%"
+                priority="high"
+                style={{
+                  objectFit: 'contain',
+                  display: 'block',
+                  background: '#ffffff',
+                }}
+              />
+            </div>
+          ) : (
+            <>
+              <PictureOutlined
+                style={{
+                  fontSize: 20,
+                  color: token.colorTextTertiary,
+                }}
+              />
+              <Text
+                type="secondary"
+                style={{
+                  fontSize: 11.5,
+                  lineHeight: 1.5,
+                  maxWidth: 300,
+                }}
+              >
+                提交上方保留的全部 SKU 图片生成唯一 16:9 多视图锚点（缺背不造背
+                · 无字防串字）
+              </Text>
+            </>
+          )}
           {mvFailed && multiview?.error && (
-            <Text type="danger" style={{ fontSize: 11.5, maxWidth: 320 }}>
+            <Text type="danger" style={{ fontSize: 11.5, maxWidth: 340 }}>
               {multiview.error}
             </Text>
           )}
           {editableImages && (
-            <Button
-              type="primary"
-              size="small"
-              icon={<RobotOutlined />}
-              loading={generatingMultiview}
-              disabled={
-                totalRawImages === 0 || filtering || savingFilter || generatingPost
-              }
-              onClick={onGenerateMultiview}
-              style={{ borderRadius: 6 }}
-            >
-              生成多视图
-            </Button>
+            <Space wrap size={8}>
+              {mvFailed && multiview?.url && onAcceptMultiview && (
+                <Button
+                  color="green"
+                  variant="solid"
+                  size="small"
+                  icon={<CheckOutlined />}
+                  loading={acceptingMultiview}
+                  disabled={
+                    filtering ||
+                    savingFilter ||
+                    generatingMultiview ||
+                    generatingPost
+                  }
+                  onClick={onAcceptMultiview}
+                  style={{ borderRadius: 6 }}
+                >
+                  能用 · 返回制作池
+                </Button>
+              )}
+              <Button
+                type={mvFailed && multiview?.url ? 'default' : 'primary'}
+                size="small"
+                icon={<RobotOutlined />}
+                loading={generatingMultiview}
+                disabled={
+                  totalRawImages === 0 ||
+                  filtering ||
+                  savingFilter ||
+                  acceptingMultiview ||
+                  generatingPost
+                }
+                onClick={onGenerateMultiview}
+                style={{ borderRadius: 6 }}
+              >
+                {mvFailed ? '重新生成多视图' : '生成多视图'}
+              </Button>
+            </Space>
           )}
         </Flex>
       )}
@@ -420,7 +475,9 @@ export const JdGraphicLeftPane: React.FC<JdGraphicLeftPaneProps> = ({
             </Text>
             <Text style={{ fontSize: 12, color: token.colorTextTertiary }}>
               {collectedImages.length} 张
-              {isSalvageMode ? ` · 已勾选 ${salvageSelectedUrls.length} 张` : ''}
+              {isSalvageMode
+                ? ` · 已勾选 ${salvageSelectedUrls.length} 张`
+                : ''}
             </Text>
           </Space>
 
@@ -553,10 +610,11 @@ export const JdGraphicLeftPane: React.FC<JdGraphicLeftPaneProps> = ({
                 const isSalvageSelected = isSalvageMode
                   ? salvageSelectedUrls.includes(entry.url)
                   : false;
-                const effectiveSalvagePrimary =
-                  salvageSelectedUrls.includes(salvagePrimaryUrl)
-                    ? salvagePrimaryUrl
-                    : salvageSelectedUrls[0] || '';
+                const effectiveSalvagePrimary = salvageSelectedUrls.includes(
+                  salvagePrimaryUrl,
+                )
+                  ? salvagePrimaryUrl
+                  : salvageSelectedUrls[0] || '';
                 const isPrimary = isSalvageMode
                   ? isSalvageSelected && entry.url === effectiveSalvagePrimary
                   : entry.role === 'primary' ||
@@ -959,13 +1017,12 @@ export const JdGraphicLeftPane: React.FC<JdGraphicLeftPaneProps> = ({
             background: '#ffffff',
           }}
         >
-          <Image
-            src={buildJdThumbImageUrl(multiview.url)}
-            preview={{ src: buildJdImageUrl(multiview.url) }}
+          <JdGridPreviewImage
+            rawUrl={multiview.url}
             alt="生成多视图"
-            fallback={JD_IMAGE_FALLBACK_DATA_URI}
             width="100%"
             height="100%"
+            priority="high"
             style={{
               objectFit: 'contain',
               display: 'block',
@@ -1003,450 +1060,454 @@ export const JdGraphicLeftPane: React.FC<JdGraphicLeftPaneProps> = ({
           data-testid="left-split-column"
           style={{ flex: auditMode ? 'none' : 1 }}
         >
-        {!auditMode && headerExtra && <div>{headerExtra}</div>}
+          {!auditMode && headerExtra && <div>{headerExtra}</div>}
 
-        {/* 分区 01 · 商品基础信息 */}
-        <div>
-          {!auditMode && (
-            <Flex
-              justify="space-between"
-              align="center"
-              style={{ marginBottom: 6, paddingInline: 2 }}
-            >
-              <Text
-                style={{
-                  fontSize: 11.5,
-                  fontWeight: 600,
-                  color: token.colorTextTertiary,
-                  letterSpacing: 0.4,
-                }}
-              >
-                01 商品基础信息
-              </Text>
-              {sku?.id && (
-                <Tooltip title="点击查看京东 App「穿搭精选」端侧画廊与多组风格对比">
-                  <Button
-                    size="small"
-                    type={rightViewMode === 'gallery' ? 'primary' : 'text'}
-                    ghost={rightViewMode === 'gallery'}
-                    onClick={onToggleRightViewMode}
-                    style={{
-                      height: 22,
-                      paddingInline: 8,
-                      fontSize: 11.5,
-                      borderRadius: 999,
-                      color:
-                        rightViewMode === 'gallery'
-                          ? token.colorPrimary
-                          : sortedPostsCount > 1
-                            ? token.colorPrimaryText
-                            : token.colorTextTertiary,
-                      background:
-                        rightViewMode === 'gallery'
-                          ? token.colorPrimaryBg
-                          : sortedPostsCount > 1
-                            ? token.colorPrimaryBg
-                            : token.colorFillQuaternary,
-                      fontVariantNumeric: 'tabular-nums',
-                    }}
-                  >
-                    配额 {sortedPostsCount}/{maxSlots} 篇 · 穿搭画廊
-                  </Button>
-                </Tooltip>
-              )}
-            </Flex>
-          )}
-
-          <div
-            style={{
-              borderRadius: 10,
-              padding: auditMode ? '11px 12px' : '13px 14px',
-              border: `1px solid ${token.colorBorderSecondary}`,
-              background: token.colorBgContainer,
-            }}
-          >
-            <div
-              style={{
-                fontSize: 15,
-                fontWeight: 600,
-                lineHeight: 1.5,
-                color: token.colorText,
-                wordBreak: 'break-word',
-              }}
-            >
-              {displayTitle}
-            </div>
-
-            {(displaySkuId || sku?.brand) && (
+          {/* 分区 01 · 商品基础信息 */}
+          <div>
+            {!auditMode && (
               <Flex
                 justify="space-between"
                 align="center"
-                wrap="wrap"
-                gap={8}
-                style={{ marginTop: 8 }}
+                style={{ marginBottom: 6, paddingInline: 2 }}
               >
-                <Space size={6} wrap align="center">
-                  {displaySkuId && (
-                    <Tooltip title="点击复制 SKU 编号">
-                      <Tag
-                        color="blue"
-                        onClick={() => {
-                          void navigator.clipboard.writeText(displaySkuId);
-                          message.success(`已复制 SKU：${displaySkuId}`);
-                        }}
-                        style={{
-                          margin: 0,
-                          fontSize: 11.5,
-                          cursor: 'pointer',
-                          fontVariantNumeric: 'tabular-nums',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 4,
-                        }}
-                      >
-                        <span>SKU {displaySkuId}</span>
-                        <CopyOutlined style={{ fontSize: 10.5 }} />
-                      </Tag>
-                    </Tooltip>
-                  )}
-                  {sku?.brand && (
-                    <Tag style={{ margin: 0, fontSize: 11.5 }}>{sku.brand}</Tag>
-                  )}
-                </Space>
-
-                {displaySkuId && (
-                  <Tooltip title="查看京东商详原页">
+                <Text
+                  style={{
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    color: token.colorTextTertiary,
+                    letterSpacing: 0.4,
+                  }}
+                >
+                  01 商品基础信息
+                </Text>
+                {sku?.id && (
+                  <Tooltip title="点击查看京东 App「穿搭精选」端侧画廊与多组风格对比">
                     <Button
                       size="small"
-                      type="link"
-                      icon={<LinkOutlined />}
-                      href={
-                        sku?.productUrl ||
-                        fallbackItem?.productUrl ||
-                        `https://item.jd.com/${displaySkuId}.html`
-                      }
-                      target="_blank"
-                      rel="noreferrer"
+                      type={rightViewMode === 'gallery' ? 'primary' : 'text'}
+                      ghost={rightViewMode === 'gallery'}
+                      onClick={onToggleRightViewMode}
                       style={{
-                        padding: 0,
-                        height: 'auto',
+                        height: 22,
+                        paddingInline: 8,
                         fontSize: 11.5,
-                        color: token.colorTextSecondary,
+                        borderRadius: 999,
+                        color:
+                          rightViewMode === 'gallery'
+                            ? token.colorPrimary
+                            : sortedPostsCount > 1
+                              ? token.colorPrimaryText
+                              : token.colorTextTertiary,
+                        background:
+                          rightViewMode === 'gallery'
+                            ? token.colorPrimaryBg
+                            : sortedPostsCount > 1
+                              ? token.colorPrimaryBg
+                              : token.colorFillQuaternary,
+                        fontVariantNumeric: 'tabular-nums',
                       }}
                     >
-                      商详
+                      配额 {sortedPostsCount}/{maxSlots} 篇 · 穿搭画廊
                     </Button>
                   </Tooltip>
                 )}
               </Flex>
             )}
 
-            {(categoryText || displayPrice > 0) && (
-              <Flex
-                justify="space-between"
-                align="center"
-                gap={10}
-                style={{
-                  marginTop: 8,
-                  padding: '7px 10px',
-                  borderRadius: 8,
-                  background: token.colorFillQuaternary,
-                }}
-              >
-                <div
-                  style={{
-                    minWidth: 0,
-                    flex: 1,
-                    fontSize: 12,
-                    lineHeight: 1.4,
-                    color: token.colorTextSecondary,
-                    wordBreak: 'break-word',
-                  }}
-                >
-                  <span
-                    style={{
-                      color: token.colorTextTertiary,
-                      marginRight: 6,
-                    }}
-                  >
-                    类目
-                  </span>
-                  <span>{categoryText || '未分类'}</span>
-                </div>
-
-                {displayPrice > 0 && (
-                  <span
-                    style={{
-                      flexShrink: 0,
-                      color: '#e11d48',
-                      fontWeight: 700,
-                      fontSize: 15.5,
-                      fontVariantNumeric: 'tabular-nums',
-                      lineHeight: 1,
-                    }}
-                  >
-                    ¥{displayPrice.toFixed(2)}
-                  </span>
-                )}
-              </Flex>
-            )}
-
             <div
               style={{
-                marginTop: 12,
-                paddingTop: 10,
-                borderTop: `1px solid ${token.colorSplit}`,
+                borderRadius: 10,
+                padding: auditMode ? '11px 12px' : '13px 14px',
+                border: `1px solid ${token.colorBorderSecondary}`,
+                background: token.colorBgContainer,
               }}
             >
-              <Flex
-                justify="space-between"
-                align="center"
-                gap={8}
-                style={{ marginBottom: 8 }}
+              <div
+                style={{
+                  fontSize: 15,
+                  fontWeight: 600,
+                  lineHeight: 1.5,
+                  color: token.colorText,
+                  wordBreak: 'break-word',
+                }}
               >
-                <Space size={6} align="baseline">
-                  <Text
-                    strong
-                    style={{ fontSize: 12.5, color: token.colorText }}
-                  >
-                    商品参数
-                  </Text>
-                  <Tooltip
-                    title={
-                      cleanedSpecs.filteredNoiseCount > 0
-                        ? `已自动过滤 ${cleanedSpecs.filteredNoiseCount} 项内部数字分类、零值毛重及重复品牌字段`
-                        : undefined
-                    }
-                  >
-                    <Text
-                      style={{
-                        fontSize: 11.5,
-                        color: token.colorTextTertiary,
-                      }}
-                    >
-                      {cleanedSpecs.rows.length} 项
-                    </Text>
-                  </Tooltip>
-                </Space>
+                {displayTitle}
+              </div>
 
-                <Space size={6}>
-                  {cleanedSpecs.rows.length > 4 && (
-                    <>
-                      <Input
-                        size="small"
-                        variant="borderless"
-                        allowClear
-                        style={{
-                          width: 108,
-                          background: token.colorFillQuaternary,
-                          borderRadius: 6,
-                        }}
-                        prefix={<SearchOutlined />}
-                        placeholder="过滤"
-                        value={specSearch}
-                        onChange={(e) => onSpecSearchChange(e.target.value)}
-                      />
-                      {!specSearch.trim() && (
-                        <Button
-                          size="small"
-                          type="link"
-                          icon={specExpanded ? <UpOutlined /> : <DownOutlined />}
-                          onClick={onToggleSpecExpanded}
+              {(displaySkuId || sku?.brand) && (
+                <Flex
+                  justify="space-between"
+                  align="center"
+                  wrap="wrap"
+                  gap={8}
+                  style={{ marginTop: 8 }}
+                >
+                  <Space size={6} wrap align="center">
+                    {displaySkuId && (
+                      <Tooltip title="点击复制 SKU 编号">
+                        <Tag
+                          color="blue"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(displaySkuId);
+                            message.success(`已复制 SKU：${displaySkuId}`);
+                          }}
                           style={{
-                            padding: 0,
-                            height: 'auto',
+                            margin: 0,
                             fontSize: 11.5,
+                            cursor: 'pointer',
+                            fontVariantNumeric: 'tabular-nums',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
                           }}
                         >
-                          {specExpanded ? '收起' : `展开(${specRows.length})`}
-                        </Button>
-                      )}
-                    </>
-                  )}
-                </Space>
-              </Flex>
+                          <span>SKU {displaySkuId}</span>
+                          <CopyOutlined style={{ fontSize: 10.5 }} />
+                        </Tag>
+                      </Tooltip>
+                    )}
+                    {sku?.brand && (
+                      <Tag style={{ margin: 0, fontSize: 11.5 }}>
+                        {sku.brand}
+                      </Tag>
+                    )}
+                  </Space>
 
-              {cleanedSpecs.rows.length > 0 ? (
-                visibleSpecRows.length > 0 ? (
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-                      gap: '6px 8px',
-                    }}
-                  >
-                    {visibleSpecRows.map((row) => (
-                      <div
-                        key={row.key}
+                  {displaySkuId && (
+                    <Tooltip title="查看京东商详原页">
+                      <Button
+                        size="small"
+                        type="link"
+                        icon={<LinkOutlined />}
+                        href={
+                          sku?.productUrl ||
+                          fallbackItem?.productUrl ||
+                          `https://item.jd.com/${displaySkuId}.html`
+                        }
+                        target="_blank"
+                        rel="noreferrer"
                         style={{
-                          gridColumn:
-                            row.fullSpan || row.value.length > 10
-                              ? '1 / -1'
-                              : undefined,
-                          padding: '5px 8px',
-                          borderRadius: 6,
-                          background: token.colorFillQuaternary,
-                          display: 'flex',
-                          alignItems: 'baseline',
-                          gap: 6,
-                          fontSize: 12,
-                          lineHeight: 1.4,
-                          minWidth: 0,
+                          padding: 0,
+                          height: 'auto',
+                          fontSize: 11.5,
+                          color: token.colorTextSecondary,
                         }}
                       >
-                        <span
+                        商详
+                      </Button>
+                    </Tooltip>
+                  )}
+                </Flex>
+              )}
+
+              {(categoryText || displayPrice > 0) && (
+                <Flex
+                  justify="space-between"
+                  align="center"
+                  gap={10}
+                  style={{
+                    marginTop: 8,
+                    padding: '7px 10px',
+                    borderRadius: 8,
+                    background: token.colorFillQuaternary,
+                  }}
+                >
+                  <div
+                    style={{
+                      minWidth: 0,
+                      flex: 1,
+                      fontSize: 12,
+                      lineHeight: 1.4,
+                      color: token.colorTextSecondary,
+                      wordBreak: 'break-word',
+                    }}
+                  >
+                    <span
+                      style={{
+                        color: token.colorTextTertiary,
+                        marginRight: 6,
+                      }}
+                    >
+                      类目
+                    </span>
+                    <span>{categoryText || '未分类'}</span>
+                  </div>
+
+                  {displayPrice > 0 && (
+                    <span
+                      style={{
+                        flexShrink: 0,
+                        color: '#e11d48',
+                        fontWeight: 700,
+                        fontSize: 15.5,
+                        fontVariantNumeric: 'tabular-nums',
+                        lineHeight: 1,
+                      }}
+                    >
+                      ¥{displayPrice.toFixed(2)}
+                    </span>
+                  )}
+                </Flex>
+              )}
+
+              <div
+                style={{
+                  marginTop: 12,
+                  paddingTop: 10,
+                  borderTop: `1px solid ${token.colorSplit}`,
+                }}
+              >
+                <Flex
+                  justify="space-between"
+                  align="center"
+                  gap={8}
+                  style={{ marginBottom: 8 }}
+                >
+                  <Space size={6} align="baseline">
+                    <Text
+                      strong
+                      style={{ fontSize: 12.5, color: token.colorText }}
+                    >
+                      商品参数
+                    </Text>
+                    <Tooltip
+                      title={
+                        cleanedSpecs.filteredNoiseCount > 0
+                          ? `已自动过滤 ${cleanedSpecs.filteredNoiseCount} 项内部数字分类、零值毛重及重复品牌字段`
+                          : undefined
+                      }
+                    >
+                      <Text
+                        style={{
+                          fontSize: 11.5,
+                          color: token.colorTextTertiary,
+                        }}
+                      >
+                        {cleanedSpecs.rows.length} 项
+                      </Text>
+                    </Tooltip>
+                  </Space>
+
+                  <Space size={6}>
+                    {cleanedSpecs.rows.length > 4 && (
+                      <>
+                        <Input
+                          size="small"
+                          variant="borderless"
+                          allowClear
                           style={{
-                            color: token.colorTextTertiary,
-                            flexShrink: 0,
+                            width: 108,
+                            background: token.colorFillQuaternary,
+                            borderRadius: 6,
                           }}
-                        >
-                          {row.key}
-                        </span>
-                        <span
+                          prefix={<SearchOutlined />}
+                          placeholder="过滤"
+                          value={specSearch}
+                          onChange={(e) => onSpecSearchChange(e.target.value)}
+                        />
+                        {!specSearch.trim() && (
+                          <Button
+                            size="small"
+                            type="link"
+                            icon={
+                              specExpanded ? <UpOutlined /> : <DownOutlined />
+                            }
+                            onClick={onToggleSpecExpanded}
+                            style={{
+                              padding: 0,
+                              height: 'auto',
+                              fontSize: 11.5,
+                            }}
+                          >
+                            {specExpanded ? '收起' : `展开(${specRows.length})`}
+                          </Button>
+                        )}
+                      </>
+                    )}
+                  </Space>
+                </Flex>
+
+                {cleanedSpecs.rows.length > 0 ? (
+                  visibleSpecRows.length > 0 ? (
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                        gap: '6px 8px',
+                      }}
+                    >
+                      {visibleSpecRows.map((row) => (
+                        <div
+                          key={row.key}
                           style={{
-                            color: token.colorText,
-                            fontWeight: 500,
-                            wordBreak: 'break-word',
+                            gridColumn:
+                              row.fullSpan || row.value.length > 10
+                                ? '1 / -1'
+                                : undefined,
+                            padding: '5px 8px',
+                            borderRadius: 6,
+                            background: token.colorFillQuaternary,
+                            display: 'flex',
+                            alignItems: 'baseline',
+                            gap: 6,
+                            fontSize: 12,
+                            lineHeight: 1.4,
                             minWidth: 0,
                           }}
                         >
-                          {row.value}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
+                          <span
+                            style={{
+                              color: token.colorTextTertiary,
+                              flexShrink: 0,
+                            }}
+                          >
+                            {row.key}
+                          </span>
+                          <span
+                            style={{
+                              color: token.colorText,
+                              fontWeight: 500,
+                              wordBreak: 'break-word',
+                              minWidth: 0,
+                            }}
+                          >
+                            {row.value}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div
+                      style={{
+                        padding: '10px 0',
+                        color: token.colorTextTertiary,
+                        fontSize: 12,
+                      }}
+                    >
+                      无匹配参数
+                    </div>
+                  )
                 ) : (
                   <div
                     style={{
-                      padding: '10px 0',
+                      padding: '10px 12px',
+                      borderRadius: 8,
+                      background: token.colorFillQuaternary,
+                      textAlign: 'center',
                       color: token.colorTextTertiary,
                       fontSize: 12,
                     }}
                   >
-                    无匹配参数
+                    {cleanedSpecs.filteredNoiseCount > 0
+                      ? '仅包含内部编码/零值字段，已自动精简'
+                      : '暂无有效商品参数'}
                   </div>
-                )
-              ) : (
-                <div
-                  style={{
-                    padding: '10px 12px',
-                    borderRadius: 8,
-                    background: token.colorFillQuaternary,
-                    textAlign: 'center',
-                    color: token.colorTextTertiary,
-                    fontSize: 12,
-                  }}
-                >
-                  {cleanedSpecs.filteredNoiseCount > 0
-                    ? '仅包含内部编码/零值字段，已自动精简'
-                    : '暂无有效商品参数'}
-                </div>
-              )}
+                )}
+              </div>
             </div>
           </div>
-        </div>
 
-        {auditMode ? (
-          <>
-            {auditRawImagesCard}
-            {sku?.id && !isSalvageMode ? (
-              <JdSkuVisualRecipeCard
-                skuId={sku.id}
-                contentId={activePostId}
-                catL3={sku.catL3}
-                slotIndex={activeRecipeSlot}
-                envMode={envMode}
-                onEnvModeChange={onEnvModeChange}
-                onSkipStateChange={onRecipeSkipStateChange}
-                orchestrateTriggered={isRecipeOrchestrated}
-                onTriggerOrchestrate={onTriggerOrchestrate}
-                embedded
-                readonly
-                compactAudit
-                auditMultiview={{
-                  url: mvReady ? multiview?.url : undefined,
-                  hasBack: multiview?.hasBack,
-                }}
-                onOpenAssetLibrary={onOpenAssetLibrary}
-              />
-            ) : (
-              auditStandaloneMultiviewCard
-            )}
-          </>
-        ) : (
-          <>
-            {rawCollectedCard}
-
-            {/* 分区 03 · AI 视觉编排与配方 */}
-            {sku?.id &&
-              !isSalvageMode &&
-              (editableImages || mvReady || sku.id > 0) && (
-                <div
-                  style={{
-                    flex: 1,
-                    display: 'flex',
-                    flexDirection: 'column',
+          {auditMode ? (
+            <>
+              {auditRawImagesCard}
+              {sku?.id && !isSalvageMode ? (
+                <JdSkuVisualRecipeCard
+                  skuId={sku.id}
+                  contentId={activePostId}
+                  catL3={sku.catL3}
+                  slotIndex={activeRecipeSlot}
+                  envMode={envMode}
+                  onEnvModeChange={onEnvModeChange}
+                  onSkipStateChange={onRecipeSkipStateChange}
+                  orchestrateTriggered={isRecipeOrchestrated}
+                  onTriggerOrchestrate={onTriggerOrchestrate}
+                  embedded
+                  readonly
+                  compactAudit
+                  auditMultiview={{
+                    url: mvReady ? multiview?.url : undefined,
+                    hasBack: multiview?.hasBack,
                   }}
-                >
-                  <Flex
-                    justify="space-between"
-                    align="center"
-                    style={{ marginBottom: 6, paddingInline: 2 }}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 11.5,
-                        fontWeight: 600,
-                        color: token.colorTextTertiary,
-                        letterSpacing: 0.4,
-                      }}
-                    >
-                      03 AI 视觉编排与配方
-                    </Text>
-                    {multiview?.model && (
-                      <Text
-                        style={{
-                          fontSize: 11,
-                          color: token.colorTextQuaternary,
-                        }}
-                      >
-                        锚点引擎：{multiview.model}
-                      </Text>
-                    )}
-                  </Flex>
+                  onOpenAssetLibrary={onOpenAssetLibrary}
+                />
+              ) : (
+                auditStandaloneMultiviewCard
+              )}
+            </>
+          ) : (
+            <>
+              {rawCollectedCard}
 
+              {/* 分区 03 · AI 视觉编排与配方 */}
+              {sku?.id &&
+                !isSalvageMode &&
+                (editableImages || mvReady || sku.id > 0) && (
                   <div
                     style={{
                       flex: 1,
-                      borderRadius: 12,
-                      padding: 10,
-                      background: token.colorFillQuaternary,
-                      border: `1px solid ${token.colorBorderSecondary}`,
+                      display: 'flex',
+                      flexDirection: 'column',
                     }}
                   >
-                    <Flex vertical gap={10}>
-                      {multiviewCard}
-
-                      <JdSkuVisualRecipeCard
-                        skuId={sku.id}
-                        contentId={activePostId}
-                        catL3={sku.catL3}
-                        slotIndex={activeRecipeSlot}
-                        envMode={envMode}
-                        onEnvModeChange={onEnvModeChange}
-                        onSkipStateChange={onRecipeSkipStateChange}
-                        orchestrateTriggered={isRecipeOrchestrated}
-                        onTriggerOrchestrate={onTriggerOrchestrate}
-                        embedded
-                        readonly={!editableImages}
-                        onOpenAssetLibrary={onOpenAssetLibrary}
-                      />
+                    <Flex
+                      justify="space-between"
+                      align="center"
+                      style={{ marginBottom: 6, paddingInline: 2 }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 11.5,
+                          fontWeight: 600,
+                          color: token.colorTextTertiary,
+                          letterSpacing: 0.4,
+                        }}
+                      >
+                        03 AI 视觉编排与配方
+                      </Text>
+                      {multiview?.model && (
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            color: token.colorTextQuaternary,
+                          }}
+                        >
+                          锚点引擎：{multiview.model}
+                        </Text>
+                      )}
                     </Flex>
+
+                    <div
+                      style={{
+                        flex: 1,
+                        borderRadius: 12,
+                        padding: 10,
+                        background: token.colorFillQuaternary,
+                        border: `1px solid ${token.colorBorderSecondary}`,
+                      }}
+                    >
+                      <Flex vertical gap={10}>
+                        {multiviewCard}
+
+                        <JdSkuVisualRecipeCard
+                          skuId={sku.id}
+                          contentId={activePostId}
+                          catL3={sku.catL3}
+                          slotIndex={activeRecipeSlot}
+                          envMode={envMode}
+                          onEnvModeChange={onEnvModeChange}
+                          onSkipStateChange={onRecipeSkipStateChange}
+                          orchestrateTriggered={isRecipeOrchestrated}
+                          onTriggerOrchestrate={onTriggerOrchestrate}
+                          embedded
+                          readonly={!editableImages}
+                          onOpenAssetLibrary={onOpenAssetLibrary}
+                        />
+                      </Flex>
+                    </div>
                   </div>
-                </div>
-              )}
-          </>
-        )}
+                )}
+            </>
+          )}
         </Flex>
       </div>
       {leftBottomBar}

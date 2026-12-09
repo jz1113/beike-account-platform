@@ -12,7 +12,6 @@ import (
 	"image/jpeg"
 	_ "image/png"
 	"math"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,6 +23,7 @@ import (
 
 	"meituan-novel-backend/internal/aigateway"
 	"meituan-novel-backend/internal/model"
+	"meituan-novel-backend/internal/store"
 )
 
 func (s *Server) archiveJdComposedFile(ctx context.Context, savedID int64, srcPath string, rawFallback []byte, fallbackName string) string {
@@ -465,6 +465,10 @@ func encodePanelPreviewForCopyVLM(rawBytes []byte) string {
 }
 
 func (s *Server) isJdAiModelReady(modelID string) bool {
+	return s.isJdProjectAiModelReady("jd_graphic", modelID)
+}
+
+func (s *Server) isJdProjectAiModelReady(projectKey, modelID string) bool {
 	if s == nil || s.store == nil || strings.TrimSpace(modelID) == "" {
 		return false
 	}
@@ -480,12 +484,18 @@ func (s *Server) isJdAiModelReady(modelID string) bool {
 		aliases = meta.Aliases
 		prefs = meta.PreferredSiteIDs
 	}
-	return len(aigateway.MatchSitesForModelWithPrefs(sites, canonical, aliases, 0, prefs)) > 0
+	rctx := aigateway.ResolveRouteContextForProject(s.store, projectKey)
+	return len(aigateway.MatchSitesForModelWithContext(sites, canonical, aliases, 0, prefs, rctx)) > 0
 }
 
 func (s *Server) pickJdPostImageModel(configured string) string {
+	return s.pickJdPostImageModelForProject("jd_graphic", configured)
+}
+
+func (s *Server) pickJdPostImageModelForProject(projectKey, configured string) string {
 	catalog, _ := s.store.ListAiModels()
 	sites, _ := s.store.ListAiProviderSites(true)
+	rctx := aigateway.ResolveRouteContextForProject(s.store, projectKey)
 	isReady := func(modelID string) (string, bool) {
 		if strings.TrimSpace(modelID) == "" || len(sites) == 0 {
 			return "", false
@@ -497,14 +507,17 @@ func (s *Server) pickJdPostImageModel(configured string) string {
 			aliases = meta.Aliases
 			prefs = meta.PreferredSiteIDs
 		}
-		return canonical, len(aigateway.MatchSitesForModelWithPrefs(sites, canonical, aliases, 0, prefs)) > 0
+		return canonical, len(aigateway.MatchSitesForModelWithContext(sites, canonical, aliases, 0, prefs, rctx)) > 0
 	}
 
-	// 若项目已显式配置且就绪，尊重项目配置；否则优先选用高画质且自然融合的 gemini-nano-banana-2.1-2k，再回退 defaultJdMultiviewModel
+	// 若项目已显式配置且就绪，尊重项目配置；否则优先选用高画质且自然融合的 gemini-nano-banana-2.1-4k，再回退 2k 与 defaultJdMultiviewModel
 	if c := strings.TrimSpace(configured); c != "" && c != "seedream-v5.5" {
 		if canon, ok := isReady(c); ok {
 			return canon
 		}
+	}
+	if canon, ok := isReady("gemini-nano-banana-2.1-4k"); ok {
+		return canon
 	}
 	if canon, ok := isReady("gemini-nano-banana-2.1-2k"); ok {
 		return canon
@@ -515,7 +528,7 @@ func (s *Server) pickJdPostImageModel(configured string) string {
 	if c := strings.TrimSpace(configured); c != "" {
 		return c
 	}
-	return "gemini-nano-banana-2.1-2k"
+	return "gemini-nano-banana-2.1-4k"
 }
 
 func (s *Server) findLiveSelfHostMiniMaxSite(ctx context.Context) (*model.AiProviderSite, string) {
@@ -560,7 +573,8 @@ func (s *Server) PlanJdPostSKUs(categoryLevel string, perCategoryLimit int, only
 		if onlyMultiviewReady && !isJdSkuMultiviewReady(it) {
 			continue
 		}
-		if it.ProducedCount > 0 || len(it.Items) > 0 {
+		activeCnt := it.ApprovedCount + it.PendingCount
+		if activeCnt >= store.ClampJdMaxCount(it.MaxCount) && it.RejectedCount == 0 {
 			continue
 		}
 		key := resolveJdMultiviewCategoryBucket(it, level)
@@ -608,26 +622,11 @@ func (s *Server) decodeImageFromGatewayURL(ctx context.Context, skuPoolID int64,
 		_, img, err := s.loadJdCandidateImage(ctx, skuPoolID, rawURL)
 		return img, err
 	}
-	if err := ValidateSafeExternalEndpoint(rawURL, false); err != nil {
-		return nil, fmt.Errorf("生图结果 URL 安全校验失败：%w", err)
+	b, dlErr := doJdGeneratedImageDownload(ctx, rawURL, 64<<20)
+	if dlErr != nil {
+		return nil, dlErr
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := jdImageHTTPClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("下载生图结果失败：HTTP %d", resp.StatusCode)
-	}
-	var buf bytes.Buffer
-	if _, err := buf.ReadFrom(resp.Body); err != nil {
-		return nil, err
-	}
-	img, _, err := image.Decode(&buf)
+	img, _, err := image.Decode(bytes.NewReader(b))
 	return img, err
 }
 
@@ -664,7 +663,7 @@ func electStageAAnchorShotIndex(shots []JdOrchestratorShotPlan) int {
 			score -= 35
 		}
 		ctxTxt := sp.HeadAndGaze + " " + sp.ActionAndHands + " " + sp.ShotLabel
-		for _, tok := range []string{"背影", "背面", "后背", "正侧面", "90°"} {
+		for _, tok := range []string{"背影", "背面", "后背", "背对", "正侧面", "90°"} {
 			if strings.Contains(ctxTxt, tok) {
 				score -= 80
 				break

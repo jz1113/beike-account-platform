@@ -49,6 +49,7 @@ import v4_common  # noqa: E402
 from async_task_logger import AsyncTaskLogger  # noqa: E402
 
 SCHEMA_VERSION = "7.3.0"
+PIPELINE_VERSION = "8.0.0"
 SKILL_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 VISION_SRC = SCRIPTS_DIR / "vision_probe.swift"
@@ -88,7 +89,16 @@ IGNORED_RAW_SCAN_DIRS: tuple[str, ...] = (
     "清洗完",
     "已经清洗",
     "清洗完_成品资产库",
+    "已完成",
+    "已经完成",
+    "已跑完",
 )
+
+
+def is_ignored_raw_scan_dirname(name: str) -> bool:
+    """判定原始语料扫描阶段是否应忽略的目录名（支持隐藏目录、归档固定名及 *_已完成 / *_已清洗 后缀）。"""
+    s = str(name or "").strip()
+    return (not s) or s.startswith(".") or (s in IGNORED_RAW_SCAN_DIRS) or s.endswith(("_已完成", "_已清洗"))
 
 
 SCHEMA_VERSION_V4 = "7.3.0"
@@ -284,14 +294,14 @@ UNIVERSAL_SHAPE_BUCKET_DIR = "_通用形态桶"
 
 
 V7_ENV_LEAVES: tuple[tuple[str, str], ...] = (
-    ("室内/人物空间", "室景"),
-    ("室内/桌面台面", "室桌"),
-    ("室内/手持近景", "室近"),
-    ("室内/地面落地", "室地"),
-    ("室外/人物空间", "外景"),
-    ("室外/桌面台面", "外桌"),
-    ("室外/手持近景", "外近"),
-    ("室外/地面落地", "外地"),
+    ("人物空间/室内", "室景"),
+    ("人物空间/室外", "外景"),
+    ("桌面台面/室内", "室桌"),
+    ("桌面台面/室外", "外桌"),
+    ("手持近景/室内", "室近"),
+    ("手持近景/室外", "外近"),
+    ("地面落地/室内", "室地"),
+    ("地面落地/室外", "外地"),
 )
 
 
@@ -301,14 +311,15 @@ V7_ENV_LEAF_PREFIX_MAP: dict[str, str] = dict(V7_ENV_LEAVES)
 V7_POSE_SHARED_DIRS: dict[str, tuple[str, str]] = {
     "human_full": ("人物全身", "全身"),
     "human_seated": ("人物坐姿", "坐姿"),
-    "human_upper": ("人物半身", "半身"),
-    "footwear_legs": ("下肢鞋履", "鞋履"),
+    "human_upper": ("人物上半身", "上半身"),
+    "footwear_legs": ("人物下半身", "下半身"),
+    "detail_closeup": ("细节展示", "细节"),
 }
 
 
 V7_POSE_CAT_DIRS: dict[str, tuple[str, str]] = {
     "handheld_closeup": ("手部特写", "手部"),
-    "still_layout": ("静物构图", "静物"),
+    "still_layout": ("静物平铺", "静物"),
     "floor_layout": ("地面构图", "地面"),
 }
 
@@ -501,27 +512,20 @@ def build_default_category_shot_recipes() -> dict[str, Any]:
 
 
 def _ensure_v7_standard_dirs(pack_dir: Path, *, legacy_8x7: bool = False) -> None:
-    """确保标准中文分层目录结构存在（v7.3.0 默认极简四件套：场景/、动作/{人物,静物}/、色卡/、规则/）。"""
+    """确保标准中文目录结构存在（分层模式按需懒建子目录不留空桶；v7.3 极简模式创建 动作/{人物,静物}/）。"""
     env_root = pack_dir / ZH_ENV_DIRNAME
     env_root.mkdir(parents=True, exist_ok=True)
     pose_root = pack_dir / ZH_POSE_DIRNAME
-    if legacy_8x7:
-        for rel_sub, _ in V7_ENV_LEAVES:
-            (env_root / rel_sub).mkdir(parents=True, exist_ok=True)
-        for _, (dname, _) in V7_POSE_SHARED_DIRS.items():
-            (pose_root / dname).mkdir(parents=True, exist_ok=True)
-        for _, (dname, _) in V7_POSE_CAT_DIRS.items():
-            (pose_root / dname).mkdir(parents=True, exist_ok=True)
-            (pose_root / dname / UNIVERSAL_SHAPE_BUCKET_DIR).mkdir(parents=True, exist_ok=True)
-    else:
+    pose_root.mkdir(parents=True, exist_ok=True)
+    if not legacy_8x7:
         (pose_root / V73_POSE_HUMAN_DIR).mkdir(parents=True, exist_ok=True)
         (pose_root / V73_POSE_STILL_DIR).mkdir(parents=True, exist_ok=True)
     (pack_dir / ZH_COLOR_DIRNAME).mkdir(parents=True, exist_ok=True)
     (pack_dir / ZH_CARDS_DIRNAME).mkdir(parents=True, exist_ok=True)
 
 
-def _prune_nonstandard_v7_dirs(pack_dir: Path) -> None:
-    """清理动作/与场景/下生图阶段留下的空类目或临时隐藏目录。"""
+def _prune_nonstandard_v7_dirs(pack_dir: Path, *, hierarchical: bool | None = None) -> None:
+    """清理动作/与场景/下无真实图片的空目录及生图阶段临时隐藏目录。"""
     def _has_real_img(folder: Path) -> bool:
         for p in folder.rglob("*"):
             if p.is_file() and not p.name.startswith("._") and p.suffix.lower() in _PACK_IMAGE_EXTS:
@@ -529,19 +533,34 @@ def _prune_nonstandard_v7_dirs(pack_dir: Path) -> None:
         return False
 
     pose_root = pack_dir / ZH_POSE_DIRNAME
-    if pose_root.is_dir():
-        allowed_pose_top = {V73_POSE_HUMAN_DIR, V73_POSE_STILL_DIR}
-        for child in list(pose_root.iterdir()):
-            if child.is_dir() and (child.name.startswith(".stage_") or (not child.name.startswith(".") and child.name not in allowed_pose_top)):
-                if not _has_real_img(child):
-                    shutil.rmtree(child, ignore_errors=True)
-
     env_root = pack_dir / ZH_ENV_DIRNAME
+    hier_dirs = (
+        {dname for dname, _ in V7_POSE_SHARED_DIRS.values()}
+        | {dname for dname, _ in V7_POSE_CAT_DIRS.values()}
+        | {"人物半身", "下肢鞋履", "静物构图"}
+    )
+    if hierarchical is None:
+        hierarchical = (
+            (pose_root.is_dir() and any((pose_root / d).is_dir() for d in hier_dirs))
+            or (env_root.is_dir() and any((env_root / d).is_dir() for d in ("人物空间", "桌面台面", "手持近景", "地面落地", "室内", "室外")))
+        )
+
+    if pose_root.is_dir():
+        if hierarchical:
+            for sub in sorted(pose_root.rglob("*"), reverse=True):
+                if sub.is_dir() and (sub.name.startswith(".stage_") or (not sub.name.startswith(".") and not _has_real_img(sub))):
+                    shutil.rmtree(sub, ignore_errors=True)
+        else:
+            allowed_pose_top = {V73_POSE_HUMAN_DIR, V73_POSE_STILL_DIR}
+            for child in list(pose_root.iterdir()):
+                if child.is_dir() and (child.name.startswith(".stage_") or (not child.name.startswith(".") and child.name not in allowed_pose_top)):
+                    if not _has_real_img(child):
+                        shutil.rmtree(child, ignore_errors=True)
+
     if env_root.is_dir():
-        for child in list(env_root.iterdir()):
-            if child.is_dir():
-                if child.name.startswith(".stage_") or (not child.name.startswith(".") and not _has_real_img(child)):
-                    shutil.rmtree(child, ignore_errors=True)
+        for sub in sorted(env_root.rglob("*"), reverse=True):
+            if sub.is_dir() and (sub.name.startswith(".stage_") or (not sub.name.startswith(".") and not _has_real_img(sub))):
+                shutil.rmtree(sub, ignore_errors=True)
 
 
 def v73_pose_bucket_and_prefix(pose_category: str, product_mode: str = "") -> tuple[str, str]:
@@ -575,7 +594,7 @@ def load_parsed_json_category_lookup(input_dir: Path) -> dict[str, dict[str, str
     clean_to_disk_dirs: dict[str, list[str]] = {}
     if root.is_dir():
         for d in sorted(root.iterdir()):
-            if not d.is_dir() or d.name.startswith(".") or d.name in IGNORED_RAW_SCAN_DIRS:
+            if not d.is_dir() or is_ignored_raw_scan_dirname(d.name):
                 continue
             clean_to_disk_dirs.setdefault(strip_leading_num_prefix(d.name), []).append(d.name)
     lookup: dict[str, dict[str, str]] = {}
@@ -711,7 +730,9 @@ def infer_contact_physics_cn(
         return "主品底座与支撑台面完全物理贴合，接触底边带有清晰柔和的桌面接触遮挡阴影，重力落点稳定。"
     if req_seat:
         return "臀腿落坐面贴合支撑物并形成真实横向布料受压堆褶，双脚鞋底着地踩实并带贴地接触阴影。"
-    if sc in ("CHEST_HALF", "HEAD_CLOSEUP", "MACRO_DETAIL"):
+    if sc == "MACRO_DETAIL" or pcat == "detail_closeup":
+        return "近距局部面料织纹、门襟拉链咬合与手部轻触受压折痕清晰自然，针距与包边接缝贴合实物物理张力。"
+    if sc in ("CHEST_HALF", "HEAD_CLOSEUP"):
         return "衣领肩线自然承托贴合锁骨肩部起伏，袖口手腕与躯干交叠处保留真实近距接触阴影。"
     return "鞋底前掌与后跟踩实地面并呈自然微受力状态，脚底与路面交界处留有清晰紧凑的贴地接触暗影，绝不悬空。"
 
@@ -742,6 +763,8 @@ def infer_scale_anchor_cn(
         if sa in ("cylinder_grip", "bottle") or any(k in c3 for k in ("杯", "壶", "瓶", "罐")):
             return "参照日常成人单手握持杯壶直径与桌面木纹宽度，保持紧凑手持尺度，禁止画成超大桶状。"
         return "以支撑台面边缘厚度与日常桌面小件尺寸为比例尺，精确保持商品长宽高真实比例。"
+    if sc == "MACRO_DETAIL" or pcat == "detail_closeup":
+        return "以衣领门襟、口袋盖片与成人手掌指节宽窄为微距比例尺，精确还原缝线密度与金属拉链辅料真实尺寸。"
     if sc == "LOW_ANGLE_SHOE" or str(obj.get("body_zone") or "").lower() == "footwear":
         return "以成人脚踝粗细及地面砖块尺寸为参照，保持真实合脚鞋楦长度与鞋底厚度比例。"
     return "以正常东亚成年人头身比例、肩宽与臂长为真实尺度锚点，服装衣长袖长及配饰大小严格贴合身形。"
@@ -1163,13 +1186,20 @@ def _classify_v7_env_carrier_and_dir(
     fp = str(obj.get("file_path") or "").replace("\\", "/")
     if prefer_existing_path:
         for rel_sub, pref in V7_ENV_LEAVES:
-            if f"/{rel_sub}/" in fp or fp.startswith(f"{ZH_ENV_DIRNAME}/{rel_sub}/"):
-                sp = "indoor" if rel_sub.startswith("室内/") else "outdoor"
-                if rel_sub.endswith("/桌面台面"):
+            car_part, sp_part = rel_sub.split("/", 1)
+            legacy_rel = f"{sp_part}/{car_part}"
+            if (
+                f"/{rel_sub}/" in fp
+                or fp.startswith(f"{ZH_ENV_DIRNAME}/{rel_sub}/")
+                or f"/{legacy_rel}/" in fp
+                or fp.startswith(f"{ZH_ENV_DIRNAME}/{legacy_rel}/")
+            ):
+                sp = "indoor" if sp_part == "室内" else "outdoor"
+                if car_part == "桌面台面":
                     return sp, "tabletop", "still", rel_sub, pref
-                if rel_sub.endswith("/手持近景"):
+                if car_part == "手持近景":
                     return sp, "handheld_bg", "still", rel_sub, pref
-                if rel_sub.endswith("/地面落地"):
+                if car_part == "地面落地":
                     return sp, "floor_surface", "still", rel_sub, pref
                 return sp, "human_space", "human", rel_sub, pref
 
@@ -1203,7 +1233,7 @@ def _classify_v7_env_carrier_and_dir(
     scene_usage = "human" if carrier == "human_space" else "still"
     sp_zh = "室内" if space_env == "indoor" else "室外"
     car_zh = {"human_space": "人物空间", "tabletop": "桌面台面", "handheld_bg": "手持近景", "floor_surface": "地面落地"}[carrier]
-    sub_rel = f"{sp_zh}/{car_zh}"
+    sub_rel = f"{car_zh}/{sp_zh}"
     return space_env, carrier, scene_usage, sub_rel, V7_ENV_LEAF_PREFIX_MAP[sub_rel]
 
 
@@ -1238,19 +1268,30 @@ def _classify_v7_pose_category_and_dir(
             pcat_ex = str(obj.get("pose_category") or "").strip().lower()
             if pcat_ex in V7_POSE_SHARED_DIRS:
                 return pcat_ex, False, V73_POSE_HUMAN_DIR, V73_POSE_HUMAN_DIR, ""
-        m_cat = re.search(r"动作/(手部特写|静物构图|地面构图)/([^/]+)/", fp)
+        m_cat = re.search(r"动作/(手部特写|静物平铺|静物构图|地面构图)/(?:([^/]+)/)?", fp)
         if m_cat:
-            top_zh, sub_cat = m_cat.group(1), m_cat.group(2)
-            is_shape_dir = sub_cat == UNIVERSAL_SHAPE_BUCKET_DIR or bool(obj.get("is_shape_archetype"))
-            eff_c3 = UNIVERSAL_SHAPE_BUCKET_DIR if is_shape_dir else (c3_cand or sub_cat)
+            top_zh, sub_cat = m_cat.group(1), (m_cat.group(2) or "").strip()
+            is_shape_dir = (
+                sub_cat in ("", "未分类", "通用形态桶", UNIVERSAL_SHAPE_BUCKET_DIR)
+                and (not c3_cand or c3_cand in ("未分类", "通用形态桶", UNIVERSAL_SHAPE_BUCKET_DIR) or bool(obj.get("is_shape_archetype")))
+            ) or c3_cand in ("通用形态桶", UNIVERSAL_SHAPE_BUCKET_DIR) or bool(obj.get("is_shape_archetype"))
+            eff_c3 = UNIVERSAL_SHAPE_BUCKET_DIR if is_shape_dir else (c3_cand or sub_cat or "未分类")
             if top_zh == "手部特写":
-                return "handheld_closeup", not is_shape_dir, f"手部特写/{sub_cat}", f"{sub_cat}_手部", eff_c3
+                dname, pref = V7_POSE_CAT_DIRS["handheld_closeup"]
+                return "handheld_closeup", not is_shape_dir, dname, pref, eff_c3
             if top_zh == "地面构图":
-                return "floor_layout", not is_shape_dir, f"地面构图/{sub_cat}", f"{sub_cat}_地面", eff_c3
-            return "still_layout", not is_shape_dir, f"静物构图/{sub_cat}", f"{sub_cat}_静物", eff_c3
+                dname, pref = V7_POSE_CAT_DIRS["floor_layout"]
+                return "floor_layout", not is_shape_dir, dname, pref, eff_c3
+            dname, pref = V7_POSE_CAT_DIRS["still_layout"]
+            return "still_layout", not is_shape_dir, dname, pref, eff_c3
         for pcat, (dname, pref) in V7_POSE_SHARED_DIRS.items():
             if f"动作/{dname}/" in fp:
                 return pcat, False, dname, pref, ""
+        # 向下兼容历史 v7.2 目录命名（人物半身 -> human_upper，下肢鞋履 -> footwear_legs）
+        if "动作/人物半身/" in fp:
+            return "human_upper", False, "人物半身", "半身", ""
+        if "动作/下肢鞋履/" in fp:
+            return "footwear_legs", False, "下肢鞋履", "鞋履", ""
 
     pm = str(obj.get("product_mode") or "").strip().lower()
     bz = str(obj.get("body_zone") or "").strip().lower()
@@ -1259,7 +1300,7 @@ def _classify_v7_pose_category_and_dir(
     sl = str(obj.get("slot") or "").strip().upper()
     pp = str(obj.get("pose_pool") or "").strip().upper()
     pcat_raw = str(obj.get("pose_category") or "").strip().lower()
-    is_shape_dir = c3_cand == UNIVERSAL_SHAPE_BUCKET_DIR or bool(obj.get("is_shape_archetype"))
+    is_shape_dir = c3_cand in ("通用形态桶", UNIVERSAL_SHAPE_BUCKET_DIR) or bool(obj.get("is_shape_archetype"))
     req_seat = bool(obj.get("requires_seating")) or pl == "wear_seat" or sc == "SEATED_FULL" or sl == "DYNAMIC_SEATED"
     txt = f"{obj.get('title') or ''} {obj.get('action_prompt_cn') or ''} {c3_cand}"
 
@@ -1286,17 +1327,17 @@ def _classify_v7_pose_category_and_dir(
     is_obj = pm == "object" or bz == "object" or pl in ("flatlay", "floor_stand") or pp.startswith("STILL_") or pcat_raw in ("handheld_closeup", "still_layout", "floor_layout")
 
     if is_hand_obj:
-        eff_c3 = UNIVERSAL_SHAPE_BUCKET_DIR if is_shape_dir else (c3_cand or "未分类")
-        cfs = UNIVERSAL_SHAPE_BUCKET_DIR if is_shape_dir else _cat_fs_name(eff_c3)
-        return "handheld_closeup", not is_shape_dir, f"手部特写/{cfs}", f"{cfs}_手部", eff_c3
+        eff_c3 = UNIVERSAL_SHAPE_BUCKET_DIR if (is_shape_dir or not c3_cand) else c3_cand
+        dname, pref = V7_POSE_CAT_DIRS["handheld_closeup"]
+        return "handheld_closeup", eff_c3 != UNIVERSAL_SHAPE_BUCKET_DIR, dname, pref, eff_c3
     if is_floor_obj:
-        eff_c3 = UNIVERSAL_SHAPE_BUCKET_DIR if is_shape_dir else (c3_cand or "未分类")
-        cfs = UNIVERSAL_SHAPE_BUCKET_DIR if is_shape_dir else _cat_fs_name(eff_c3)
-        return "floor_layout", not is_shape_dir, f"地面构图/{cfs}", f"{cfs}_地面", eff_c3
+        eff_c3 = UNIVERSAL_SHAPE_BUCKET_DIR if (is_shape_dir or not c3_cand) else c3_cand
+        dname, pref = V7_POSE_CAT_DIRS["floor_layout"]
+        return "floor_layout", eff_c3 != UNIVERSAL_SHAPE_BUCKET_DIR, dname, pref, eff_c3
     if is_obj:
-        eff_c3 = UNIVERSAL_SHAPE_BUCKET_DIR if is_shape_dir else (c3_cand or "未分类")
-        cfs = UNIVERSAL_SHAPE_BUCKET_DIR if is_shape_dir else _cat_fs_name(eff_c3)
-        return "still_layout", not is_shape_dir, f"静物构图/{cfs}", f"{cfs}_静物", eff_c3
+        eff_c3 = UNIVERSAL_SHAPE_BUCKET_DIR if (is_shape_dir or not c3_cand) else c3_cand
+        dname, pref = V7_POSE_CAT_DIRS["still_layout"]
+        return "still_layout", eff_c3 != UNIVERSAL_SHAPE_BUCKET_DIR, dname, pref, eff_c3
     is_true_footwear_closeup = (
         pcat_raw == "footwear_legs"
         or sc == "LOW_ANGLE_SHOE"
@@ -1311,10 +1352,13 @@ def _classify_v7_pose_category_and_dir(
     if is_true_footwear_closeup:
         dname, pref = V7_POSE_SHARED_DIRS["footwear_legs"]
         return "footwear_legs", False, dname, pref, ""
+    if pcat_raw == "detail_closeup" or (not is_obj and sc == "MACRO_DETAIL"):
+        dname, pref = V7_POSE_SHARED_DIRS["detail_closeup"]
+        return "detail_closeup", False, dname, pref, ""
     if req_seat:
         dname, pref = V7_POSE_SHARED_DIRS["human_seated"]
         return "human_seated", False, dname, pref, ""
-    if pp == "WEAR_UPPER" or sc in ("CHEST_HALF", "HEAD_CLOSEUP", "MACRO_DETAIL", "THREE_QUARTER") or sl == "HALF_BODY":
+    if pp == "WEAR_UPPER" or sc in ("CHEST_HALF", "HEAD_CLOSEUP", "THREE_QUARTER") or sl == "HALF_BODY":
         dname, pref = V7_POSE_SHARED_DIRS["human_upper"]
         return "human_upper", False, dname, pref, ""
     dname, pref = V7_POSE_SHARED_DIRS["human_full"]
@@ -1683,11 +1727,11 @@ def _discover_all_categories(input_dir: Path) -> list[str]:
     cats: set[str] = set()
     for root, dirs, files in os.walk(input_dir):
         dirs[:] = sorted(
-            (d for d in dirs if not d.startswith(".") and d not in IGNORED_RAW_SCAN_DIRS),
+            (d for d in dirs if not is_ignored_raw_scan_dirname(d)),
             key=v4_common.natural_sort_key,
         )
         root_p = Path(root)
-        if root_p.name.startswith(".") or root_p.name in IGNORED_RAW_SCAN_DIRS:
+        if is_ignored_raw_scan_dirname(root_p.name):
             continue
         img_paths = [
             root_p / f

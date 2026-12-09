@@ -258,9 +258,13 @@ func SyncEnterpriseChannels(ctx context.Context, cfg config.Config) error {
 		_, _ = db.ExecContext(ctx, `UPDATE "ModelPrice" SET "enabled" = ? WHERE LOWER("modelId") = ?`, enInt, modelID)
 	}
 
+	presets := ComflyPresetByID()
+
 	rows := make([]dbrelay.SharedChannelRow, 0, len(sites))
 	for _, site := range sites {
 		baseURL := strings.TrimRight(strings.TrimSpace(site.BaseURL), "/")
+		isComfly := strings.Contains(strings.ToLower(baseURL), "comfly")
+		isGLMDiscountGroup := isComfly && strings.Contains(site.Name, "GLM多模态组")
 		proto := normalizeEnterpriseProtocol(site.ProtocolMode, baseURL)
 		if proto == "minimax_h3" && strings.EqualFold(strings.TrimSpace(site.LastCheckStatus), "error") {
 			continue
@@ -350,12 +354,36 @@ func SyncEnterpriseChannels(ctx context.Context, cfg config.Config) error {
 			if priorityOverride == 0 && strings.EqualFold(strings.TrimSpace(site.LastCheckStatus), "error") {
 				priorityOverride = -100
 			}
+			var costCur string
+			var costInMic, costOutMic int64
+			if isComfly {
+				if preset, ok := presets[canonKey]; ok {
+					costCur = "CNY"
+					if mod == "multimodal" {
+						costInMic = preset.InMicros
+						costOutMic = preset.OutMicros
+					} else {
+						costInMic = preset.UnitMicros
+					}
+					if isGLMDiscountGroup {
+						switch canonKey {
+						case "glm-5.3-flash":
+							costInMic, costOutMic = 384_000, 1_344_000
+						case "glm-5.3":
+							costInMic, costOutMic = 7_680_000, 26_880_000
+						}
+					}
+				}
+			}
 			bindings = append(bindings, dbrelay.SharedBindingRow{
-				ID:               fmt.Sprintf("ent_b_%d_%s_%s", site.ID, mod, canonical),
-				CanonicalModelID: canonical,
-				UpstreamModelID:  upstream,
-				Modality:         mod,
-				PriorityOverride: priorityOverride,
+				ID:                        fmt.Sprintf("ent_b_%d_%s_%s", site.ID, mod, canonical),
+				CanonicalModelID:          canonical,
+				UpstreamModelID:           upstream,
+				Modality:                  mod,
+				PriorityOverride:          priorityOverride,
+				UnitCostCurrency:          costCur,
+				UnitCostOverrideMicros:    costInMic,
+				UnitCostOutOverrideMicros: costOutMic,
 			})
 		}
 

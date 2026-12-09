@@ -536,11 +536,11 @@ def scan_corpus_posts(
     post_entries: list[tuple[str, str, Path, str, list[Path]]] = []
     for root, dirs, files in os.walk(input_dir):
         dirs[:] = sorted(
-            (d for d in dirs if not d.startswith(".") and d not in IGNORED_RAW_SCAN_DIRS),
+            (d for d in dirs if not is_ignored_raw_scan_dirname(d)),
             key=v4_common.natural_sort_key,
         )
         root_p = Path(root)
-        if root_p.name.startswith(".") or root_p.name in IGNORED_RAW_SCAN_DIRS:
+        if is_ignored_raw_scan_dirname(root_p.name):
             continue
         img_files = [
             root_p / f
@@ -811,7 +811,7 @@ def collect_post_dirs(
     if categories:
         cate_dirs = [tier_dir / c.replace("/", "_").strip() for c in categories]
     else:
-        cate_dirs = sorted([d for d in tier_dir.iterdir() if d.is_dir() and not d.name.startswith(".") and d.name not in IGNORED_RAW_SCAN_DIRS])
+        cate_dirs = sorted([d for d in tier_dir.iterdir() if d.is_dir() and not is_ignored_raw_scan_dirname(d.name)])
 
     iterators = []
     cat_counts: dict[str, int] = defaultdict(int)

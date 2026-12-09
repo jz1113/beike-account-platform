@@ -26,12 +26,17 @@ type ImageRequest struct {
 	ImageBackground   string
 	Strength          string
 	Negative          string
+	GuidanceScale     *float64
+	NumInferenceSteps *int
+	OutputFormat      string
+	N                 int
 	Lora              string
 	LoraScale         string
 	Seed              string
 	MinGenerationArea string
 	TaskType          string
 	Refs              []string
+	Mask              string
 	Workspace         string
 	Production        bool
 	Template          json.RawMessage

@@ -41,13 +41,18 @@ type Store struct {
 	aiTaskMu          sync.RWMutex
 	jdUsageBackfillMu sync.Mutex
 	jdUsageChecked    bool
+	visualStatsMu     sync.RWMutex
+	visualStatsCache  *jdVisualStatsCacheEntry
 	onAiTaskSaved     func(model.AiTask)
 }
 
 // InvalidateStatsCache 手动递增数据库写代际，使全部统计/列表缓存立即失效
 func (s *Store) InvalidateStatsCache() {
-	if s != nil && s.db != nil {
-		s.db.InvalidateSeqs()
+	if s != nil {
+		s.InvalidateJdVisualAssetStatsCache()
+		if s.db != nil {
+			s.db.InvalidateSeqs()
+		}
 	}
 }
 
@@ -985,6 +990,10 @@ CREATE TABLE IF NOT EXISTS ai_provider_sites (
 	priority INTEGER NOT NULL DEFAULT 100,
 	enabled INTEGER NOT NULL DEFAULT 1,
 	source TEXT NOT NULL DEFAULT 'manual',
+	scope_type TEXT NOT NULL DEFAULT 'global',
+	project_keys TEXT NOT NULL DEFAULT '[]',
+	group_name TEXT NOT NULL DEFAULT '',
+	lock_models INTEGER NOT NULL DEFAULT 0,
 	last_check_status TEXT NOT NULL DEFAULT '',
 	last_check_msg TEXT NOT NULL DEFAULT '',
 	last_check_at INTEGER NOT NULL DEFAULT 0,
@@ -1271,6 +1280,10 @@ CREATE INDEX IF NOT EXISTS idx_cloud_gpu_logs_job ON cloud_gpu_logs(job_id, id D
 	s.addColumnIfMissing("quark_accounts", "batch_id INTEGER NOT NULL DEFAULT 0")
 	s.addColumnIfMissing("quark_accounts", "imported_at INTEGER NOT NULL DEFAULT 0")
 	s.addColumnIfMissing("quark_distribution_batches", "skipped_unexported INTEGER NOT NULL DEFAULT 0")
+	s.addColumnIfMissing("ai_provider_sites", "scope_type TEXT NOT NULL DEFAULT 'global'")
+	s.addColumnIfMissing("ai_provider_sites", "project_keys TEXT NOT NULL DEFAULT '[]'")
+	s.addColumnIfMissing("ai_provider_sites", "group_name TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("ai_provider_sites", "lock_models INTEGER NOT NULL DEFAULT 0")
 
 	// 百万级夸克真实业务表高性能复合索引
 	_, _ = s.db.Exec(`

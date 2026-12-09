@@ -81,7 +81,10 @@ import { AI_CHANNEL_PRESETS, type AiChannelPreset } from './channelPresets';
 const PROTOCOL_OPTIONS = [
   { label: '标准适配协议 (自动匹配)', value: 'auto' },
   { label: '全模态聚合协议 (OpenAI Relay)', value: 'openai_relay' },
-  { label: '英伟达自建推理协议 (OpenAI /v1 双模型 + LoRA)', value: 'minimax_h3' },
+  {
+    label: 'AutoDL 云卡统一绘图协议 (OpenAI /v1 4模型 + LoRA)',
+    value: 'minimax_h3',
+  },
   { label: 'Sand AI 视频协议 (中国站)', value: 'sandai_cn' },
   { label: '火山方舟协议 (Ark)', value: 'volc_ark' },
   { label: '阿里百炼协议 (DashScope)', value: 'dashscope' },
@@ -578,6 +581,7 @@ function AiCatalogSettings({
   const handleProbeAll = async () => {
     const targets = sites.filter(
       (s) =>
+        s.scopeType !== 'project' &&
         s.enabled &&
         (s.hasApiKey || isSelfHostedChannel(s.baseUrl, s.protocolMode)),
     );
@@ -917,6 +921,10 @@ function AiCatalogSettings({
               baseUrl: record.baseUrl,
               protocolMode: record.protocolMode,
               region: record.region,
+              scopeType: record.scopeType || 'global',
+              projectKeys: record.projectKeys || [],
+              groupName: record.groupName || '',
+              lockModels: Boolean(record.lockModels),
               allowAnyModel: record.allowAnyModel,
               priority: record.priority,
               enabled,
@@ -1316,6 +1324,10 @@ function AiCatalogSettings({
             clearApiKey: Boolean(values.clearApiKey),
             protocolMode: values.protocolMode,
             region: values.region,
+            scopeType: editingSite?.scopeType || 'global',
+            projectKeys: editingSite?.projectKeys || [],
+            groupName: editingSite?.groupName || '',
+            lockModels: Boolean(editingSite?.lockModels),
             allowAnyModel: values.allowAnyModel,
             priority: Number(values.priority || 100),
             enabled:
@@ -1383,7 +1395,7 @@ function AiCatalogSettings({
           extra="填入新密钥保存后，原密钥将从数据库与加密凭据库彻底销毁，防止旧密钥残留被盗刷。"
           label={
             isSelfHostH3
-              ? 'API 密钥（可选，自建 SSH 隧道或免鉴权服务可留空）'
+              ? 'API 密钥（填云端 api_keys.env 的 Bearer Key；若服务端开启免鉴权可留空）'
               : editingSite?.hasApiKey && !requiresNewKey
                 ? `API 密钥（留空保留现有密钥 ${editingSite.apiKeyMasked}）`
                 : 'API 密钥'
@@ -1392,7 +1404,7 @@ function AiCatalogSettings({
             clearApiKey
               ? '已勾选清除现有密钥，保存后将彻底销毁旧密钥'
               : isSelfHostH3
-                ? '可选（本地 SSH 隧道 http://127.0.0.1:6006 / :6007 或免鉴权服务可留空）'
+                ? '填写云端 api_keys.env 中的 sk-autodl-...（开启 CLOUD_ALLOW_NO_AUTH=1 时可留空）'
                 : editingSite?.hasApiKey && !requiresNewKey
                   ? '留空则保留现有密钥，如需更换站点密钥请直接粘贴'
                   : 'sk-... 或站点鉴权密钥'

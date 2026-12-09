@@ -9,12 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
-	"image/color"
-	"image/draw"
-	_ "image/gif"
-	_ "image/jpeg"
-	"image/png"
 	"io"
 	"mime/multipart"
 	"net"
@@ -22,7 +16,6 @@ import (
 	"net/textproto"
 	"net/url"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -62,63 +55,37 @@ func firstNonEmptySelfHostText(values ...string) string {
 	return ""
 }
 
-func isQwenSelfHostModel(model string) bool {
-	low := strings.ToLower(strings.TrimSpace(model))
-	return strings.Contains(low, "qwen-image-2.1") ||
-		strings.Contains(low, "qwen-image-2-1") ||
-		strings.Contains(low, "qwen_image_21") ||
-		strings.Contains(low, "qwen21")
-}
-
-func isSelfHostLoopback(host string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
-	return h == "127.0.0.1" || h == "localhost" || h == "::1"
-}
-
-func isSelfHostCloudDomain(host string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
-	return strings.HasSuffix(h, ".seetacloud.com") || h == "seetacloud.com" ||
-		strings.HasSuffix(h, ".autodl.com") || h == "autodl.com" ||
-		strings.HasSuffix(h, ".autodl.pro") || h == "autodl.pro"
-}
-
-func dialLocalSelfHostPort(ports ...string) string {
-	for _, port := range ports {
-		addr := "127.0.0.1:" + port
-		conn, err := net.DialTimeout("tcp", addr, 150*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			return "http://" + addr
-		}
-	}
-	return ""
-}
-
-func h3SelfHostRoot(base string) string {
-	return strings.TrimRight(NormalizeGatewayBaseURL(base), "/")
-}
-
 func resolveSelfHostRootForModel(base, model string) string {
-	isQwen := isQwenSelfHostModel(model)
+	canon := canonicalSelfHostModelID(model)
+	isQwen := canon == "qwen-image-2.1-turbo"
+	isH3 := canon == "minimax-h3-image"
+
 	if isQwen {
 		for _, envKey := range []string{"QWEN_IMAGE_SELFHOST_URL", "QWEN_IMAGE_BASE_URL"} {
 			if r := h3SelfHostRoot(os.Getenv(envKey)); r != "" {
 				return r
 			}
 		}
-	} else if r := h3SelfHostRoot(os.Getenv("MINIMAX_H3_SELFHOST_URL")); r != "" {
-		return r
+	} else if isH3 {
+		if r := h3SelfHostRoot(os.Getenv("MINIMAX_H3_SELFHOST_URL")); r != "" {
+			return r
+		}
 	}
 
 	root := h3SelfHostRoot(base)
-	if r := h3SelfHostRoot(os.Getenv("NVIDIA_SELFHOST_URL")); r != "" && (root == "" || IsMiniMaxH3SelfHostBase(root)) {
-		if !isQwen {
-			return r
+	if u, err := url.Parse(root); err == nil {
+		bHost, bPort := strings.ToLower(u.Hostname()), u.Port()
+		if isQwen && isSelfHostLoopback(bHost) && (bPort == "6007" || bPort == "16007") {
+			return root
 		}
-		// Qwen 不被 NVIDIA_SELFHOST_URL 直接拦截返回：保留显式 :6007/:16007 端口，并允许探测本地 Qwen 隧道端口。
-		u, err := url.Parse(root)
-		if err != nil || !isSelfHostLoopback(u.Hostname()) || (u.Port() != "6007" && u.Port() != "16007") {
-			root = r
+		if bPort != "" && bPort != "6006" && bPort != "16006" && bPort != "6007" && bPort != "16007" && !isSelfHostCloudDomain(bHost) {
+			return root
+		}
+	}
+
+	for _, envKey := range []string{"CLOUD_BASE_URL", "CLOUD_GPU_BASE_URL", "NVIDIA_SELFHOST_URL"} {
+		if r := h3SelfHostRoot(os.Getenv(envKey)); r != "" {
+			return r
 		}
 	}
 
@@ -127,21 +94,10 @@ func resolveSelfHostRootForModel(base, model string) string {
 		return root
 	}
 	host, port := strings.ToLower(u.Hostname()), u.Port()
-	if isQwen {
-		if isSelfHostLoopback(host) && (port == "6007" || port == "16007") {
-			return root
-		}
-		if (isSelfHostCloudDomain(host) && allowSelfHostLocalTunnel()) || (isSelfHostLoopback(host) && (port == "6006" || port == "16006")) {
-			if local := dialLocalSelfHostPort("16007", "6007"); local != "" {
-				return local
-			}
-		}
-		return root
-	}
 	if isSelfHostLoopback(host) && (port == "6006" || port == "16006") {
 		return root
 	}
-	if (isSelfHostCloudDomain(host) && allowSelfHostLocalTunnel()) || (isSelfHostLoopback(host) && (port == "6007" || port == "16007")) {
+	if isSelfHostCloudDomain(host) && allowSelfHostLocalTunnel() {
 		if local := dialLocalSelfHostPort("16006", "6006"); local != "" {
 			return local
 		}
@@ -178,19 +134,52 @@ func doSelfHostHTTP(ctx context.Context, method, endpoint, contentType, apiKey s
 	return resp.StatusCode, resp.Header, raw, nil
 }
 
+func isSelfHostLoopback(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+func isSelfHostCloudDomain(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return strings.HasSuffix(h, ".seetacloud.com") || h == "seetacloud.com" ||
+		strings.HasSuffix(h, ".autodl.com") || h == "autodl.com" ||
+		strings.HasSuffix(h, ".autodl.pro") || h == "autodl.pro"
+}
+
+func dialLocalSelfHostPort(ports ...string) string {
+	for _, port := range ports {
+		addr := "127.0.0.1:" + port
+		conn, err := net.DialTimeout("tcp", addr, 150*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return "http://" + addr
+		}
+	}
+	return ""
+}
+
+func h3SelfHostRoot(base string) string {
+	return strings.TrimRight(NormalizeGatewayBaseURL(base), "/")
+}
+
 func mapSelfHostModelItem(raw string) (SelfHostDiscoveredModel, bool) {
 	s := strings.TrimSpace(raw)
 	low := strings.ToLower(s)
 	if s == "" || low == "dall-e-3" || low == "dall-e-2" {
 		return SelfHostDiscoveredModel{}, false
 	}
-	if isQwenSelfHostModel(low) {
-		return SelfHostDiscoveredModel{ID: "qwen-image-2.1-turbo", DisplayName: "Qwen-Image-2.1-Turbo", Vendor: "alibaba"}, true
-	}
-	if strings.Contains(low, "minimax-h3-image") || strings.Contains(low, "minimax_h3") || strings.Contains(low, "minimaxai/minimax-h3-image") {
+	switch canonicalSelfHostModelID(low) {
+	case "minimax-h3-image":
 		return SelfHostDiscoveredModel{ID: "minimax-h3-image", DisplayName: "MiniMax-H3-Image", Vendor: "minimax"}, true
+	case "moss-image-sft":
+		return SelfHostDiscoveredModel{ID: "moss-image-sft", DisplayName: "MOSS-Image-SFT", Vendor: "openmoss"}, true
+	case "qwen-image-2.1-turbo":
+		return SelfHostDiscoveredModel{ID: "qwen-image-2.1-turbo", DisplayName: "Qwen-Image-2.1-Turbo", Vendor: "alibaba"}, true
+	case "flux.2-klein-4b":
+		return SelfHostDiscoveredModel{ID: "flux.2-klein-4b", DisplayName: "FLUX.2-klein-4B", Vendor: "bfl"}, true
+	default:
+		return SelfHostDiscoveredModel{ID: s, DisplayName: s, Vendor: "local"}, true
 	}
-	return SelfHostDiscoveredModel{ID: s, DisplayName: s, Vendor: "local"}, true
 }
 
 func parseH3LoraCatalog(raw []byte) (H3LoraCatalog, error) {
@@ -211,15 +200,23 @@ func parseH3LoraCatalog(raw []byte) (H3LoraCatalog, error) {
 	return out, nil
 }
 
-func extractSelfHostOpenAIImage(ctx context.Context, root, apiKey string, parsed map[string]any) (string, error) {
-	var items []any
-	if arr, ok := parsed["data"].([]any); ok {
-		items = arr
-	} else if nested, ok := parsed["data"].(map[string]any); ok {
-		if arr, ok := nested["data"].([]any); ok {
-			items = arr
+func extractSelfHostOpenAIItems(node map[string]any) []any {
+	cur := node
+	for depth := 0; depth < 6 && cur != nil; depth++ {
+		if arr, ok := cur["data"].([]any); ok {
+			return arr
 		}
+		nested, ok := cur["data"].(map[string]any)
+		if !ok {
+			break
+		}
+		cur = nested
 	}
+	return nil
+}
+
+func extractSelfHostOpenAIImage(ctx context.Context, root, apiKey string, parsed map[string]any) (string, error) {
+	items := extractSelfHostOpenAIItems(parsed)
 	for _, rawItem := range items {
 		obj, ok := rawItem.(map[string]any)
 		if !ok {
@@ -237,8 +234,30 @@ func extractSelfHostOpenAIImage(ctx context.Context, root, apiKey string, parsed
 			if strings.HasPrefix(imgURL, "/") {
 				imgURL = strings.TrimRight(root, "/") + imgURL
 			}
-			// 自建本机图片地址拉取转 DataURL，避免浏览器或公网环境无法访问 127.0.0.1 死链；外链则剥离 apiKey 并校验 SSRF
-			status, _, imgBytes, dErr := fetchSelfHostResultImage(ctx, root, imgURL, apiKey)
+			// 优先按当前有效 root 同源重写已知云卡 /v1/files/ 路径，避免隧道断开时对过期 127.0.0.1 地址触发 SSRF 拦截
+			primaryURL := imgURL
+			fallbackURL := ""
+			if root != "" {
+				if pu, pErr := url.Parse(imgURL); pErr == nil &&
+					(strings.HasPrefix(pu.Path, "/v1/files/") || strings.HasPrefix(pu.Path, "/v1/images/files/")) &&
+					(isSelfHostLoopback(pu.Hostname()) || strings.EqualFold(pu.Hostname(), "0.0.0.0") || isSelfHostCloudDomain(pu.Hostname())) {
+					if effParsed, eErr := url.Parse(root); eErr == nil && effParsed.Host != "" && (effParsed.Host != pu.Host || effParsed.Scheme != pu.Scheme) {
+						copied := *pu
+						copied.Scheme = effParsed.Scheme
+						copied.Host = effParsed.Host
+						primaryURL = copied.String()
+						if !isSelfHostLoopback(pu.Hostname()) && !strings.EqualFold(pu.Hostname(), "0.0.0.0") {
+							fallbackURL = imgURL
+						}
+					}
+				}
+			}
+			status, _, imgBytes, dErr := fetchSelfHostResultImage(ctx, root, primaryURL, apiKey)
+			if (dErr != nil || status < 200 || status >= 300 || len(imgBytes) == 0) && fallbackURL != "" {
+				if rStatus, _, rBytes, rErr := fetchSelfHostResultImage(ctx, root, fallbackURL, apiKey); rErr == nil && rStatus >= 200 && rStatus < 300 && len(rBytes) > 0 {
+					status, imgBytes, dErr = rStatus, rBytes, nil
+				}
+			}
 			if dErr != nil {
 				return "", fmt.Errorf("拉取自建图片失败: %w", dErr)
 			}
@@ -254,7 +273,7 @@ func extractSelfHostOpenAIImage(ctx context.Context, root, apiKey string, parsed
 	return "", nil
 }
 
-func preloadSelfHostRefs(ctx context.Context, req ImageRequest, width, height int, isQwen, isOutpaint bool) ([]loadedSelfHostRef, error) {
+func preloadSelfHostRefs(ctx context.Context, req ImageRequest, width, height int, allowOutpaintPad bool) ([]loadedSelfHostRef, error) {
 	if len(req.Refs) == 0 {
 		return nil, nil
 	}
@@ -265,7 +284,7 @@ func preloadSelfHostRefs(ctx context.Context, req ImageRequest, width, height in
 			return nil, loadErr
 		}
 		data, mimeType, filename := file.Data, file.MIME, file.Filename
-		if !isQwen && len(req.Refs) == 1 && isOutpaint {
+		if allowOutpaintPad && len(req.Refs) == 1 && strings.TrimSpace(req.Mask) == "" {
 			if padded, ok := makeH3OutpaintCanvas(data, width, height); ok {
 				data, mimeType, filename = padded, "image/png", "outpaint_canvas.png"
 			}
@@ -275,14 +294,14 @@ func preloadSelfHostRefs(ctx context.Context, req ImageRequest, width, height in
 	return loaded, nil
 }
 
-func buildH3SelfHostEditBody(refs []loadedSelfHostRef, prompt string, w, h int, seed int64, isQwen bool, lora string, loraScale float64, minArea *int) (*bytes.Reader, string, error) {
+func buildH3SelfHostEditBody(refs []loadedSelfHostRef, prompt string, w, h int, seed int64, isH3 bool, lora string, loraScale float64, minArea *int) (*bytes.Reader, string, error) {
 	var buf bytes.Buffer
 	writer := multipart.NewWriter(&buf)
 	_ = writer.WriteField("prompt", prompt)
 	_ = writer.WriteField("width", strconv.Itoa(w))
 	_ = writer.WriteField("height", strconv.Itoa(h))
 	_ = writer.WriteField("seed", strconv.FormatInt(seed, 10))
-	if !isQwen {
+	if isH3 {
 		_ = writer.WriteField("lora", lora)
 		_ = writer.WriteField("lora_scale", strconv.FormatFloat(loraScale, 'f', -1, 64))
 		if minArea != nil {
@@ -305,101 +324,6 @@ func buildH3SelfHostEditBody(refs []loadedSelfHostRef, prompt string, w, h int, 
 		return nil, "", MediaPrepareError{"MiniMax-H3 编辑请求组装失败"}
 	}
 	return bytes.NewReader(buf.Bytes()), writer.FormDataContentType(), nil
-}
-
-func makeH3OutpaintCanvas(raw []byte, targetW, targetH int) ([]byte, bool) {
-	img, _, err := image.Decode(bytes.NewReader(raw))
-	if err != nil {
-		return raw, false
-	}
-	b := img.Bounds()
-	if b.Dx() <= 0 || b.Dy() <= 0 || (b.Dx() >= targetW && b.Dy() >= targetH) {
-		return raw, false
-	}
-	canvas := image.NewRGBA(image.Rect(0, 0, targetW, targetH))
-	draw.Draw(canvas, canvas.Bounds(), &image.Uniform{C: color.RGBA{R: 128, G: 128, B: 128, A: 255}}, image.Point{}, draw.Src)
-	offX, offY := (targetW-b.Dx())/2, (targetH-b.Dy())/2
-	draw.Draw(canvas, image.Rect(offX, offY, offX+b.Dx(), offY+b.Dy()), img, b.Min, draw.Over)
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, canvas); err != nil {
-		return raw, false
-	}
-	return buf.Bytes(), true
-}
-
-func resolveH3SelfHostDimensions(aspect, rawSize, quality, rawMinArea string) (int, int, *int) {
-	round64 := func(v int) int {
-		r := ((v + 32) / 64) * 64
-		if r < 512 {
-			return 512
-		}
-		if r > 4096 {
-			return 4096
-		}
-		return r
-	}
-	var explicitMin *int
-	if v, err := strconv.Atoi(strings.TrimSpace(rawMinArea)); err == nil && v > 0 {
-		explicitMin = &v
-	}
-	if w, h, ok := parsePixelSize(strings.ToLower(strings.TrimSpace(rawSize))); ok && w >= 256 && h >= 256 && w <= 4096 && h <= 4096 {
-		return round64(w), round64(h), explicitMin
-	}
-	tier := strings.ToUpper(strings.TrimSpace(rawSize))
-	if tier != "1K" && tier != "2K" && tier != "4K" {
-		tier = map[string]string{"low": "1K", "medium": "2K", "high": "4K"}[strings.ToLower(strings.TrimSpace(quality))]
-		if tier == "" {
-			tier = "2K"
-		}
-	}
-	if explicitMin == nil && tier == "1K" {
-		v := 1048576
-		explicitMin = &v
-	}
-	asp := strings.TrimSpace(aspect)
-	if asp == "" || asp == "auto" || asp == "smart" {
-		asp = "1:1"
-	}
-	sizes := map[string]map[string][2]int{
-		"1K": {"1:1": {1024, 1024}, "3:4": {896, 1152}, "4:3": {1152, 896}, "16:9": {1344, 768}, "9:16": {768, 1344}, "3:2": {1216, 832}, "2:3": {832, 1216}, "21:9": {1536, 640}},
-		"2K": {"1:1": {1536, 1536}, "3:4": {1344, 1792}, "4:3": {1792, 1344}, "16:9": {2048, 1152}, "9:16": {1152, 2048}, "3:2": {1792, 1216}, "2:3": {1216, 1792}, "21:9": {2304, 960}},
-		"4K": {"1:1": {2880, 2880}, "3:4": {2400, 3200}, "4:3": {3200, 2400}, "16:9": {3840, 2160}, "9:16": {2160, 3840}, "3:2": {2432, 1600}, "2:3": {1600, 2432}, "21:9": {3072, 1280}},
-	}
-	if pair, ok := sizes[tier][asp]; ok {
-		return pair[0], pair[1], explicitMin
-	}
-	return sizes[tier]["1:1"][0], sizes[tier]["1:1"][1], explicitMin
-}
-
-var h3SelfHostPicRe = regexp.MustCompile(`(?i)(?:@?(?:图片|图|image)\s*(\d+))`)
-
-func normalizeH3SelfHostEditPrompt(prompt string, refCount int) string {
-	trimmed := strings.TrimSpace(prompt)
-	if refCount <= 0 {
-		return trimmed
-	}
-	converted := h3SelfHostPicRe.ReplaceAllStringFunc(trimmed, func(m string) string {
-		sub := h3SelfHostPicRe.FindStringSubmatch(m)
-		if len(sub) < 2 {
-			return m
-		}
-		idx, err := strconv.Atoi(sub[1])
-		if err != nil || idx < 1 || idx > refCount {
-			return m
-		}
-		return fmt.Sprintf("<Picture %d>", idx)
-	})
-	if !strings.Contains(converted, "<Picture ") {
-		tags := make([]string, 0, refCount)
-		for i := 1; i <= refCount; i++ {
-			tags = append(tags, fmt.Sprintf("<Picture %d>", i))
-		}
-		if converted == "" {
-			return strings.Join(tags, " ")
-		}
-		return strings.Join(tags, " ") + " " + converted
-	}
-	return converted
 }
 
 func resolveH3SelfHostSeed(raw string) int64 {
@@ -447,4 +371,61 @@ func parseH3SelfHostError(status int, data map[string]any, raw []byte) string {
 		return msg
 	}
 	return fmt.Sprintf("MiniMax-H3 请求失败 (HTTP %d): %s", status, strings.TrimSpace(string(raw)))
+}
+
+// ProbeH3SelfHostHealth 探测 AutoDL 云卡服务 /health 状态
+func ProbeH3SelfHostHealth(ctx context.Context, base, apiKey string) (map[string]any, error) {
+	root := h3SelfHostRoot(base)
+	if root == "" {
+		return nil, errors.New("AutoDL 云卡服务地址为空")
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	status, _, raw, err := doSelfHostHTTP(probeCtx, http.MethodGet, root+"/health", "", apiKey, nil, 512<<10)
+	if err != nil {
+		return nil, err
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return nil, fmt.Errorf("AutoDL 云卡鉴权失败 (HTTP %d)", status)
+	}
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("AutoDL 云卡健康检查失败 (HTTP %d)", status)
+	}
+	data := map[string]any{}
+	if json.Unmarshal(raw, &data) != nil {
+		return nil, errors.New("AutoDL 云卡健康检查返回非 JSON 数据")
+	}
+	return data, nil
+}
+
+// FetchH3SelfHostLoras 查询云端 /v1/loras 可用列表（404/405 降级旧版 /loras）
+func FetchH3SelfHostLoras(ctx context.Context, base, apiKey string) (H3LoraCatalog, error) {
+	root := resolveSelfHostRootForModel(base, "minimax-h3-image")
+	if root == "" {
+		return H3LoraCatalog{}, errors.New("AutoDL 云卡服务地址为空")
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	var (
+		status int
+		raw    []byte
+		err    error
+	)
+	for _, ep := range []string{root + "/v1/loras", root + "/loras"} {
+		status, _, raw, err = doSelfHostHTTP(queryCtx, http.MethodGet, ep, "", apiKey, nil, 2<<20)
+		if err != nil {
+			return H3LoraCatalog{}, err
+		}
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return H3LoraCatalog{}, fmt.Errorf("查询 LoRA 列表鉴权失败 (HTTP %d)，请核对云端 api_keys.env 中的 Bearer Key", status)
+		}
+		if status == http.StatusNotFound || status == http.StatusMethodNotAllowed {
+			continue
+		}
+		break
+	}
+	if status < 200 || status >= 300 {
+		return H3LoraCatalog{}, fmt.Errorf("查询 LoRA 列表失败 (HTTP %d)", status)
+	}
+	return parseH3LoraCatalog(raw)
 }

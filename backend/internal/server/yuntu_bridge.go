@@ -452,6 +452,10 @@ func (b *YuntuBridge) ListSharedChannels(_ context.Context) ([]yuntuembed.Shared
 
 	outSites := make([]yuntuembed.SharedChannelSpec, 0, len(sites))
 	for _, s := range sites {
+		// 项目专享隔离令牌严禁同步到公共创作画布渠道池，防止跨部门盗刷
+		if strings.EqualFold(strings.TrimSpace(s.ScopeType), "project") {
+			continue
+		}
 		outSites = append(outSites, yuntuembed.SharedChannelSpec{
 			ID:              s.ID,
 			Name:            s.Name,

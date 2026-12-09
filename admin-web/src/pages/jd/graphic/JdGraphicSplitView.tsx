@@ -37,10 +37,12 @@ import { JdGraphicDeletePanelModal } from './JdGraphicDeletePanelModal';
 import { JdGraphicLeftPane } from './JdGraphicLeftPane';
 import { JdGraphicPromptWorkspaceCard } from './JdGraphicPromptWorkspaceCard';
 import {
-  JdGraphicRejectModal,
   type JdGraphicRejectConfirmPayload,
+  JdGraphicRejectModal,
 } from './JdGraphicRejectModal';
 import { JdGraphicRightPane } from './JdGraphicRightPane';
+import { JdPromptPreviewModal } from './JdPromptPreviewModal';
+import { JdVisualAssetLibraryDrawer } from './JdVisualAssetLibraryDrawer';
 import {
   cleanFilterSummaryText,
   cleanMultiviewSummary,
@@ -54,9 +56,7 @@ import {
   resolvePanelIndex,
   shouldIgnoreAuditHotkey,
 } from './jdGraphicSplitHelpers';
-import { JdPromptPreviewModal } from './JdPromptPreviewModal';
 import { buildCleanJdSpecRows } from './jdSkuSpecCleaner';
-import { JdVisualAssetLibraryDrawer } from './JdVisualAssetLibraryDrawer';
 
 const { Text } = Typography;
 
@@ -70,7 +70,7 @@ export {
 };
 
 export interface JdSalvageResolvedPayload {
-  action: 'salvaged' | 'abandoned';
+  action: 'salvaged' | 'abandoned' | 'multiview_accepted';
   skuId: number;
   keptCount?: number;
   item?: JdSkuPoolItem;
@@ -161,6 +161,7 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
   const [filtering, setFiltering] = useState(false);
   const [savingFilter, setSavingFilter] = useState(false);
   const [generatingMultiview, setGeneratingMultiview] = useState(false);
+  const [acceptingMultiview, setAcceptingMultiview] = useState(false);
   const [generatingPost, setGeneratingPost] = useState(false);
   const [deletingMediaKey, setDeletingMediaKey] = useState('');
   const [deletePanelModal, setDeletePanelModal] =
@@ -594,6 +595,43 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
     }
   };
 
+  const handleAcceptMultiview = async () => {
+    if (!sku?.id || acceptingMultiview) return;
+    setAcceptingMultiview(true);
+    try {
+      const res = await jdApi.acceptJdSkuMultiview(sku.id);
+      void Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: ['jd-graphic-preview-prompt', sku.id],
+        }),
+        queryClient.invalidateQueries({ queryKey: ['jd-graphic-skus'] }),
+        queryClient.invalidateQueries({
+          queryKey: ['jd-graphic-salvage-skus'],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ['jd-graphic-production-skus'],
+        }),
+        queryClient.invalidateQueries({ queryKey: ['jd-summary', 'graphic'] }),
+      ]);
+      if (onSalvageResolved) {
+        await onSalvageResolved({
+          action: 'multiview_accepted',
+          skuId: sku.id,
+          item: res.detail?.item,
+        });
+      } else {
+        message.success('已采用该多视图并放行返回制作池');
+        onSkuChange?.(res.detail?.item);
+      }
+    } catch (e: unknown) {
+      message.error(
+        e instanceof Error ? e.message : '采用多视图返回制作池失败',
+      );
+    } finally {
+      setAcceptingMultiview(false);
+    }
+  };
+
   const handleGenerateAutoPost = async () => {
     if (!sku?.id) return;
     setGeneratingPost(true);
@@ -742,7 +780,11 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
   };
 
   const handleConfirmDeletePanel = async () => {
-    if (!deletePanelModal || !activePost?.id || !deletePanelModal.target.mediaFile) {
+    if (
+      !deletePanelModal ||
+      !activePost?.id ||
+      !deletePanelModal.target.mediaFile
+    ) {
       return;
     }
     if (finishedImages.length <= 3) {
@@ -907,7 +949,9 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
             borderRadius: 8,
             fontWeight: 500,
           }}
-          onClick={() => void handleInlineAudit('approved', undefined, 'normal')}
+          onClick={() =>
+            void handleInlineAudit('approved', undefined, 'normal')
+          }
         >
           {activePost.auditStatus === 'approved' ? '已通过' : '通过'}
         </Button>
@@ -924,7 +968,9 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
             variant="solid"
             icon={<DeleteOutlined />}
             loading={deletingSalvageSku}
-            disabled={savingFilter || uploadingSalvage || Boolean(transitioning)}
+            disabled={
+              savingFilter || uploadingSalvage || Boolean(transitioning)
+            }
             onClick={handleAbandonSalvageSku}
             style={{
               minWidth: 104,
@@ -957,6 +1003,68 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
         >
           确认回捞入制作池 ({salvageSelectedUrls.length})
         </Button>
+      </Space>
+    ) : editableImages && sku?.id && mvFailed ? (
+      <Space size={10}>
+        {access.canDeleteData && (
+          <Button
+            color="red"
+            variant="solid"
+            icon={<DeleteOutlined />}
+            loading={deletingSalvageSku}
+            disabled={
+              generatingMultiview || acceptingMultiview || Boolean(transitioning)
+            }
+            onClick={handleAbandonSalvageSku}
+            style={{
+              minWidth: 104,
+              height: 36,
+              borderRadius: 8,
+              fontWeight: 500,
+            }}
+          >
+            放弃删除
+          </Button>
+        )}
+        {multiview?.url ? (
+          <Button
+            color="green"
+            variant="solid"
+            icon={<CheckOutlined />}
+            loading={acceptingMultiview}
+            disabled={
+              deletingSalvageSku || generatingMultiview || Boolean(transitioning)
+            }
+            onClick={() => void handleAcceptMultiview()}
+            style={{
+              minWidth: 172,
+              height: 36,
+              borderRadius: 8,
+              fontWeight: 500,
+            }}
+          >
+            能用 · 采用返回制作池
+          </Button>
+        ) : (
+          <Button
+            type="primary"
+            loading={generatingMultiview}
+            disabled={
+              totalRawImages === 0 ||
+              deletingSalvageSku ||
+              Boolean(transitioning)
+            }
+            onClick={() => void handleGenerateMultiview()}
+            style={{
+              minWidth: 148,
+              height: 36,
+              borderRadius: 8,
+              fontWeight: 500,
+            }}
+          >
+            重新生成多视图
+          </Button>
+        )}
       </Space>
     ) : (
       inlineAuditFooter
@@ -1073,7 +1181,12 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
             color="red"
             variant="solid"
             disabled={auditingPost || activePost.auditStatus === 'rejected'}
-            style={{ minWidth: 86, height: 34, borderRadius: 8, fontWeight: 500 }}
+            style={{
+              minWidth: 86,
+              height: 34,
+              borderRadius: 8,
+              fontWeight: 500,
+            }}
             onClick={() => setRejectModalOpen(true)}
           >
             {activePost.auditStatus === 'rejected' ? '已驳回' : '驳回'}
@@ -1084,8 +1197,15 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
             variant="solid"
             loading={auditingPost}
             disabled={activePost.auditStatus === 'approved'}
-            style={{ minWidth: 86, height: 34, borderRadius: 8, fontWeight: 500 }}
-            onClick={() => void handleInlineAudit('approved', undefined, 'normal')}
+            style={{
+              minWidth: 86,
+              height: 34,
+              borderRadius: 8,
+              fontWeight: 500,
+            }}
+            onClick={() =>
+              void handleInlineAudit('approved', undefined, 'normal')
+            }
           >
             {activePost.auditStatus === 'approved' ? '已通过' : '通过'}
           </Button>
@@ -1106,7 +1226,9 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
           boxShadow: isDesktopSplit
             ? '0 -4px 14px rgba(15, 23, 42, 0.04)'
             : '0 6px 20px rgba(15, 23, 42, 0.08)',
-          ...(isDesktopSplit ? {} : { position: 'sticky', bottom: 8, zIndex: 20 }),
+          ...(isDesktopSplit
+            ? {}
+            : { position: 'sticky', bottom: 8, zIndex: 20 }),
         }}
       >
         {resolvedAuditDecisionBar}
@@ -1329,9 +1451,11 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
           mvGenerating={mvGenerating}
           mvFailed={mvFailed}
           generatingMultiview={generatingMultiview}
+          acceptingMultiview={acceptingMultiview}
           generatingPost={generatingPost}
           cleanMvSummary={cleanMvSummary}
           onGenerateMultiview={() => void handleGenerateMultiview()}
+          onAcceptMultiview={() => void handleAcceptMultiview()}
           activePostId={activePost?.id}
           activeRecipeSlot={activeRecipeSlot}
           envMode={envMode}
@@ -1351,7 +1475,9 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
           auditMode={auditMode}
           editableCopy={editableCopy}
           rightColStyle={
-            auditMode && isDesktopSplit ? { height: '100%', minHeight: 0 } : undefined
+            auditMode && isDesktopSplit
+              ? { height: '100%', minHeight: 0 }
+              : undefined
           }
           rightScrollStyle={
             auditMode && isDesktopSplit
@@ -1456,7 +1582,7 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
               }
               postMode={postGenMode}
               envMode={envMode}
-              multiviewUrl={sku.multiview?.url}
+              multiviewUrl={mvReady ? sku.multiview?.url : undefined}
               cleanTraceMode
               orchestrateTriggered={isRecipeOrchestrated}
               onTriggerOrchestrate={handleTriggerOrchestrate}
@@ -1469,7 +1595,7 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
         open={promptPreviewOpen}
         skuId={sku?.id}
         skuName={displayTitle}
-        multiviewUrl={sku?.multiview?.url}
+        multiviewUrl={mvReady ? sku?.multiview?.url : undefined}
         slotIndex={selectedSlot}
         mode={postGenMode}
         onModeChange={handlePostGenModeChange}

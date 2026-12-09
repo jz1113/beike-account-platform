@@ -11,11 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -381,6 +383,7 @@ func (s *Server) listJdSkusByBiz(w http.ResponseWriter, r *http.Request, bizType
 	for i := range items {
 		items[i].AutoProducing = s.isJdSkuAutoProducing(items[i])
 	}
+	s.enrichFailedMultiviewPreviewURLs(items)
 	s.enqueueJdSkuListPrewarm(items)
 
 	writeOK(w, map[string]any{
@@ -471,6 +474,7 @@ func (s *Server) getJdSkuDetailByBiz(w http.ResponseWriter, r *http.Request, biz
 		return
 	}
 	res.Item.AutoProducing = s.isJdSkuAutoProducing(*res.Item)
+	s.enrichOneFailedMultiviewPreviewURL(res.Item)
 	s.enqueueJdSkuDetailPrewarm(res)
 	writeOK(w, res)
 }
@@ -696,9 +700,10 @@ func (s *Server) deleteJdSkuByBiz(w http.ResponseWriter, r *http.Request, bizTyp
 }
 
 type jdParsedSkuRow struct {
-	Item       model.JdSkuPoolItem
-	RawMax     int
-	MaxChanged bool
+	Item                model.JdSkuPoolItem
+	RawMax              int
+	MaxChanged          bool
+	IsExplicitShortfall bool
 }
 
 type jdImportPreviewRow struct {
@@ -715,45 +720,185 @@ type jdImportPreviewRow struct {
 	ForbiddenRisk string `json:"forbiddenRisk"`
 }
 
-func parseJdSkuRows(rows [][]string) ([]jdParsedSkuRow, int) {
-	if len(rows) == 0 {
-		return nil, 0
+var jdShortfallDigitsRe = regexp.MustCompile(`-?\d+`)
+
+// parseJdCountCell 解析分配表中的条数/缺口单元格，支持整数、浮点（"3.0"）、全角数字及短带单位文本（如 "3条"、"缺2篇"），同时防止误把长 SKU 编号当成条数。
+func parseJdCountCell(raw string) (int, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
 	}
+	var normBuf strings.Builder
+	normBuf.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r >= '０' && r <= '９':
+			normBuf.WriteRune('0' + (r - '０'))
+		case r == '－':
+			normBuf.WriteRune('-')
+		default:
+			normBuf.WriteRune(r)
+		}
+	}
+	s = strings.TrimSpace(normBuf.String())
+	if n, err := strconv.Atoi(s); err == nil {
+		return n, true
+	}
+	if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && math.Abs(f) <= 100000 {
+		return int(math.Round(f)), true
+	}
+	low := strings.ToLower(s)
+	if len(s) <= 32 && !strings.Contains(low, "http") {
+		matches := jdShortfallDigitsRe.FindAllString(s, -1)
+		if len(matches) == 1 {
+			m := matches[0]
+			digitsOnly := strings.TrimPrefix(m, "-")
+			if len(digitsOnly) > 0 && len(digitsOnly) <= 4 {
+				if n, err := strconv.Atoi(m); err == nil {
+					return n, true
+				}
+			}
+		}
+	}
+	return 0, false
+}
+
+func isExcludedJdQuotaHeader(hl string) bool {
+	for _, kw := range []string{
+		"主图", "图片", "参数", "过审", "优质", "驳回", "失败",
+		"价格", "金额", "字数", "阅读", "点击", "互动", "曝光",
+		"天数", "时间", "日期", "排名", "编号", "编码", "url",
+		"链接", "状态", "规格", "品牌", "店铺", "sku",
+	} {
+		if strings.Contains(hl, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isJdProducedHeader(hl string) bool {
+	for _, kw := range []string{
+		"已制作", "已产出", "已生产", "已生成", "已提报",
+		"已发布", "已完成", "已有", "已投", "produced_count",
+	} {
+		if strings.Contains(hl, kw) {
+			return true
+		}
+	}
+	return hl == "produced"
+}
+
+func isJdShortfallHeader(hl string) bool {
+	for _, kw := range []string{
+		"缺", "差额", "待补", "需补", "补量",
+		"待制作", "待生产", "待生成", "待产",
+		"需制作", "需生产", "需生成", "剩余",
+		"shortfall", "missing", "remaining", "need_count", "gap",
+	} {
+		if strings.Contains(hl, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isJdMaxQuotaHeader(hl string) bool {
+	for _, kw := range []string{
+		"最大", "可制作", "可制数", "可生产", "可生成",
+		"可提报", "可投", "配额", "分配数", "分配条",
+		"分配篇", "目标", "需求", "上限", "篇数",
+		"条数", "数量", "max_count", "maxcount", "quota",
+	} {
+		if strings.Contains(hl, kw) {
+			return true
+		}
+	}
+	return hl == "count"
+}
+
+func parseJdSkuRows(rows [][]string) ([]jdParsedSkuRow, int) {
+	out, skipped, _ := parseJdSkuRowsWithStats(rows, 1)
+	return out, skipped
+}
+
+func parseJdSkuRowsWithStats(rows [][]string, defaultMax int) ([]jdParsedSkuRow, int, int) {
+	if len(rows) == 0 {
+		return nil, 0, 0
+	}
+	if defaultMax <= 0 {
+		defaultMax = 1
+	}
+	defaultMax = store.ClampJdMaxCount(defaultMax)
+
 	startIdx := 0
-	colCatL1, colCatL2, colCatL3, colSku, colName, colMax, colDate, colSource := 0, 1, 2, 3, 4, -1, -1, -1
+	hCatL1, hCatL2, hCatL3, hSku, hName := -1, -1, -1, -1, -1
+	hShortfall, hMax, hProduced, hDate, hSource := -1, -1, -1, -1, -1
 	header := rows[0]
 	hasHeader := false
 	for idx, h := range header {
 		hl := strings.TrimSpace(strings.ToLower(h))
+		if hl == "" {
+			continue
+		}
 		switch {
-		case strings.Contains(hl, "一级"):
-			colCatL1 = idx
+		case strings.Contains(hl, "一级") || strings.Contains(hl, "first_cate") || strings.Contains(hl, "cat_l1") || hl == "cate1":
+			hCatL1 = idx
 			hasHeader = true
-		case strings.Contains(hl, "二级"):
-			colCatL2 = idx
+		case strings.Contains(hl, "二级") || strings.Contains(hl, "second_cate") || strings.Contains(hl, "cat_l2") || hl == "cate2":
+			hCatL2 = idx
 			hasHeader = true
-		case strings.Contains(hl, "三级"):
-			colCatL3 = idx
+		case strings.Contains(hl, "三级") || strings.Contains(hl, "third_cate") || strings.Contains(hl, "cat_l3") || hl == "cate3":
+			hCatL3 = idx
 			hasHeader = true
-		case strings.Contains(hl, "sku") && (strings.Contains(hl, "编") || strings.Contains(hl, "id") || hl == "sku"):
-			colSku = idx
+		case (strings.Contains(hl, "sku") && (strings.Contains(hl, "编") || strings.Contains(hl, "id") || strings.Contains(hl, "号") || strings.Contains(hl, "码") || hl == "sku")) || hl == "商品编号" || hl == "商品编码" || hl == "商品id":
+			hSku = idx
 			hasHeader = true
-		case strings.Contains(hl, "名称") || strings.Contains(hl, "商品") && !strings.Contains(hl, "分类") && !strings.Contains(hl, "sku"):
-			colName = idx
-			hasHeader = true
-		case strings.Contains(hl, "最大") || strings.Contains(hl, "可制作") || strings.Contains(hl, "数量") || strings.Contains(hl, "条数"):
-			colMax = idx
+		case hl == "sku_name" || hl == "skuname" || strings.Contains(hl, "名称") || strings.Contains(hl, "商品名") || strings.Contains(hl, "商品标题") ||
+			(strings.Contains(hl, "商品") && !strings.Contains(hl, "分类") && !strings.Contains(hl, "类目") && !strings.Contains(hl, "sku") && !strings.Contains(hl, "编") && !strings.Contains(hl, "id") && !strings.Contains(hl, "状态") && !strings.Contains(hl, "链接")):
+			hName = idx
 			hasHeader = true
 		case strings.Contains(hl, "归属日期") || strings.Contains(hl, "所属日期") || strings.Contains(hl, "分配日期") || hl == "日期":
-			colDate = idx
+			hDate = idx
 			hasHeader = true
 		case strings.Contains(hl, "来源表") || strings.Contains(hl, "来源文件"):
-			colSource = idx
+			hSource = idx
+			hasHeader = true
+		case !isExcludedJdQuotaHeader(hl) && isJdProducedHeader(hl):
+			if hProduced < 0 {
+				hProduced = idx
+			}
+			hasHeader = true
+		case !isExcludedJdQuotaHeader(hl) && isJdShortfallHeader(hl):
+			if hShortfall < 0 || strings.Contains(hl, "缺") {
+				hShortfall = idx
+			}
+			hasHeader = true
+		case !isExcludedJdQuotaHeader(hl) && isJdMaxQuotaHeader(hl):
+			if hMax < 0 {
+				hMax = idx
+			}
 			hasHeader = true
 		}
 	}
+
+	colCatL1, colCatL2, colCatL3, colSku, colName := 0, 1, 2, 3, 4
+	colShortfall, colMax, colProduced, colDate, colSource := -1, -1, -1, -1, -1
 	if hasHeader {
 		startIdx = 1
+		colCatL1, colCatL2, colCatL3, colSku, colName = hCatL1, hCatL2, hCatL3, hSku, hName
+		colShortfall, colMax, colProduced, colDate, colSource = hShortfall, hMax, hProduced, hDate, hSource
+		if colSku < 0 && len(header) >= 4 && colCatL1 != 3 && colCatL2 != 3 && colCatL3 != 3 && colName != 3 {
+			colSku = 3
+		}
+		if colShortfall < 0 && colMax < 0 && len(header) >= 6 &&
+			colCatL1 >= 0 && colCatL2 >= 0 && colSku >= 0 && colName >= 0 &&
+			colDate != 5 && colSource != 5 && colProduced != 5 {
+			hl5 := strings.TrimSpace(strings.ToLower(header[5]))
+			if !isExcludedJdQuotaHeader(hl5) {
+				colMax = 5
+			}
+		}
 	}
 
 	cell := func(row []string, idx int) string {
@@ -765,6 +910,7 @@ func parseJdSkuRows(rows [][]string) ([]jdParsedSkuRow, int) {
 
 	out := make([]jdParsedSkuRow, 0, len(rows))
 	skipped := 0
+	zeroShortfallSkipped := 0
 	seen := make(map[string]bool, len(rows))
 	for _, row := range rows[startIdx:] {
 		if len(row) == 0 {
@@ -780,11 +926,48 @@ func parseJdSkuRows(rows [][]string) ([]jdParsedSkuRow, int) {
 		if !hasNonEmptyCell {
 			continue
 		}
-		// 兼容仅粘贴 1~2 列（SKU[, 最大可制作]）、5 列（无数量列）或标准 6 列
-		rawSku := cell(row, colSku)
-		if !hasHeader && len(row) <= 3 {
-			rawSku = cell(row, 0)
+		// 兼容无表头：1~2 列（SKU[, 数量]）、3 列（SKU, 名称, 数量）、4 列（贝壳英文或三分类+SKU）、5 列、6+ 列
+		rCatL1, rCatL2, rCatL3 := cell(row, colCatL1), cell(row, colCatL2), cell(row, colCatL3)
+		rSkuIdx := colSku
+		rName := cell(row, colName)
+		effectiveColMax := colMax
+		if !hasHeader {
+			switch len(row) {
+			case 1, 2:
+				rSkuIdx = 0
+				rCatL1, rCatL2, rCatL3 = "", "", ""
+				rName = ""
+				if len(row) == 2 {
+					effectiveColMax = 1
+				}
+			case 3:
+				rSkuIdx = 0
+				rCatL1, rCatL2, rCatL3 = "", "", ""
+				rName = cell(row, 1)
+				effectiveColMax = 2
+			case 4:
+				if store.NormalizeJdSkuID(cell(row, 3)) != "" && store.NormalizeJdSkuID(cell(row, 0)) == "" {
+					// 贝壳英文 4 列顺序：sku_name, l1, l2, sku_id
+					rName = cell(row, 0)
+					rCatL1 = cell(row, 1)
+					rCatL2 = cell(row, 2)
+					rCatL3 = ""
+					rSkuIdx = 3
+				} else if store.NormalizeJdSkuID(cell(row, 2)) != "" {
+					rCatL1 = cell(row, 0)
+					rCatL2 = cell(row, 1)
+					rCatL3 = ""
+					rSkuIdx = 2
+					rName = cell(row, 3)
+				}
+			default:
+				if effectiveColMax < 0 && len(row) >= 6 {
+					effectiveColMax = 5
+				}
+			}
 		}
+
+		rawSku := cell(row, rSkuIdx)
 		sku := store.NormalizeJdSkuID(rawSku)
 		if sku == "" {
 			skipped++
@@ -801,53 +984,74 @@ func parseJdSkuRows(rows [][]string) ([]jdParsedSkuRow, int) {
 		}
 		seen[dedupKey] = true
 
-		rawMax := 1
+		rawMax := defaultMax
 		hasExplicitMax := false
-		effectiveColMax := colMax
-		if !hasHeader && effectiveColMax < 0 && len(row) >= 6 {
-			effectiveColMax = 5
-		}
-		rawMaxText := cell(row, effectiveColMax)
-		if !hasHeader && len(row) == 2 {
-			rawMaxText = cell(row, 1)
-		}
-		name := cell(row, colName)
-		if !hasHeader && len(row) == 3 {
-			name = cell(row, 1)
-			rawMaxText = cell(row, 2)
-		}
-		if rawMaxText != "" {
-			if n, err := strconv.Atoi(rawMaxText); err == nil {
-				rawMax = n
-				hasExplicitMax = true
+		isExplicitShortfall := false
+		explicitZero := false
+
+		if colShortfall >= 0 {
+			if sfVal, ok := parseJdCountCell(cell(row, colShortfall)); ok {
+				if sfVal <= 0 {
+					explicitZero = true
+				} else {
+					rawMax = sfVal
+					hasExplicitMax = true
+					isExplicitShortfall = true
+				}
 			}
 		}
-		clamped := store.ClampJdMaxCount(rawMax)
-		catL1 := cell(row, colCatL1)
-		catL2 := cell(row, colCatL2)
-		catL3 := cell(row, colCatL3)
-		if !hasHeader && len(row) <= 3 {
-			catL1, catL2, catL3 = "", "", ""
+		if !explicitZero && !hasExplicitMax && effectiveColMax >= 0 {
+			if mVal, ok := parseJdCountCell(cell(row, effectiveColMax)); ok {
+				if colProduced >= 0 {
+					if pVal, pOK := parseJdCountCell(cell(row, colProduced)); pOK && pVal >= 0 {
+						diff := mVal - pVal
+						if diff <= 0 {
+							explicitZero = true
+						} else {
+							rawMax = diff
+							hasExplicitMax = true
+						}
+					} else if mVal <= 0 {
+						explicitZero = true
+					} else {
+						rawMax = mVal
+						hasExplicitMax = true
+					}
+				} else if mVal <= 0 {
+					explicitZero = true
+				} else {
+					rawMax = mVal
+					hasExplicitMax = true
+				}
+			}
 		}
+		if explicitZero {
+			skipped++
+			zeroShortfallSkipped++
+			continue
+		}
+
+		clamped := store.ClampJdMaxCount(rawMax)
 		rowSource := cell(row, colSource)
 		out = append(out, jdParsedSkuRow{
 			Item: model.JdSkuPoolItem{
 				SkuID:         sku,
-				SkuName:       name,
-				CatL1:         catL1,
-				CatL2:         catL2,
-				CatL3:         catL3,
+				SkuName:       rName,
+				CatL1:         rCatL1,
+				CatL2:         rCatL2,
+				CatL3:         rCatL3,
 				MaxCount:      clamped,
 				AssignDate:    rowAssignDate,
 				SourceSheet:   rowSource,
 				ProductURL:    store.DefaultJdProductURL(sku),
-				ForbiddenRisk: store.DetectJdForbiddenRisk(catL1, catL2, catL3, name),
+				ForbiddenRisk: store.DetectJdForbiddenRisk(rCatL1, rCatL2, rCatL3, rName),
 			},
-			RawMax:     rawMax,
-			MaxChanged: hasExplicitMax && rawMax != clamped,
+			RawMax:              rawMax,
+			MaxChanged:          hasExplicitMax && rawMax != clamped,
+			IsExplicitShortfall: isExplicitShortfall,
 		})
 	}
-	return out, skipped
+	return out, skipped, zeroShortfallSkipped
 }
 
 func (s *Server) handleImportJdSkus(w http.ResponseWriter, r *http.Request) {
@@ -865,6 +1069,12 @@ func (s *Server) importJdSkusByBiz(w http.ResponseWriter, r *http.Request, bizTy
 	rawAssignDate := strings.TrimSpace(r.URL.Query().Get("assignDate"))
 	explicitAssignDate := rawAssignDate != ""
 	sourceSheet := strings.TrimSpace(r.URL.Query().Get("sourceSheet"))
+	defaultMaxCount := 0
+	if rawDef := strings.TrimSpace(r.URL.Query().Get("defaultMaxCount")); rawDef != "" {
+		if n, err := strconv.Atoi(rawDef); err == nil && n > 0 {
+			defaultMaxCount = store.ClampJdMaxCount(n)
+		}
+	}
 	var rows [][]string
 	var directItems []model.JdSkuPoolItem
 
@@ -883,6 +1093,11 @@ func (s *Server) importJdSkusByBiz(w http.ResponseWriter, r *http.Request, bizTy
 		}
 		if v := strings.TrimSpace(r.FormValue("sourceSheet")); v != "" {
 			sourceSheet = v
+		}
+		if v := strings.TrimSpace(r.FormValue("defaultMaxCount")); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				defaultMaxCount = store.ClampJdMaxCount(n)
+			}
 		}
 		file, hdr, err := r.FormFile("file")
 		if err != nil {
@@ -955,11 +1170,12 @@ func (s *Server) importJdSkusByBiz(w http.ResponseWriter, r *http.Request, bizTy
 		}
 	} else {
 		var req struct {
-			RawText     string                `json:"rawText"`
-			Items       []model.JdSkuPoolItem `json:"items"`
-			DryRun      bool                  `json:"dryRun"`
-			AssignDate  string                `json:"assignDate"`
-			SourceSheet string                `json:"sourceSheet"`
+			RawText         string                `json:"rawText"`
+			Items           []model.JdSkuPoolItem `json:"items"`
+			DryRun          bool                  `json:"dryRun"`
+			AssignDate      string                `json:"assignDate"`
+			SourceSheet     string                `json:"sourceSheet"`
+			DefaultMaxCount int                   `json:"defaultMaxCount"`
 		}
 		if err := decodeJSON(r, &req); err != nil {
 			writeErr(w, http.StatusBadRequest, "参数解析失败")
@@ -974,6 +1190,9 @@ func (s *Server) importJdSkusByBiz(w http.ResponseWriter, r *http.Request, bizTy
 		}
 		if strings.TrimSpace(req.SourceSheet) != "" {
 			sourceSheet = strings.TrimSpace(req.SourceSheet)
+		}
+		if req.DefaultMaxCount > 0 {
+			defaultMaxCount = store.ClampJdMaxCount(req.DefaultMaxCount)
 		}
 		if sourceSheet == "" {
 			sourceSheet = "粘贴文本导表"
@@ -1002,9 +1221,13 @@ func (s *Server) importJdSkusByBiz(w http.ResponseWriter, r *http.Request, bizTy
 	}
 
 	assignDate := store.NormalizeJdAssignDate(rawAssignDate)
+	if defaultMaxCount <= 0 {
+		defaultMaxCount = 1
+	}
 
 	var parsedRows []jdParsedSkuRow
 	skipped := 0
+	zeroShortfallSkipped := 0
 	if len(directItems) > 0 {
 		for _, it := range directItems {
 			sku := store.NormalizeJdSkuID(it.SkuID)
@@ -1014,7 +1237,7 @@ func (s *Server) importJdSkusByBiz(w http.ResponseWriter, r *http.Request, bizTy
 			}
 			rawMax := it.MaxCount
 			if rawMax <= 0 {
-				rawMax = 1
+				rawMax = defaultMaxCount
 			}
 			clamped := store.ClampJdMaxCount(rawMax)
 			it.SkuID = sku
@@ -1035,35 +1258,75 @@ func (s *Server) importJdSkusByBiz(w http.ResponseWriter, r *http.Request, bizTy
 			})
 		}
 	} else {
-		parsedRows, skipped = parseJdSkuRows(rows)
+		parsedRows, skipped, zeroShortfallSkipped = parseJdSkuRowsWithStats(rows, defaultMaxCount)
 	}
 
 	if len(parsedRows) == 0 {
+		if zeroShortfallSkipped > 0 {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("表格中 %d 条 SKU 缺口均为 0 条，无需导入或生成", zeroShortfallSkipped))
+			return
+		}
 		writeErr(w, http.StatusBadRequest, "未解析到有效 SKU 行，请确认包含「商品sku编号」列")
 		return
+	}
+
+	minDate, maxDate := "", ""
+	for i := range parsedRows {
+		if explicitAssignDate || strings.TrimSpace(parsedRows[i].Item.AssignDate) == "" {
+			parsedRows[i].Item.AssignDate = assignDate
+		} else {
+			parsedRows[i].Item.AssignDate = store.NormalizeJdAssignDate(parsedRows[i].Item.AssignDate)
+		}
+		if parsedRows[i].Item.SourceSheet == "" {
+			parsedRows[i].Item.SourceSheet = sourceSheet
+		}
+		d := parsedRows[i].Item.AssignDate
+		if minDate == "" || d < minDate {
+			minDate = d
+		}
+		if maxDate == "" || d > maxDate {
+			maxDate = d
+		}
+	}
+
+	existingByKey := make(map[string]model.JdSkuPoolItem)
+	if existingList, err := s.store.ListJdSkuPoolRangeByBiz(bizType, orgID, "", minDate, maxDate, "", "", "", "", "", "", "", 0); err == nil {
+		for _, ex := range existingList {
+			k := store.NormalizeJdAssignDate(ex.AssignDate) + ":" + store.NormalizeJdSkuID(ex.SkuID)
+			if _, exists := existingByKey[k]; !exists {
+				existingByKey[k] = ex
+			}
+		}
 	}
 
 	clampedCount := 0
 	riskCount := 0
 	totalSlots := 0
 	itemsToSave := make([]model.JdSkuPoolItem, 0, len(parsedRows))
-	for _, pr := range parsedRows {
-		if explicitAssignDate || strings.TrimSpace(pr.Item.AssignDate) == "" {
-			pr.Item.AssignDate = assignDate
-		} else {
-			pr.Item.AssignDate = store.NormalizeJdAssignDate(pr.Item.AssignDate)
+	for i := range parsedRows {
+		k := parsedRows[i].Item.AssignDate + ":" + parsedRows[i].Item.SkuID
+		if ex, exists := existingByKey[k]; exists {
+			activeProduced := ex.ApprovedCount + ex.PendingCount
+			if activeProduced > 0 {
+				if parsedRows[i].IsExplicitShortfall {
+					desired := activeProduced + parsedRows[i].RawMax
+					clamped := store.ClampJdMaxCount(desired)
+					parsedRows[i].RawMax = desired
+					parsedRows[i].Item.MaxCount = clamped
+					parsedRows[i].MaxChanged = desired != clamped
+				} else if activeProduced > parsedRows[i].Item.MaxCount {
+					parsedRows[i].Item.MaxCount = store.ClampJdMaxCount(activeProduced)
+				}
+			}
 		}
-		if pr.Item.SourceSheet == "" {
-			pr.Item.SourceSheet = sourceSheet
-		}
-		if pr.MaxChanged {
+		if parsedRows[i].MaxChanged {
 			clampedCount++
 		}
-		if pr.Item.ForbiddenRisk != "" {
+		if parsedRows[i].Item.ForbiddenRisk != "" {
 			riskCount++
 		}
-		totalSlots += pr.Item.MaxCount
-		itemsToSave = append(itemsToSave, pr.Item)
+		totalSlots += parsedRows[i].Item.MaxCount
+		itemsToSave = append(itemsToSave, parsedRows[i].Item)
 	}
 
 	schedCfg, _ := s.store.GetJdScheduleConfig()
@@ -1082,17 +1345,12 @@ func (s *Server) importJdSkusByBiz(w http.ResponseWriter, r *http.Request, bizTy
 	coord := store.ComputeJdThreeDayNode(assignDate, anchor)
 
 	if dryRun {
-		existingMap := make(map[string]bool)
-		if existingList, err := s.store.ListJdSkuPoolRangeByBiz(bizType, orgID, assignDate, "", "", "", "", "", "", "", "", "", 0); err == nil {
-			for _, ex := range existingList {
-				existingMap[ex.SkuID] = true
-			}
-		}
 		willCreate, willUpdate := 0, 0
 		preview := make([]jdImportPreviewRow, 0, 50)
 		for idx, pr := range parsedRows {
 			action := "create"
-			if existingMap[pr.Item.SkuID] {
+			k := pr.Item.AssignDate + ":" + pr.Item.SkuID
+			if _, exists := existingByKey[k]; exists {
 				action = "update"
 				willUpdate++
 			} else {
@@ -1115,22 +1373,23 @@ func (s *Server) importJdSkusByBiz(w http.ResponseWriter, r *http.Request, bizTy
 			}
 		}
 		writeOK(w, map[string]any{
-			"dryRun":       true,
-			"assignDate":   assignDate,
-			"sourceSheet":  sourceSheet,
-			"nodeKey":      coord.NodeKey,
-			"nodeIndex":    coord.NodeIndex,
-			"nodeLabel":    coord.NodeLabel,
-			"nodeRange":    coord.NodeRange,
-			"dayInNode":    coord.DayInNode,
-			"totalRows":    len(parsedRows),
-			"willCreate":   willCreate,
-			"willUpdate":   willUpdate,
-			"skipped":      skipped,
-			"clampedCount": clampedCount,
-			"riskCount":    riskCount,
-			"totalSlots":   totalSlots,
-			"preview":      preview,
+			"dryRun":               true,
+			"assignDate":           assignDate,
+			"sourceSheet":          sourceSheet,
+			"nodeKey":              coord.NodeKey,
+			"nodeIndex":            coord.NodeIndex,
+			"nodeLabel":            coord.NodeLabel,
+			"nodeRange":            coord.NodeRange,
+			"dayInNode":            coord.DayInNode,
+			"totalRows":            len(parsedRows),
+			"willCreate":           willCreate,
+			"willUpdate":           willUpdate,
+			"skipped":              skipped,
+			"zeroShortfallSkipped": zeroShortfallSkipped,
+			"clampedCount":         clampedCount,
+			"riskCount":            riskCount,
+			"totalSlots":           totalSlots,
+			"preview":              preview,
 		})
 		return
 	}
@@ -1140,7 +1399,7 @@ func (s *Server) importJdSkusByBiz(w http.ResponseWriter, r *http.Request, bizTy
 		writeErr(w, http.StatusBadRequest, "导入 SKU 池失败: "+err.Error())
 		return
 	}
-	s.store.RecordBizLog(projectKey, orgID, orgName, uid, actorName, "批量导入每日SKU表", fmt.Sprintf("日期=%s (%s·D%d) 新增 %d · 更新 %d", assignDate, coord.NodeLabel, coord.DayInNode, created, updated), sourceSheet)
+	s.store.RecordBizLog(projectKey, orgID, orgName, uid, actorName, "批量导入每日SKU表", fmt.Sprintf("日期=%s (%s·D%d) 新增 %d · 更新 %d · 合计槽位 %d", assignDate, coord.NodeLabel, coord.DayInNode, created, updated, totalSlots), sourceSheet)
 
 	// 导入图文或视频表格后自动触发后台采集（已配置万邦凭据时生效；若正在采集中则登记待补采）
 	autoCollectStarted := false
@@ -1159,22 +1418,56 @@ func (s *Server) importJdSkusByBiz(w http.ResponseWriter, r *http.Request, bizTy
 		}
 	}
 
+	// 已采集就绪的存量 SKU 在二次导表扩容缺口后，自动排入后台按缺口补齐生成
+	autoProduceEnqueued := 0
+	if (bizType == "graphic" || bizType == "video") && created+updated > 0 && s.jdAutoProduceActive.Load() {
+		importedKeys := make(map[string]bool, len(itemsToSave))
+		for _, it := range itemsToSave {
+			importedKeys[store.NormalizeJdAssignDate(it.AssignDate)+":"+store.NormalizeJdSkuID(it.SkuID)] = true
+		}
+		if refreshedList, lErr := s.store.ListJdSkuPoolRangeByBiz(bizType, orgID, "", minDate, maxDate, "", "", "", "", "", "", "", 0); lErr == nil {
+			clientIP := extractClientIP(r)
+			for _, it := range refreshedList {
+				k := store.NormalizeJdAssignDate(it.AssignDate) + ":" + store.NormalizeJdSkuID(it.SkuID)
+				if !importedKeys[k] {
+					continue
+				}
+				ready := (it.CollectStatus == "success" || it.CollectStatus == "manual") &&
+					!store.IsJdSkuManualSalvage(it) &&
+					hasJdSkuUsableImage(&it)
+				if !ready {
+					continue
+				}
+				activeProduced := it.ApprovedCount + it.PendingCount
+				targetSlots := store.ClampJdMaxCount(it.MaxCount)
+				if activeProduced < targetSlots || it.RejectedCount > 0 {
+					itCopy := it
+					if s.enqueueJdAutoProduce(&itCopy, uid, orgID, orgName, actorName, clientIP, isSupplier) {
+						autoProduceEnqueued++
+					}
+				}
+			}
+		}
+	}
+
 	writeOK(w, map[string]any{
-		"created":            created,
-		"updated":            updated,
-		"skipped":            skipped,
-		"total":              created + updated,
-		"clampedCount":       clampedCount,
-		"riskCount":          riskCount,
-		"totalSlots":         totalSlots,
-		"assignDate":         assignDate,
-		"sourceSheet":        sourceSheet,
-		"nodeKey":            coord.NodeKey,
-		"nodeIndex":          coord.NodeIndex,
-		"nodeLabel":          coord.NodeLabel,
-		"nodeRange":          coord.NodeRange,
-		"dayInNode":          coord.DayInNode,
-		"autoCollectStarted": autoCollectStarted,
+		"created":              created,
+		"updated":              updated,
+		"skipped":              skipped,
+		"zeroShortfallSkipped": zeroShortfallSkipped,
+		"total":                created + updated,
+		"clampedCount":         clampedCount,
+		"riskCount":            riskCount,
+		"totalSlots":           totalSlots,
+		"assignDate":           assignDate,
+		"sourceSheet":          sourceSheet,
+		"nodeKey":              coord.NodeKey,
+		"nodeIndex":            coord.NodeIndex,
+		"nodeLabel":            coord.NodeLabel,
+		"nodeRange":            coord.NodeRange,
+		"dayInNode":            coord.DayInNode,
+		"autoCollectStarted":   autoCollectStarted,
+		"autoProduceEnqueued":  autoProduceEnqueued,
 	})
 }
 
@@ -1602,9 +1895,11 @@ func newJdHTTPTransport() *http.Transport {
 	return tr
 }
 
+var jdDefaultImageHTTPTransport = newJdHTTPTransport()
+
 var jdImageHTTPClient = &http.Client{
 	Timeout:   30 * time.Second,
-	Transport: newJdHTTPTransport(),
+	Transport: jdDefaultImageHTTPTransport,
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 5 {
 			return errors.New("图片请求重定向次数过多")
@@ -1617,6 +1912,122 @@ var jdImageHTTPClient = &http.Client{
 		}
 		return nil
 	},
+}
+
+func newJdGeneratedImageHTTPTransport() *http.Transport {
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	dialer := &net.Dialer{
+		Timeout:   15 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	tr.Proxy = jdProxyFunc
+	tr.DialContext = dialer.DialContext
+	tr.ForceAttemptHTTP2 = false
+	tr.TLSNextProto = make(map[string]func(authority string, c *tls.Conn) http.RoundTripper)
+	if tr.TLSClientConfig != nil {
+		cfg := tr.TLSClientConfig.Clone()
+		cfg.NextProtos = []string{"http/1.1"}
+		tr.TLSClientConfig = cfg
+	} else {
+		tr.TLSClientConfig = &tls.Config{
+			NextProtos: []string{"http/1.1"},
+		}
+	}
+	tr.MaxIdleConns = 64
+	tr.MaxIdleConnsPerHost = 16
+	tr.IdleConnTimeout = 90 * time.Second
+	tr.TLSHandshakeTimeout = 25 * time.Second
+	tr.ResponseHeaderTimeout = 60 * time.Second
+	return tr
+}
+
+var (
+	jdGeneratedImageTransport   = newJdGeneratedImageHTTPTransport()
+	jdGeneratedImageDownloadSem = make(chan struct{}, 8)
+)
+
+// doJdGeneratedImageDownload 为 50 并发 4K AI 成图下载提供 8 路并发上限、长超时及瞬断自动退避重试，并兼容测试 mock Transport。
+func doJdGeneratedImageDownload(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
+	if err := ValidateSafeExternalEndpoint(rawURL, false); err != nil {
+		return nil, fmt.Errorf("结果图 URL 安全校验失败：%w", err)
+	}
+	if maxBytes <= 0 {
+		maxBytes = 64 << 20
+	}
+	var transport http.RoundTripper = jdGeneratedImageTransport
+	if jdImageHTTPClient.Transport != nil && jdImageHTTPClient.Transport != jdDefaultImageHTTPTransport {
+		transport = jdImageHTTPClient.Transport
+	}
+	client := &http.Client{
+		Timeout:       180 * time.Second,
+		Transport:     transport,
+		CheckRedirect: jdImageHTTPClient.CheckRedirect,
+	}
+
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		var (
+			bodyBytes []byte
+			retryable bool
+			callErr   error
+		)
+		func() {
+			select {
+			case jdGeneratedImageDownloadSem <- struct{}{}:
+				defer func() { <-jdGeneratedImageDownloadSem }()
+			case <-ctx.Done():
+				callErr = ctx.Err()
+				return
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+			if err != nil {
+				callErr = err
+				return
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				callErr = err
+				retryable = ctx.Err() == nil
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode >= 400 {
+				callErr = fmt.Errorf("下载结果图失败：HTTP %d", resp.StatusCode)
+				retryable = resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError
+				return
+			}
+			b, rErr := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+			if rErr != nil {
+				callErr = rErr
+				retryable = ctx.Err() == nil
+				return
+			}
+			bodyBytes = b
+		}()
+
+		if callErr == nil {
+			return bodyBytes, nil
+		}
+		lastErr = callErr
+		if !retryable || ctx.Err() != nil || attempt >= 2 {
+			break
+		}
+		backoff := time.Duration(attempt+1) * 1500 * time.Millisecond
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(backoff):
+		}
+	}
+	return nil, lastErr
 }
 
 type jdProxyMemEntry struct {
@@ -2444,6 +2855,18 @@ func (s *Server) handleJdProxyImage(w http.ResponseWriter, r *http.Request) {
 		rawURL = "https:" + rawURL
 	}
 	preferThumb := strings.TrimSpace(r.URL.Query().Get("thumb")) == "1"
+	// 优先命中本机 2.7GB 视觉资产 SSD 副本 + 内存缩略图 LRU，避免回源北京 TOS 实时转码（TTFB 从 1.2s+ 降至 <10ms）
+	if s != nil && s.store != nil {
+		if asset, aErr := s.store.GetJdVisualAssetByFileURL(rawURL); aErr == nil && asset != nil {
+			localPath := s.resolveVisualAssetCachePath(*asset)
+			if localPath != "" {
+				if st, sErr := os.Stat(localPath); sErr == nil && !st.IsDir() {
+					serveLocalJdImageWithMemThumb(w, r, localPath, st, preferThumb, "LOCAL")
+					return
+				}
+			}
+		}
+	}
 	etag := `"` + jdProxyCacheKey(rawURL, preferThumb) + `"`
 
 	body, ct, cacheState, code, errMsg := loadJdProxyImageCachedOrFetch(context.Background(), rawURL, preferThumb)
@@ -2956,7 +3379,7 @@ func (s *Server) handleServeJdSkuRefImage(w http.ResponseWriter, r *http.Request
 			}
 		}
 		// 若本地多视图或参考图已被 LRU/瘦身清理且库内记录了云端 URL，302 重定向到对象存储/CDN
-		if strings.HasPrefix(safeName, "multiview_") && item.Multiview != nil && isHTTPURL(item.Multiview.URL) {
+		if strings.HasPrefix(safeName, "multiview_") && !strings.HasPrefix(safeName, "multiview_failed_") && item.Multiview != nil && isHTTPURL(item.Multiview.URL) {
 			http.Redirect(w, r, item.Multiview.URL, http.StatusFound)
 			return
 		}

@@ -403,6 +403,19 @@ func TestComflyMultipartEditPlanAndMultipleImageFields(t *testing.T) {
 		t.Fatalf("Comfly Nano Banana 必须完整携带 4 张参考图，实际=%#v", nbPayload["image"])
 	}
 
+	// 验证 Nano Banana 3 在 Comfly 下的默认 2K/4K 档位路由与显式型号透传
+	nb3Payload, nb3URLs, _, nb3Multipart := buildImageRequestPlan(comflySite, "openai_relay", "gemini-nano-banana-3", "gemini-nano-banana-3", "实景抓拍", "3:4", "4K", "", "high", nbRefs[:1], false)
+	if nb3Multipart || len(nb3URLs) == 0 || nb3URLs[0] != "https://ai.comfly.org/v1/images/generations?async=true" {
+		t.Fatalf("Comfly Nano Banana 3 请求路径或格式异常: multipart=%v urls=%v", nb3Multipart, nb3URLs)
+	}
+	if nb3Payload["model"] != "gemini-nano-banana-3-4k" || nb3Payload["image_size"] != "4K" || nb3Payload["aspect_ratio"] != "3:4" {
+		t.Fatalf("Comfly Nano Banana 3 4K 路由参数异常: %+v", nb3Payload)
+	}
+	nb32kPayload, _, _, _ := buildImageRequestPlan(comflySite, "openai_relay", "gemini-nano-banana-3-2k", "gemini-nano-banana-3-2k", "实景抓拍", "3:4", "4K", "", "high", nbRefs[:1], false)
+	if nb32kPayload["model"] != "gemini-nano-banana-3-2k" || nb32kPayload["image_size"] != "2K" {
+		t.Fatalf("Comfly Nano Banana 3 2K 型号应锁定 2K 分辨率: %+v", nb32kPayload)
+	}
+
 	var imgBuf bytes.Buffer
 	cv := image.NewRGBA(image.Rect(0, 0, 16, 16))
 	for y := 0; y < 16; y++ {
@@ -545,7 +558,12 @@ func TestEnsureOfficialVendorSitesCoversAllCatalogModels(t *testing.T) {
 		t.Fatalf("ListAiModels failed: %v", err)
 	}
 	for _, item := range catalog {
-		if !covered[strings.ToLower(strings.TrimSpace(item.ModelID))] {
+		normID := strings.ToLower(strings.TrimSpace(item.ModelID))
+		// moss-image-sft 与 flux.2-klein-4b 为纯 AutoDL 云卡自建开源权重模型（由 EnsureMiniMaxH3DefaultSite 承接），无商业 SaaS 官方直连站点
+		if normID == "moss-image-sft" || normID == "flux.2-klein-4b" {
+			continue
+		}
+		if !covered[normID] {
 			t.Fatalf("内置模型 %s (%s) 未被任何官方站点覆盖", item.ModelID, item.Vendor)
 		}
 	}

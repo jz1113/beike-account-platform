@@ -189,10 +189,7 @@ export const AiCloudStoragePanel: React.FC = () => {
         (values.materialsPrefix || 'canvas-materials/').trim(),
       ],
       ['storage_jd_prefix', (values.jdPrefix || '产出图文内容/').trim()],
-      [
-        'storage_jd_assets_prefix',
-        (values.jdAssetsPrefix || '资产库/').trim(),
-      ],
+      ['storage_jd_assets_prefix', (values.jdAssetsPrefix || '资产库/').trim()],
       ['storage_zone', (values.zone || 'z2').trim()],
       ['storage_enabled', String(Boolean(values.enabled))],
     ];

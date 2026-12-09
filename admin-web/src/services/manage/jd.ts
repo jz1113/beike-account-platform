@@ -68,12 +68,24 @@ export interface BuildJdImageUrlOptions {
 }
 
 const DIRECT_CLOUD_STORAGE_SUFFIXES = [
+  '.volces.com',
   '.volccdn.com',
   '.aliyuncs.com',
   '.qiniucdn.com',
   '.clouddn.com',
   '.qiniup.com',
 ];
+
+function isVolcCdnRasterUrl(parsed: URL): boolean {
+  const host = parsed.hostname.toLowerCase();
+  const isCdnHost = host === 'volccdn.com' || host.endsWith('.volccdn.com');
+  return isCdnHost && /\.(?:jpe?g|png|webp)$/i.test(parsed.pathname);
+}
+
+function isVolcTosOriginUrl(parsed: URL): boolean {
+  const host = parsed.hostname.toLowerCase();
+  return host === 'volces.com' || host.endsWith('.volces.com');
+}
 
 function isDirectCloudStorageUrl(parsed: URL): boolean {
   const host = parsed.hostname.toLowerCase();
@@ -111,7 +123,15 @@ export function buildJdImageUrl(
   const url = (rawUrl || '').trim();
   if (!url) return '';
   if (url.startsWith('blob:') || url.startsWith('data:')) return url;
-  if (url.startsWith('/api/')) return buildAuthedDownloadUrl(url);
+  if (url.startsWith('/api/')) {
+    const withThumb =
+      options?.thumb &&
+      url.startsWith('/api/jd/graphic/visual-assets/files/') &&
+      !/[?&]thumb=/.test(url)
+        ? `${url}${url.includes('?') ? '&' : '?'}thumb=1`
+        : url;
+    return buildAuthedDownloadUrl(withThumb);
+  }
   if (
     url.startsWith('//') ||
     url.startsWith('http://') ||
@@ -131,7 +151,19 @@ export function buildJdImageUrl(
       ) {
         return normalized;
       }
-      if (isDirectCloudStorageUrl(parsed)) {
+      // 无 CDN 的直连 .volces.com 源站缩略图统一走本机热缓存通道 (/api/jd/proxy-image?thumb=1)，避开源站实时转码慢响应
+      if (!(options?.thumb && isVolcTosOriginUrl(parsed)) && isDirectCloudStorageUrl(parsed)) {
+        if (
+          options?.thumb &&
+          isVolcCdnRasterUrl(parsed) &&
+          !parsed.searchParams.has('x-tos-process')
+        ) {
+          parsed.searchParams.set(
+            'x-tos-process',
+            'image/resize,w_480/quality,q_75/format,webp',
+          );
+          return parsed.toString();
+        }
         return normalized;
       }
     } catch {
@@ -529,6 +561,17 @@ export const jdApi = {
         data: payload || { labelMode: 'none', keepWearer: false },
       }),
     ),
+  acceptJdSkuMultiview: (id: number) =>
+    unwrap(
+      request<
+        ApiRes<{
+          multiview: JdSkuMultiview;
+          detail?: JdSkuPoolDetailResponse;
+        }>
+      >(`/api/jd/graphic/skus/${id}/multiview/accept`, {
+        method: 'POST',
+      }),
+    ),
   getJdMultiviewPlan: (params?: {
     categoryLevel?: 'cat_l2' | 'cat_l3' | 'all' | string;
     perCategoryLimit?: number;
@@ -670,12 +713,17 @@ export const jdApi = {
     productMode?: string;
     enabled?: string | boolean;
     posePool?: string;
+    poseCategory?: string;
     sceneUsage?: string;
+    carrierType?: string;
     spaceEnv?: string;
     seasonTag?: string;
     assetStatus?: string;
     usageFilter?: string;
+    sortBy?: string;
     keyword?: string;
+    page?: number;
+    pageSize?: number;
   }) =>
     unwrap(
       request<ApiRes<JdVisualAssetListResponse>>(
@@ -1061,6 +1109,14 @@ export const jdApi = {
         data: payload || { labelMode: 'none' },
       }),
     ),
+  acceptJdVideoSkuMultiview: (id: number) =>
+    unwrap(
+      request<
+        ApiRes<{ multiview: JdSkuMultiview; detail?: JdSkuPoolDetailResponse }>
+      >(`/api/jd/video/skus/${id}/multiview/accept`, {
+        method: 'POST',
+      }),
+    ),
   getJdVideoMultiviewJob: () =>
     unwrap(
       request<ApiRes<JdMultiviewJobStatus>>('/api/jd/video/skus/multiview-job'),
@@ -1209,15 +1265,24 @@ export const jdApi = {
     },
     filename: string,
   ) => downloadPostBlob(`/api/jd/${bizType}/export.xlsx`, params, filename),
-  enqueueJdGraphicAutoProduce: (ids: number[]) =>
+  enqueueJdGraphicAutoProduce: (
+    ids: number[],
+    stage?: 'multiview' | 'post' | 'all',
+  ) =>
     unwrap(
-      request<ApiRes<{ enqueued: number; alreadyRunning: number; total: number }>>(
-        '/api/jd/graphic/skus/auto-produce',
-        {
-          method: 'POST',
-          data: { ids },
-        },
-      ),
+      request<
+        ApiRes<{
+          enqueued: number;
+          alreadyRunning: number;
+          skippedReady?: number;
+          skippedNoMultiview?: number;
+          total: number;
+          stage?: string;
+        }>
+      >('/api/jd/graphic/skus/auto-produce', {
+        method: 'POST',
+        data: { ids, ...(stage ? { stage } : {}) },
+      }),
     ),
   stopJdGraphicAutoProduce: () =>
     unwrap(
@@ -1228,15 +1293,24 @@ export const jdApi = {
         },
       ),
     ),
-  enqueueJdVideoAutoProduce: (ids: number[]) =>
+  enqueueJdVideoAutoProduce: (
+    ids: number[],
+    stage?: 'multiview' | 'post' | 'all',
+  ) =>
     unwrap(
-      request<ApiRes<{ enqueued: number; alreadyRunning: number; total: number }>>(
-        '/api/jd/video/skus/auto-produce',
-        {
-          method: 'POST',
-          data: { ids },
-        },
-      ),
+      request<
+        ApiRes<{
+          enqueued: number;
+          alreadyRunning: number;
+          skippedReady?: number;
+          skippedNoMultiview?: number;
+          total: number;
+          stage?: string;
+        }>
+      >('/api/jd/video/skus/auto-produce', {
+        method: 'POST',
+        data: { ids, ...(stage ? { stage } : {}) },
+      }),
     ),
   stopJdVideoAutoProduce: () =>
     unwrap(

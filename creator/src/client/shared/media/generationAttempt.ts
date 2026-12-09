@@ -35,13 +35,27 @@ export function createGenerationAttemptId(prefix = 'hub-gen'): string {
   return `${prefix}-${randomId}`;
 }
 
+function isOversizedSelfHostSize(model: string, size?: string): boolean {
+  if (!/^(?:minimax-h3-image|h3-image|moss-image-sft|moss-image|moss|qwen-image-2[.-]1(?:-turbo)?|qwen21|flux\.?2-klein-4b|flux-klein-4b)$/i.test(model.trim())) {
+    return false;
+  }
+  const match = /^\s*(\d+)x(\d+)\s*$/i.exec(size || '');
+  if (!match) return false;
+  const w = Number(match[1]);
+  const h = Number(match[2]);
+  return Math.max(w, h) > 3840 || w * h > 8_294_400;
+}
+
 function normalizeRetriedImagePreset(attempt: GenerationTask) {
-  if (!isRetiredImageAspect(attempt.aspectRatio) && !isRetiredImageAspect(attempt.size)) return;
   if (attempt.mediaType ? attempt.mediaType !== 'image' : isDepthImageTask(attempt) || isGenerationVideoTask(attempt)) return;
-  const selection = attempt.modelRouteKey || attempt.model;
   const model = stripPlatformCloudPrefix(attempt.model) || attempt.model;
+  const retiredAspect = isRetiredImageAspect(attempt.aspectRatio) || isRetiredImageAspect(attempt.size);
+  const oversizedSelfHost = isOversizedSelfHostSize(model, attempt.size);
+  if (!retiredAspect && !oversizedSelfHost) return;
+  const selection = attempt.modelRouteKey || attempt.model;
   const caps = imageCapabilities(model, getModelCredentials(selection).protocol, getGatewayClientBaseUrl(selection));
-  const aspect = resolveImageAspect('3:4', caps);
+  const fallbackRatio = oversizedSelfHost ? (attempt.aspectRatio || '3:4') : '3:4';
+  const aspect = resolveImageAspect(fallbackRatio, caps);
   const tier = attempt.quality === 'high' || attempt.quality === 'low' || attempt.quality === '512px' ? attempt.quality : 'medium';
   attempt.quality = resolveImageOutputTier(tier, caps);
   const baseRatio = ALL_IMAGE_RATIO_ITEMS.find(item => item.id === aspect) ?? ALL_IMAGE_RATIO_ITEMS[0];

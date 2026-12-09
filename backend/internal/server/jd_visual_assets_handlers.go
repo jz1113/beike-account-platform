@@ -9,6 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	_ "image/png"
 	"io"
 	"io/fs"
 	"net/http"
@@ -19,6 +22,9 @@ import (
 	"strings"
 	"sync"
 
+	_ "golang.org/x/image/webp"
+	xdraw "golang.org/x/image/draw"
+	yuntuembed "beike.local/cloud/src/backend/embed"
 	"meituan-novel-backend/internal/model"
 	"meituan-novel-backend/internal/store"
 )
@@ -78,7 +84,12 @@ func inferBackPoseFromFields(explicit *bool, cameraAngle, headDirection, actionP
 // GET /api/jd/graphic/visual-assets
 func (s *Server) handleListJdVisualAssets(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	items, stats, err := s.store.ListJdVisualAssets(model.JdVisualAssetFilter{
+	page, _ := strconv.Atoi(strings.TrimSpace(q.Get("page")))
+	pageSize, _ := strconv.Atoi(firstVisualQueryParam(q, "pageSize", "page_size"))
+	if pageSize > 500 {
+		pageSize = 500
+	}
+	items, totalMatched, totalViews, stats, err := s.store.ListJdVisualAssetsPaged(model.JdVisualAssetFilter{
 		Kind:        strings.TrimSpace(q.Get("kind")),
 		CatL3:       strings.TrimSpace(q.Get("catL3")),
 		Slot:        strings.TrimSpace(q.Get("slot")),
@@ -93,22 +104,29 @@ func (s *Server) handleListJdVisualAssets(w http.ResponseWriter, r *http.Request
 		FocalLength: firstVisualQueryParam(q, "focalLength", "focal_length"),
 		HasBackPose: parseOptionalVisualBoolQuery(q, "hasBackPose", "has_back_pose"),
 		ProductMode: strings.TrimSpace(q.Get("productMode")),
-		Enabled:     parseOptionalVisualBoolQuery(q, "enabled"),
-		PosePool:    firstVisualQueryParam(q, "posePool", "pose_pool"),
-		SceneUsage:  firstVisualQueryParam(q, "sceneUsage", "scene_usage"),
-		SpaceEnv:    firstVisualQueryParam(q, "spaceEnv", "space_env"),
+		Enabled:      parseOptionalVisualBoolQuery(q, "enabled"),
+		PosePool:     firstVisualQueryParam(q, "posePool", "pose_pool"),
+		PoseCategory: firstVisualQueryParam(q, "poseCategory", "pose_category"),
+		SceneUsage:   firstVisualQueryParam(q, "sceneUsage", "scene_usage"),
+		CarrierType:  firstVisualQueryParam(q, "carrierType", "carrier_type"),
+		SpaceEnv:     firstVisualQueryParam(q, "spaceEnv", "space_env"),
 		SeasonTag:   firstVisualQueryParam(q, "seasonTag", "season_tag"),
 		AssetStatus: firstVisualQueryParam(q, "assetStatus", "asset_status"),
 		UsageFilter: firstVisualQueryParam(q, "usageFilter", "usage_filter"),
+		SortBy:      firstVisualQueryParam(q, "sortBy", "sort_by"),
 		Keyword:     strings.TrimSpace(q.Get("keyword")),
+		Page:        page,
+		PageSize:    pageSize,
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "查询视觉资产库失败："+err.Error())
 		return
 	}
 	writeOK(w, map[string]any{
-		"items": items,
-		"stats": stats,
+		"items":        items,
+		"stats":        stats,
+		"totalMatched": totalMatched,
+		"totalViews":   totalViews,
 	})
 }
 
@@ -573,6 +591,7 @@ func (s *Server) handleServeJdVisualAssetFile(w http.ResponseWriter, r *http.Req
 		writeErr(w, http.StatusBadRequest, "非法文件路径")
 		return
 	}
+	preferThumb := strings.TrimSpace(r.URL.Query().Get("thumb")) == "1"
 	st, err := os.Stat(fullPath)
 	if err != nil || st.IsDir() {
 		// 兼容存量/历史 .png URL 向瘦身 .jpg 文件平滑过渡
@@ -580,8 +599,7 @@ func (s *Server) handleServeJdVisualAssetFile(w http.ResponseWriter, r *http.Req
 			jpgCandidate := fullPath[:len(fullPath)-4] + ".jpg"
 			if jSt, jErr := os.Stat(jpgCandidate); jErr == nil && !jSt.IsDir() {
 				s.touchJdLocalAssetCache(jpgCandidate)
-				w.Header().Set("Cache-Control", "private, no-cache")
-				http.ServeFile(w, r, jpgCandidate)
+				serveLocalJdImageWithMemThumb(w, r, jpgCandidate, jSt, preferThumb, "")
 				return
 			}
 		}
@@ -594,8 +612,81 @@ func (s *Server) handleServeJdVisualAssetFile(w http.ResponseWriter, r *http.Req
 		return
 	}
 	s.touchJdLocalAssetCache(fullPath)
-	w.Header().Set("Cache-Control", "private, no-cache")
-	http.ServeFile(w, r, fullPath)
+	serveLocalJdImageWithMemThumb(w, r, fullPath, st, preferThumb, "")
+}
+
+// serveLocalJdImageWithMemThumb 使用纯内存有界 LRU（零磁盘缓存目录）提供本地图片缩略图缩放与强缓存直出。
+func serveLocalJdImageWithMemThumb(w http.ResponseWriter, r *http.Request, fullPath string, st os.FileInfo, preferThumb bool, proxyCacheHeader string) {
+	etag := fmt.Sprintf(`"%x-%x-%t"`, st.ModTime().UnixNano(), st.Size(), preferThumb)
+	w.Header().Set("Cache-Control", "private, max-age=604800")
+	w.Header().Set("ETag", etag)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if strings.TrimSpace(r.Header.Get("If-None-Match")) == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if !preferThumb {
+		if proxyCacheHeader != "" {
+			w.Header().Set("X-Proxy-Cache", proxyCacheHeader)
+		}
+		http.ServeFile(w, r, fullPath)
+		return
+	}
+
+	cacheKey := fmt.Sprintf("local_thumb:%s:%d", fullPath, st.ModTime().UnixNano())
+	if body, ct, hit := getJdProxyMemCache(cacheKey); hit && len(body) > 0 {
+		if proxyCacheHeader != "" {
+			w.Header().Set("X-Proxy-Cache", proxyCacheHeader+"-HIT")
+		} else {
+			w.Header().Set("X-Thumb-Cache", "HIT")
+		}
+		w.Header().Set("Content-Type", ct)
+		_, _ = w.Write(body)
+		return
+	}
+
+	rawBytes, rErr := os.ReadFile(fullPath)
+	if rErr != nil || len(rawBytes) == 0 {
+		http.ServeFile(w, r, fullPath)
+		return
+	}
+	srcImg, _, dErr := image.Decode(bytes.NewReader(rawBytes))
+	if dErr != nil || srcImg == nil {
+		http.ServeFile(w, r, fullPath)
+		return
+	}
+	sb := srcImg.Bounds()
+	srcW, srcH := sb.Dx(), sb.Dy()
+	if srcW <= 0 || srcH <= 0 {
+		http.ServeFile(w, r, fullPath)
+		return
+	}
+	const maxThumbW = 480
+	var dstImg image.Image = srcImg
+	if srcW > maxThumbW {
+		dstW := maxThumbW
+		dstH := srcH * dstW / srcW
+		if dstH < 1 {
+			dstH = 1
+		}
+		rgba := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+		xdraw.ApproxBiLinear.Scale(rgba, rgba.Bounds(), srcImg, sb, xdraw.Over, nil)
+		dstImg = rgba
+	}
+	var outBuf bytes.Buffer
+	if eErr := jpeg.Encode(&outBuf, dstImg, &jpeg.Options{Quality: 80}); eErr != nil || outBuf.Len() == 0 {
+		http.ServeFile(w, r, fullPath)
+		return
+	}
+	thumbBytes := outBuf.Bytes()
+	putJdProxyMemCache(cacheKey, thumbBytes, "image/jpeg")
+	if proxyCacheHeader != "" {
+		w.Header().Set("X-Proxy-Cache", proxyCacheHeader+"-MISS")
+	} else {
+		w.Header().Set("X-Thumb-Cache", "MISS")
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	_, _ = w.Write(thumbBytes)
 }
 
 // safeExtractVisualAssetsZip 安全解压 .zip 资产包并拦截 Zip Slip 与异常大文件。
@@ -1081,6 +1172,19 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 	skipped := 0
 	usedPoseNames := make(map[string]string)
 
+	// 增量同步快路径：仅当原地直接导入（stageRoot == finalRoot）且 DB 中已记录同 UID 云端 URL 时复用，免去无改动文件的磁盘重拷与 JPEG 重编
+	var existingURLByUID map[string]string
+	var objCfgQuick yuntuembed.ObjectStorageConfig
+	var objQuickReady bool
+	var assetsPrefixQuick string
+	if stageRoot == finalRoot && s != nil && s.store != nil {
+		existingURLByUID = s.store.GetJdVisualAssetURLMapByUID()
+		var cfgOk bool
+		objCfgQuick, _, cfgOk, _ = s.ResolveEffectiveStorageConfig()
+		objQuickReady = cfgOk && objCfgQuick.Enabled
+		assetsPrefixQuick = s.ResolveEffectiveJdAssetsPrefix()
+	}
+
 	// 1. 解析 pose_singles
 	type rawPoseMeta struct {
 		ID                 string `json:"id"`
@@ -1242,10 +1346,20 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 			}
 		}
 		usedPoseNames[lowSafe] = uid
-		diskPath, cErr := copyVisualAssetToManagedDir(poseDstDir, safeName, srcImg)
-		if cErr != nil {
-			skipped++
-			continue
+		poseDstFull := filepath.Join(poseDstDir, safeName)
+		var diskPath string
+		if stageRoot == finalRoot && existingURLByUID != nil && existingURLByUID[uid] != "" {
+			if stExist, stErr := os.Stat(poseDstFull); stErr == nil && !stExist.IsDir() && stExist.Size() > 0 {
+				diskPath = poseDstFull
+			}
+		}
+		if diskPath == "" {
+			copiedPath, cErr := copyVisualAssetToManagedDir(poseDstDir, safeName, srcImg)
+			if cErr != nil {
+				skipped++
+				continue
+			}
+			diskPath = copiedPath
 		}
 		dstPath := finalStagePath(diskPath)
 		fileURL := buildVisualAssetFileURL(model.JdVisualAssetKindPoseSingle, safeName)
@@ -1290,7 +1404,9 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 		requiresSeating := p.RequiresSeating || placement == "wear_seat"
 		rawFamily := strings.TrimSpace(p.PoseFamily)
 		if strings.EqualFold(shotScale, "MACRO_DETAIL") && prodMode != "object" {
-			if strings.ContainsAny(joinedPoseText, "鞋靴足踝脚踝小腿") && !strings.ContainsAny(joinedPoseText, "上衣领口袖口门襟帽") {
+			if !strings.EqualFold(strings.TrimSpace(p.PoseCategory), "detail_closeup") &&
+				strings.ContainsAny(joinedPoseText, "鞋靴足踝脚踝小腿") &&
+				!strings.ContainsAny(joinedPoseText, "上衣领口袖口门襟帽") {
 				bodyZone = "footwear"
 				shotScale = "LOW_ANGLE_SHOE"
 				if strings.TrimSpace(p.PoseCategory) == "" || strings.EqualFold(p.PoseCategory, "human_upper") {
@@ -1299,7 +1415,7 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 				if strings.EqualFold(rawFamily, "") {
 					rawFamily = "walk_stride"
 				}
-			} else if strings.EqualFold(rawFamily, "walk_stride") || strings.EqualFold(rawFamily, "step_climb") {
+			} else if strings.EqualFold(rawFamily, "walk_stride") || strings.EqualFold(rawFamily, "step_climb") || strings.TrimSpace(rawFamily) == "" {
 				rawFamily = "touch_garment"
 			}
 		}
@@ -1353,7 +1469,7 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 			strictCatOnly = false
 			prodMode = "object"
 			bodyZone = "object"
-		} else if poseCategory == "handheld_closeup" || poseCategory == "still_layout" || poseCategory == "floor_layout" {
+		} else if (poseCategory == "handheld_closeup" || poseCategory == "still_layout" || poseCategory == "floor_layout") && catL3 != "" {
 			strictCatOnly = true
 		}
 		if poseCategory == "floor_layout" && placement == "" {
@@ -1488,6 +1604,7 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 			Gender:            strings.TrimSpace(p.Gender),
 			HasBackPose:       hasBack,
 			PosePool:          posePool,
+			PoseCategory:      poseCategory,
 			AssetStatus:       assetStatus,
 			AdjustNote:        strings.TrimSpace(p.AdjustNote),
 			PassCount:         p.PassCount,
@@ -1667,18 +1784,36 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 			envGreenRatio float64
 			hasEnvStats   bool
 		)
-		if slimPath, _, dh, gr, sErr := stageCompressedPhotoToManagedDir(targetDir, safeName, srcImg, true); sErr == nil {
-			dstPath = finalStagePath(slimPath)
-			envDHash = dh
-			envGreenRatio = gr
-			hasEnvStats = true
-		} else {
-			copiedPath, cErr := copyVisualAssetToManagedDir(targetDir, safeName, srcImg)
-			if cErr != nil {
-				skipped++
-				continue
+		if stageRoot == finalRoot && existingURLByUID != nil && objQuickReady && existingURLByUID[uid] != "" &&
+			strings.TrimSpace(e.DHash) != "" && e.GreenFoliageRatio != nil {
+			expectedJPG := replaceExtWithJPG(safeName)
+			expectedRel := expectedJPG
+			if safeGroupDir != "" {
+				expectedRel = safeGroupDir + "/" + expectedJPG
 			}
-			dstPath = finalStagePath(copiedPath)
+			expKey := buildDeterministicJdObjectKey(assetsPrefixQuick, resolveJdVisualAssetCloudFolder(model.JdVisualAssetKindEnvSheet), expectedRel)
+			expURL := strings.TrimSpace(yuntuembed.PermanentObjectURL(objCfgQuick, expKey))
+			if expURL != "" && existingURLByUID[uid] == expURL {
+				dstPath = filepath.Join(targetDir, expectedJPG)
+				envDHash = strings.TrimSpace(e.DHash)
+				envGreenRatio = *e.GreenFoliageRatio
+				hasEnvStats = true
+			}
+		}
+		if dstPath == "" {
+			if slimPath, _, dh, gr, sErr := stageCompressedPhotoToManagedDir(targetDir, safeName, srcImg, true); sErr == nil {
+				dstPath = finalStagePath(slimPath)
+				envDHash = dh
+				envGreenRatio = gr
+				hasEnvStats = true
+			} else {
+				copiedPath, cErr := copyVisualAssetToManagedDir(targetDir, safeName, srcImg)
+				if cErr != nil {
+					skipped++
+					continue
+				}
+				dstPath = finalStagePath(copiedPath)
+			}
 		}
 		stagedBase := filepath.Base(dstPath)
 		fileURL := buildVisualAssetGroupFileURL(model.JdVisualAssetKindEnvSheet, safeGroupDir, stagedBase)
@@ -1713,11 +1848,15 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 				sceneUsage = "human"
 			}
 		}
+		relEnvNorm := strings.ReplaceAll(firstNonEmptySkillText(e.FilePath, e.Path, e.ImagePath, srcImg), "\\", "/")
 		spaceEnv := strings.ToLower(strings.TrimSpace(e.SpaceEnv))
 		if spaceEnv != "indoor" && spaceEnv != "outdoor" {
-			if (e.IsIndoor != nil && *e.IsIndoor) || spaceType == "indoor" {
+			switch {
+			case (e.IsIndoor != nil && *e.IsIndoor) || spaceType == "indoor" || strings.Contains(relEnvNorm, "/室内/"):
 				spaceEnv = "indoor"
-			} else {
+			case strings.Contains(relEnvNorm, "/室外/"):
+				spaceEnv = "outdoor"
+			default:
 				spaceEnv = "outdoor"
 			}
 		}
@@ -1728,7 +1867,6 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 			seasonTag = "all_season"
 		}
 		carrierType := strings.ToLower(strings.TrimSpace(e.CarrierType))
-		relEnvNorm := strings.ReplaceAll(firstNonEmptySkillText(e.FilePath, e.Path, e.ImagePath, srcImg), "\\", "/")
 		if carrierType != "human_space" && carrierType != "tabletop" && carrierType != "handheld_bg" && carrierType != "floor_surface" {
 			switch {
 			case strings.Contains(relEnvNorm, "/桌面台面/"):
@@ -1862,6 +2000,7 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 			LightingTag:       lightingTag,
 			EnvVariant:        envVariant,
 			SceneUsage:        sceneUsage,
+			CarrierType:       carrierType,
 			SpaceEnv:          spaceEnv,
 			SeasonTag:         seasonTag,
 			AssetStatus:       envAssetStatus,
@@ -2325,10 +2464,14 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 		}
 	}
 
-	// 7. 若开启了平台对象存储，使用 8 并发池确定性上传至云端并回写永久 URL 与 object_key
+	// 7. 若开启了平台对象存储，使用 8 并发池确定性上传至云端并回写永久 URL 与 object_key（增量导入自动复用已有完全一致的云端 URL，秒级同步）
 	if s != nil && len(items) > 0 {
 		obj, _, configured, _ := s.ResolveEffectiveStorageConfig()
 		if configured && obj.Enabled {
+			assetsPrefix := s.ResolveEffectiveJdAssetsPrefix()
+			if existingURLByUID == nil && stageRoot == finalRoot && s.store != nil {
+				existingURLByUID = s.store.GetJdVisualAssetURLMapByUID()
+			}
 			var wg sync.WaitGroup
 			sem := make(chan struct{}, 8)
 			for idx := range items {
@@ -2364,6 +2507,28 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 						}
 						return
 					}
+					kindRoot := filepath.Clean(filepath.Join(finalRoot, it.AssetKind))
+					rel, relErr := filepath.Rel(kindRoot, filepath.Clean(it.FilePath))
+					if relErr != nil || strings.HasPrefix(rel, "..") {
+						rel = filepath.Base(it.FilePath)
+					}
+					expectedKey := buildDeterministicJdObjectKey(assetsPrefix, cloudFolder, filepath.ToSlash(rel))
+					expectedURL := strings.TrimSpace(yuntuembed.PermanentObjectURL(obj, expectedKey))
+					if existingURLByUID != nil && expectedURL != "" && existingURLByUID[it.AssetUID] == expectedURL {
+						it.FileURL = expectedURL
+						var meta map[string]any
+						if json.Unmarshal([]byte(it.MetaJSON), &meta) == nil && meta != nil {
+							meta["file_url"] = expectedURL
+							meta["object_key"] = expectedKey
+							if rule, ok := meta["rule"].(map[string]any); ok {
+								rule["file_url"] = expectedURL
+							}
+							if updatedMeta, mErr := json.Marshal(meta); mErr == nil {
+								it.MetaJSON = string(updatedMeta)
+							}
+						}
+						return
+					}
 					readPath := it.FilePath
 					if stageRoot != finalRoot {
 						if relDisk, relErr := filepath.Rel(finalRoot, filepath.Clean(it.FilePath)); relErr == nil && !strings.HasPrefix(relDisk, "..") {
@@ -2373,11 +2538,6 @@ func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, fin
 					raw, rErr := os.ReadFile(readPath)
 					if rErr != nil || len(raw) == 0 {
 						return
-					}
-					kindRoot := filepath.Clean(filepath.Join(finalRoot, it.AssetKind))
-					rel, relErr := filepath.Rel(kindRoot, filepath.Clean(it.FilePath))
-					if relErr != nil || strings.HasPrefix(rel, "..") {
-						rel = filepath.Base(it.FilePath)
 					}
 					ct := http.DetectContentType(raw)
 					finalURL, objKey, uploaded, uErr := s.uploadDeterministicJdObject(
@@ -2446,10 +2606,22 @@ func extractPoseSubdirFromRelPath(relNorm string) (poseCategory string, catDir s
 	}{
 		{"/手部特写/", "handheld_closeup"},
 		{"动作/手部特写/", "handheld_closeup"},
+		{"/静物平铺/", "still_layout"},
+		{"动作/静物平铺/", "still_layout"},
 		{"/静物构图/", "still_layout"},
 		{"动作/静物构图/", "still_layout"},
 		{"/地面构图/", "floor_layout"},
 		{"动作/地面构图/", "floor_layout"},
+		{"/人物全身/", "human_full"},
+		{"动作/人物全身/", "human_full"},
+		{"/人物坐姿/", "human_seated"},
+		{"动作/人物坐姿/", "human_seated"},
+		{"/人物上半身/", "human_upper"},
+		{"动作/人物上半身/", "human_upper"},
+		{"/细节展示/", "detail_closeup"},
+		{"动作/细节展示/", "detail_closeup"},
+		{"/人物下半身/", "footwear_legs"},
+		{"动作/人物下半身/", "footwear_legs"},
 	}
 	for _, a := range anchors {
 		if idx := strings.Index(relNorm, a.token); idx >= 0 {

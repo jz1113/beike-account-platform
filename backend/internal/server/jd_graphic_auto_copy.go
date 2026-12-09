@@ -942,14 +942,15 @@ func (s *Server) generateAndHealJdSeedCopy(
 	lintScript := s.findJdCopyLintScriptPath(copySkill)
 	var draft jdCopyDraftOutput
 	var lastReport *jdCopyLintReport
+	resolved := s.resolveJdGraphicAiConfig()
 	currentPrompt := baseUserPrompt
 	needFallbackModel := false
 
 	for attempt := 0; attempt <= 2; attempt++ {
 		callModel := copywritingModel
-		if attempt > 0 && needFallbackModel && !strings.EqualFold(callModel, "gemini-4-argon") && s.isJdAiModelReady("gemini-4-argon") {
-			// 若上一轮思考型模型因推理过长被截断返回空/非JSON且 gemini-4-argon 有可用站点，次轮自动切至非长思考 VLM 兜底直出 JSON
-			callModel = "gemini-4-argon"
+		if attempt > 0 && needFallbackModel && !strings.EqualFold(callModel, "glm-5.3-flash") && s.isJdAiModelReady("glm-5.3-flash") {
+			// 若上一轮模型返回空/非 JSON 且 glm-5.3-flash 有可用站点，次轮自动切至 glm-5.3-flash 兜底直出 JSON
+			callModel = "glm-5.3-flash"
 		}
 		resp, err := aigateway.InvokeMultimodalChat(ctx, s.store, aigateway.ChatInvokeRequest{
 			Model:        callModel,
@@ -957,6 +958,7 @@ func (s *Server) generateAndHealJdSeedCopy(
 			Prompt:       currentPrompt,
 			Images:       panelDataURIs,
 			MaxTokens:    12288,
+			SiteID:       resolved.CopywritingSiteID,
 			ScopeType:    "project",
 			ProjectKey:   "jd_graphic",
 			DisablePE:    true,

@@ -22,9 +22,9 @@ import {
   buildAssetVersionedUrl,
   type EditTagModalState,
   type EnvSceneGroupEntry,
-  POSE_POOL_OPTIONS,
+  POSE_CATEGORY_OPTIONS,
   parseViewIndexNumber,
-  SCENE_USAGE_OPTIONS,
+  SCENE_CARRIER_OPTIONS,
   SEASON_TAG_OPTIONS,
   SPACE_ENV_OPTIONS,
   stripEnvViewSuffix,
@@ -92,7 +92,8 @@ export const JdEnvGroupDetailModal: React.FC<JdEnvGroupDetailModalProps> = ({
         activeGroup ? (
           <Flex justify="space-between" align="center" wrap="wrap" gap={8}>
             <Text type="secondary" style={{ fontSize: 12 }}>
-              同组同质空镜每次生图无放回抽取 4 张不重复视角；组内启用不足 4 张时暂停入多视角池。
+              同组同质空镜每次生图无放回抽取 4 张不重复视角；组内启用不足 4
+              张时暂停入多视角池。
             </Text>
             <Space>
               {canAuditAssets && (
@@ -187,6 +188,25 @@ export const JdEnvGroupDetailModal: React.FC<JdEnvGroupDetailModalProps> = ({
                     >
                       {v.assetUid}
                     </Text>
+                    <Flex gap={4} align="center" wrap="wrap">
+                      <Tag
+                        color={(v.usageCount ?? 0) > 0 ? 'green' : 'default'}
+                        style={{ margin: 0, fontSize: 10.5 }}
+                      >
+                        已用 {v.usageCount ?? 0} 次
+                      </Tag>
+                      <Tag
+                        color={
+                          (v.rejectCount ?? 0) + (v.singleDeleteCount ?? 0) > 0
+                            ? 'error'
+                            : 'default'
+                        }
+                        style={{ margin: 0, fontSize: 10.5 }}
+                      >
+                        驳回 {(v.rejectCount ?? 0) + (v.singleDeleteCount ?? 0)}{' '}
+                        次
+                      </Tag>
+                    </Flex>
                     <Flex justify="space-between" align="center">
                       <Space size={4}>
                         <Switch
@@ -269,17 +289,23 @@ export const JdVisualAssetEditTagModal: React.FC<
           <>
             <div>
               <Text strong style={{ display: 'block', marginBottom: 6 }}>
-                场景用途（人物 / 静物）
+                场景载体（4 大外层目录）
               </Text>
               <Select
                 style={{ width: '100%' }}
-                value={editTagModal.sceneUsage}
+                value={editTagModal.carrierType}
                 onChange={(v) =>
                   setEditTagModal((prev) =>
-                    prev ? { ...prev, sceneUsage: v } : prev,
+                    prev
+                      ? {
+                          ...prev,
+                          carrierType: v,
+                          sceneUsage: v === 'human_space' ? 'human' : 'still',
+                        }
+                      : prev,
                   )
                 }
-                options={SCENE_USAGE_OPTIONS.filter((o) => o.value !== 'ALL')}
+                options={SCENE_CARRIER_OPTIONS.filter((o) => o.value !== 'ALL')}
               />
             </div>
             <div>
@@ -328,17 +354,17 @@ export const JdVisualAssetEditTagModal: React.FC<
         ) : (
           <div>
             <Text strong style={{ display: 'block', marginBottom: 6 }}>
-              所属极简动作池（5 选 1）
+              所属动作分类（7 选 1）
             </Text>
             <Select
               style={{ width: '100%' }}
-              value={editTagModal.posePool}
+              value={editTagModal.poseCategory}
               onChange={(v) =>
                 setEditTagModal((prev) =>
-                  prev ? { ...prev, posePool: v } : prev,
+                  prev ? { ...prev, poseCategory: v } : prev,
                 )
               }
-              options={POSE_POOL_OPTIONS.filter((o) => o.value !== 'ALL')}
+              options={POSE_CATEGORY_OPTIONS.filter((o) => o.value !== 'ALL')}
             />
           </div>
         )}
@@ -357,7 +383,10 @@ export const JdVisualAssetEditTagModal: React.FC<
             }
             options={[
               { label: '正常启用（参与自动生图调度）', value: 'active' },
-              { label: '待调整池（自动停用，待人工处理）', value: 'needs_adjust' },
+              {
+                label: '待调整池（自动停用，待人工处理）',
+                value: 'needs_adjust',
+              },
             ]}
           />
         </div>

@@ -21,6 +21,10 @@ import {
   type JdSalvageResolvedPayload,
 } from './JdGraphicSplitView';
 import { preloadJdPostImages, preloadJdSkuImages } from './JdSafeImage';
+import {
+  filterJdSalvageItemsBySource,
+  normalizeJdSalvageSourceFilter,
+} from './jdSalvageHelpers';
 
 const { Text } = Typography;
 
@@ -119,12 +123,34 @@ export const JdSkuDetailStudio: React.FC = () => {
   const scopeCatL2 = searchParams.get('catL2') || '';
   const scopeCatL3 = searchParams.get('catL3') || '';
   const scopeKeyword = searchParams.get('keyword') || '';
+  const scopeSource = normalizeJdSalvageSourceFilter(
+    searchParams.get('source'),
+  );
   const fromTab = searchParams.get('from');
+  const salvageBackRoute = useMemo(() => {
+    const qs = new URLSearchParams({ tab: 'salvage' });
+    if (scopeSource !== 'all') qs.set('source', scopeSource);
+    if (scopeStartDate) qs.set('startDate', scopeStartDate);
+    if (scopeEndDate) qs.set('endDate', scopeEndDate);
+    if (scopeCatL1 && scopeCatL1 !== 'ALL') qs.set('catL1', scopeCatL1);
+    if (scopeCatL2 && scopeCatL2 !== 'ALL') qs.set('catL2', scopeCatL2);
+    if (scopeCatL3 && scopeCatL3 !== 'ALL') qs.set('catL3', scopeCatL3);
+    if (scopeKeyword) qs.set('keyword', scopeKeyword);
+    return `/jd/graphic?${qs.toString()}`;
+  }, [
+    scopeSource,
+    scopeStartDate,
+    scopeEndDate,
+    scopeCatL1,
+    scopeCatL2,
+    scopeCatL3,
+    scopeKeyword,
+  ]);
   const backRoute =
     fromTab === 'production'
       ? '/jd/graphic?tab=production'
       : fromTab === 'salvage'
-        ? '/jd/graphic?tab=salvage'
+        ? salvageBackRoute
         : '/jd/graphic';
 
   const [advancingSalvage, setAdvancingSalvage] = useState(false);
@@ -155,7 +181,9 @@ export const JdSkuDetailStudio: React.FC = () => {
 
   const sku: JdSkuPoolItem | null = detailData?.item || null;
   const isSalvageContext = Boolean(
-    fromTab === 'salvage' || sku?.imageFilter?.status === 'manual_salvage',
+    fromTab === 'salvage' ||
+      sku?.imageFilter?.status === 'manual_salvage' ||
+      sku?.multiview?.status === 'failed',
   );
 
   const salvageListParams = useMemo(
@@ -189,7 +217,14 @@ export const JdSkuDetailStudio: React.FC = () => {
     placeholderData: keepPreviousData,
   });
 
-  const salvageItems = salvageQueueData?.items || [];
+  const salvageItems = useMemo(
+    () =>
+      filterJdSalvageItemsBySource(
+        salvageQueueData?.items || [],
+        scopeSource,
+      ),
+    [salvageQueueData?.items, scopeSource],
+  );
   const parsedRawId = Number(rawId);
   const isSwitchingSku =
     Boolean(rawId) &&
@@ -288,7 +323,7 @@ export const JdSkuDetailStudio: React.FC = () => {
   };
 
   const handleSalvageResolved = async (payload: JdSalvageResolvedPayload) => {
-    const prevItems = salvageQueueData?.items || [];
+    const prevItems = salvageItems;
     setAdvancingSalvage(true);
     let freshItems: JdSkuPoolItem[] = [];
     try {
@@ -297,7 +332,10 @@ export const JdSkuDetailStudio: React.FC = () => {
         ['jd-graphic-salvage-queue', salvageListParams],
         freshPool,
       );
-      freshItems = freshPool?.items || [];
+      freshItems = filterJdSalvageItemsBySource(
+        freshPool?.items || [],
+        scopeSource,
+      );
     } catch {
       freshItems = prevItems.filter((it) => it.id !== payload.skuId);
       queryClient.setQueryData(
@@ -310,6 +348,9 @@ export const JdSkuDetailStudio: React.FC = () => {
     void Promise.all([
       queryClient.invalidateQueries({ queryKey: ['jd-graphic-salvage-skus'] }),
       queryClient.invalidateQueries({ queryKey: ['jd-graphic-skus'] }),
+      queryClient.invalidateQueries({
+        queryKey: ['jd-graphic-production-skus'],
+      }),
       queryClient.invalidateQueries({ queryKey: ['jd-summary', 'graphic'] }),
     ]);
 
@@ -319,6 +360,8 @@ export const JdSkuDetailStudio: React.FC = () => {
         message.success(
           `回捞成功（保留 ${payload.keptCount || 1} 张可用图），已自动切换下一条`,
         );
+      } else if (payload.action === 'multiview_accepted') {
+        message.success('已采用多视图并返回制作池，已自动切换下一条');
       } else {
         message.success('已放弃删除该 SKU，已自动切换下一条待回捞商品');
       }
@@ -335,6 +378,8 @@ export const JdSkuDetailStudio: React.FC = () => {
       message.success(
         `回捞成功（保留 ${payload.keptCount || 1} 张可用图），当前待回捞商品已全部处理完毕`,
       );
+    } else if (payload.action === 'multiview_accepted') {
+      message.success('已采用多视图并返回制作池，当前待回捞商品已全部处理完毕');
     } else {
       message.success('已放弃删除该 SKU，当前待回捞商品已全部处理完毕');
     }

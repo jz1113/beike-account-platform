@@ -101,6 +101,12 @@ const AI_VENDOR_CATALOG: Record<string, AiVendorMeta> = {
     vendorLogo: '/manage/model-logos/flux.svg',
     sortRank: 150,
   },
+  openmoss: {
+    key: 'openmoss',
+    label: 'OpenMOSS',
+    vendorLogo: '/manage/model-logos/openmoss.svg',
+    sortRank: 155,
+  },
   midjourney: {
     key: 'midjourney',
     label: 'Midjourney',
@@ -219,6 +225,9 @@ function matchVendorKey(raw: string): string | null {
   }
   if (s.includes('flux')) {
     return 'flux';
+  }
+  if (s.includes('openmoss') || s.includes('moss')) {
+    return 'openmoss';
   }
   if (s.includes('midjourney') || s.includes('niji')) {
     return 'midjourney';

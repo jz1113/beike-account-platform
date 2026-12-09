@@ -54,8 +54,37 @@ import {
   AI_CAPABILITY_OPTIONS,
   AiCapabilityTags,
 } from '../components/useAiCenterScope';
+import {
+  getProjectDedicatedSites,
+  inferModelGroupFamily,
+  ProjectDedicatedTokensSummary,
+  type ProjectStageKey,
+  ProjectStageTokenSelector,
+  ProjectTokenModal,
+  type ProjectTokenModalTarget,
+  previewProjectModelRoute,
+  STAGE_SITE_FIELD_MAP,
+} from './ProjectStageTokenBar';
 
 const { Text } = Typography;
+
+const TOKEN_ISOLATION_OPTIONS: {
+  value: NonNullable<ProjectAiMediaConfig['tokenIsolationMode']>;
+  label: string;
+}[] = [
+  {
+    value: '',
+    label: '默认兼容（优先本项目专享令牌，未配时允许回退全局站点）',
+  },
+  {
+    value: 'fallback_same_group',
+    label: '柔性同组回退（优先本项目令牌；未覆盖模型仅回退显式白名单站点，禁通配）',
+  },
+  {
+    value: 'strict',
+    label: '严格项目隔离（仅允许本项目专属分组令牌，未覆盖直接阻断报错）',
+  },
+];
 
 interface CapabilityPreset {
   label: string;
@@ -134,6 +163,8 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
   const [draftCaps, setDraftCaps] = useState<AiCapabilityKey[]>([]);
   const [draftConfig, setDraftConfig] = useState<ProjectAiMediaConfig>({});
   const [draftRemark, setDraftRemark] = useState('');
+  const [tokenModalTarget, setTokenModalTarget] =
+    useState<ProjectTokenModalTarget | null>(null);
 
   const { data: projects = [], isLoading } = useQuery({
     queryKey: ['datacenter-ai-projects'],
@@ -143,6 +174,12 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
   const { data: allModels = [] } = useQuery({
     queryKey: ['datacenter-project-ai-models'],
     queryFn: () => platformApi.listAiModels(),
+    enabled: isPlatformAdmin,
+  });
+
+  const { data: allSites = [] } = useQuery({
+    queryKey: ['datacenter-project-ai-sites'],
+    queryFn: () => platformApi.listAiSites(),
     enabled: isPlatformAdmin,
   });
 
@@ -267,9 +304,17 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
     const defaultCopyModel = cur.copywritingModel || baseChat;
     const defaultPromptModel =
       row.projectKey === 'jd_graphic'
-        ? findModelById(chatModels, 'gemini-4-argon')?.modelId ||
-          'gemini-4-argon'
+        ? findModelById(chatModels, 'glm-5.3-flash')?.modelId || 'glm-5.3-flash'
         : defaultCopyModel;
+    const isJdMultiviewProject =
+      row.projectKey === 'jd_graphic' || row.projectKey === 'jd_video';
+    const defaultMultiviewModel =
+      findModelById(imageModels, 'gpt-image-2')?.modelId || 'gpt-image-2';
+    const defaultImageModel =
+      row.projectKey === 'jd_graphic'
+        ? findModelById(imageModels, 'gemini-nano-banana-2.1-4k')?.modelId ||
+          'gemini-nano-banana-2.1-4k'
+        : imgModel?.modelId || 'gpt-image-2';
 
     setEditingRow(row);
     setDraftEnabled(row.aiEnabled);
@@ -280,7 +325,10 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
       imageFilterModel: cur.imageFilterModel || defaultFilterModel,
       copywritingModel: defaultCopyModel,
       promptGenModel: cur.promptGenModel || defaultPromptModel,
-      imageModel: cur.imageModel || imgModel?.modelId || 'gpt-image-2',
+      multiviewModel: isJdMultiviewProject
+        ? cur.multiviewModel || defaultMultiviewModel
+        : cur.multiviewModel,
+      imageModel: cur.imageModel || defaultImageModel,
       imageResolution:
         cur.imageResolution && imgResOpts.includes(cur.imageResolution)
           ? cur.imageResolution
@@ -306,6 +354,14 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
       videoDuration: cur.videoDuration || vidDurMeta.defaultDuration || 5,
       videoAudio: cur.videoAudio ?? true,
       creativeStudioEnabled: cur.creativeStudioEnabled ?? true,
+      tokenIsolationMode: cur.tokenIsolationMode || '',
+      chatSiteId: cur.chatSiteId || 0,
+      imageFilterSiteId: cur.imageFilterSiteId || 0,
+      copywritingSiteId: cur.copywritingSiteId || 0,
+      promptGenSiteId: cur.promptGenSiteId || 0,
+      multiviewSiteId: cur.multiviewSiteId || 0,
+      imageSiteId: cur.imageSiteId || 0,
+      videoSiteId: cur.videoSiteId || 0,
     });
   };
 
@@ -368,7 +424,7 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
       if (r.projectKey === 'jd_graphic') {
         const filterId = cfg.imageFilterModel || 'glm-5.3-flash';
         const copyId = cfg.copywritingModel || cfg.chatModel || 'glm-5.3-flash';
-        const promptId = cfg.promptGenModel || 'gemini-4-argon';
+        const promptId = cfg.promptGenModel || 'glm-5.3-flash';
         const labelOf = (mId: string) =>
           findModelById(allModels, mId)?.displayName || mId;
         items.push(
@@ -418,6 +474,19 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
       const px =
         cfg.imageCustomSize || resolveImagePixelPreview(mId, res, ratio);
       const mLabel = findModelById(allModels, mId)?.displayName || mId;
+      if (r.projectKey === 'jd_graphic' || r.projectKey === 'jd_video') {
+        const mvId = cfg.multiviewModel || 'gpt-image-2';
+        const mvLabel = findModelById(allModels, mvId)?.displayName || mvId;
+        items.push(
+          <div key="multiview" style={{ fontSize: 12.5, lineHeight: '20px' }}>
+            <Text type="secondary">多视图：</Text>
+            <Tag color="cyan" style={{ marginInlineEnd: 4 }}>
+              {mvLabel}
+            </Tag>
+            <Text type="secondary">16:9</Text>
+          </div>,
+        );
+      }
       items.push(
         <div key="image" style={{ fontSize: 12.5, lineHeight: '20px' }}>
           <Text type="secondary">
@@ -492,6 +561,13 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
               <Text code style={{ fontSize: 11.5 }}>
                 {r.projectKey}
               </Text>
+              {isPlatformAdmin &&
+                getProjectDedicatedSites(allSites, r.projectKey).length > 0 && (
+                  <Tag color="success" style={{ margin: 0, fontSize: 11 }}>
+                    专享令牌{' '}
+                    {getProjectDedicatedSites(allSites, r.projectKey).length} 把
+                  </Tag>
+                )}
             </Space>
           </Flex>
         );
@@ -725,6 +801,223 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
   const isMagiSelected =
     (activeVidModel?.modelId || '').toLowerCase() === 'magi-2';
 
+  const refreshSitesAndProjects = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['datacenter-project-ai-sites'] }),
+      queryClient.invalidateQueries({ queryKey: ['datacenter-ai-projects'] }),
+      queryClient.invalidateQueries({ queryKey: ['tech-ai-sites'] }),
+    ]);
+  };
+
+  const handleSelectStageSiteId = async (
+    stageKey: ProjectStageKey,
+    modelId: string | undefined,
+    nextSiteId: number,
+  ) => {
+    const field = STAGE_SITE_FIELD_MAP[stageKey];
+    const nextConfig: ProjectAiMediaConfig = {
+      ...draftConfig,
+      [field]: nextSiteId,
+    };
+    setDraftConfig(nextConfig);
+
+    if (nextSiteId > 0 && modelId) {
+      const targetSite = allSites.find((s) => s.id === nextSiteId);
+      const alreadySupports = (targetSite?.supportedModels || []).some(
+        (m) => m.trim().toLowerCase() === modelId.trim().toLowerCase(),
+      );
+      if (targetSite && !alreadySupports) {
+        try {
+          await platformApi.saveAiSite({
+            id: targetSite.id,
+            name: targetSite.name,
+            baseUrl: targetSite.baseUrl,
+            protocolMode: targetSite.protocolMode,
+            region: targetSite.region,
+            scopeType: targetSite.scopeType || 'project',
+            projectKeys: targetSite.projectKeys || [],
+            groupName: targetSite.groupName || '',
+            lockModels: Boolean(targetSite.lockModels),
+            allowAnyModel: targetSite.allowAnyModel,
+            priority: targetSite.priority,
+            enabled: targetSite.enabled,
+            supportedModels: [...(targetSite.supportedModels || []), modelId],
+            modelMapping: targetSite.modelMapping,
+            source: targetSite.source,
+            remark: targetSite.remark,
+          });
+          await refreshSitesAndProjects();
+        } catch (err) {
+          message.error(
+            err instanceof Error ? err.message : '追加模型白名单失败',
+          );
+        }
+      }
+    }
+  };
+
+  const renderStageTokenBar = (
+    stageKey: ProjectStageKey,
+    modelId?: string,
+  ) => {
+    if (!isPlatformAdmin || !editingRow || !modelId) return null;
+    const field = STAGE_SITE_FIELD_MAP[stageKey];
+    return (
+      <ProjectStageTokenSelector
+        projectKey={editingRow.projectKey}
+        stageKey={stageKey}
+        modelId={modelId}
+        boundSiteId={draftConfig[field]}
+        isolationMode={draftConfig.tokenIsolationMode}
+        allSites={allSites}
+        allModels={allModels}
+        disabled={!draftEnabled}
+        onSelectSiteId={(sid) =>
+          handleSelectStageSiteId(stageKey, modelId, sid)
+        }
+        onOpenCreate={(sk, mid) =>
+          setTokenModalTarget({
+            mode: 'create',
+            projectKey: editingRow.projectKey,
+            projectLabel: editingRow.projectLabel,
+            stageKey: sk,
+            modelId: mid,
+          })
+        }
+        onOpenEdit={(site, sk, mid) =>
+          setTokenModalTarget({
+            mode: 'edit',
+            projectKey: editingRow.projectKey,
+            projectLabel: editingRow.projectLabel,
+            stageKey: sk,
+            modelId: mid,
+            site,
+          })
+        }
+      />
+    );
+  };
+
+  const draftGroupMixWarnings = useMemo(() => {
+    if (
+      !isPlatformAdmin ||
+      !editingRow ||
+      !draftEnabled ||
+      allSites.length === 0
+    ) {
+      return [];
+    }
+    const pk = editingRow.projectKey;
+    const stages: { label: string; modelId?: string; siteId?: number }[] = [];
+    const caps = new Set(draftCaps);
+    if (caps.has('multimodal')) {
+      if (pk === 'jd_graphic') {
+        stages.push(
+          {
+            label: '视觉选图',
+            modelId: draftConfig.imageFilterModel,
+            siteId: draftConfig.imageFilterSiteId,
+          },
+          {
+            label: '标题文案',
+            modelId: draftConfig.copywritingModel,
+            siteId: draftConfig.copywritingSiteId,
+          },
+          {
+            label: '提示词生成',
+            modelId: draftConfig.promptGenModel,
+            siteId: draftConfig.promptGenSiteId,
+          },
+        );
+      } else {
+        stages.push({
+          label: '对话模型',
+          modelId: draftConfig.chatModel,
+          siteId: draftConfig.chatSiteId,
+        });
+        if (pk === 'jd_video') {
+          stages.push({
+            label: '视觉选图',
+            modelId: draftConfig.imageFilterModel,
+            siteId: draftConfig.imageFilterSiteId,
+          });
+        }
+      }
+    }
+    if (caps.has('image')) {
+      if (pk === 'jd_graphic' || pk === 'jd_video') {
+        stages.push({
+          label: '16:9多视图',
+          modelId: draftConfig.multiviewModel,
+          siteId: draftConfig.multiviewSiteId,
+        });
+      }
+      stages.push({
+        label: '生图模型',
+        modelId: draftConfig.imageModel,
+        siteId: draftConfig.imageSiteId,
+      });
+    }
+    if (caps.has('video')) {
+      stages.push({
+        label: '视频模型',
+        modelId: draftConfig.videoModel,
+        siteId: draftConfig.videoSiteId,
+      });
+    }
+
+    const bySite = new Map<
+      number,
+      { siteName: string; families: Map<string, string[]> }
+    >();
+    for (const st of stages) {
+      if (!st.modelId) continue;
+      const route = previewProjectModelRoute(
+        allSites,
+        allModels,
+        st.modelId,
+        pk,
+        draftConfig.tokenIsolationMode,
+        st.siteId,
+      );
+      if (
+        !route?.site ||
+        (route.site.protocolMode || '').toLowerCase() === 'minimax_h3'
+      ) {
+        continue;
+      }
+      const fam = inferModelGroupFamily(st.modelId);
+      let entry = bySite.get(route.site.id);
+      if (!entry) {
+        entry = { siteName: route.site.name, families: new Map() };
+        bySite.set(route.site.id, entry);
+      }
+      const list = entry.families.get(fam) || [];
+      list.push(`${st.label}(${st.modelId})`);
+      entry.families.set(fam, list);
+    }
+
+    const warnings: string[] = [];
+    for (const [, entry] of bySite) {
+      if (entry.families.size <= 1) continue;
+      const desc = Array.from(entry.families.entries())
+        .map(([fam, items]) => `${fam.toUpperCase()}组[${items.join('、')}]`)
+        .join(' + ');
+      warnings.push(
+        `渠道「${entry.siteName}」当前混用了多个不同模型分组：${desc}。建议点击对应模型下方的「配专属令牌」按分组拆牌。`,
+      );
+    }
+    return warnings;
+  }, [
+    isPlatformAdmin,
+    editingRow,
+    draftEnabled,
+    allSites,
+    allModels,
+    draftCaps,
+    draftConfig,
+  ]);
+
   const panelContent = (
     <>
       <Card
@@ -913,6 +1206,110 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
               />
             </Flex>
 
+            {draftGroupMixWarnings.length > 0 && (
+              <Alert
+                type="warning"
+                showIcon
+                title="检测到跨模型分组共用同一把令牌（可能触发上游随机漂移分组）"
+                description={draftGroupMixWarnings.join('；')}
+              />
+            )}
+
+            <div>
+              <Text strong style={{ display: 'block', marginBottom: 6 }}>
+                项目令牌隔离策略
+              </Text>
+              <Select<NonNullable<ProjectAiMediaConfig['tokenIsolationMode']>>
+                style={{ width: '100%' }}
+                disabled={!draftEnabled}
+                value={draftConfig.tokenIsolationMode || ''}
+                onChange={(val) =>
+                  setDraftConfig((prev) => ({
+                    ...prev,
+                    tokenIsolationMode: val,
+                  }))
+                }
+                options={TOKEN_ISOLATION_OPTIONS}
+              />
+            </div>
+
+            {isPlatformAdmin && (
+              <ProjectDedicatedTokensSummary
+                projectKey={editingRow.projectKey}
+                projectLabel={editingRow.projectLabel}
+                allSites={allSites}
+                disabled={!draftEnabled}
+                onAddToken={() =>
+                  setTokenModalTarget({
+                    mode: 'create',
+                    projectKey: editingRow.projectKey,
+                    projectLabel: editingRow.projectLabel,
+                  })
+                }
+                onEditToken={(site) =>
+                  setTokenModalTarget({
+                    mode: 'edit',
+                    projectKey: editingRow.projectKey,
+                    projectLabel: editingRow.projectLabel,
+                    site,
+                  })
+                }
+                onProbeToken={async (site) => {
+                  const res = await platformApi.probeAiSite(site.id);
+                  if (res.status === 'ok') {
+                    message.success(res.message || '令牌连通正常');
+                  } else {
+                    message.warning(res.message || '探测异常');
+                  }
+                  await refreshSitesAndProjects();
+                }}
+                onDeleteToken={async (site) => {
+                  await platformApi.deleteAiSite(site.id);
+                  const cleanedConfig: ProjectAiMediaConfig = {
+                    ...draftConfig,
+                    chatSiteId:
+                      draftConfig.chatSiteId === site.id
+                        ? 0
+                        : draftConfig.chatSiteId,
+                    imageFilterSiteId:
+                      draftConfig.imageFilterSiteId === site.id
+                        ? 0
+                        : draftConfig.imageFilterSiteId,
+                    copywritingSiteId:
+                      draftConfig.copywritingSiteId === site.id
+                        ? 0
+                        : draftConfig.copywritingSiteId,
+                    promptGenSiteId:
+                      draftConfig.promptGenSiteId === site.id
+                        ? 0
+                        : draftConfig.promptGenSiteId,
+                    multiviewSiteId:
+                      draftConfig.multiviewSiteId === site.id
+                        ? 0
+                        : draftConfig.multiviewSiteId,
+                    imageSiteId:
+                      draftConfig.imageSiteId === site.id
+                        ? 0
+                        : draftConfig.imageSiteId,
+                    videoSiteId:
+                      draftConfig.videoSiteId === site.id
+                        ? 0
+                        : draftConfig.videoSiteId,
+                  };
+                  setDraftConfig(cleanedConfig);
+                  await handleSaveProject(
+                    editingRow,
+                    draftEnabled,
+                    draftCaps,
+                    draftRemark,
+                    cleanedConfig,
+                    '专属令牌已移除并更新项目绑定',
+                  );
+                  await refreshSitesAndProjects();
+                }}
+              />
+            )}
+
             <div>
               <Text strong style={{ display: 'block', marginBottom: 8 }}>
                 一键场景预设（自动填充能力与建议规格）
@@ -936,9 +1333,16 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
                           ? {
                               imageFilterModel: 'glm-5.3-flash',
                               copywritingModel: presetChat,
-                              promptGenModel: 'gemini-4-argon',
+                              promptGenModel: 'glm-5.3-flash',
+                              multiviewModel: 'gpt-image-2',
+                              imageModel: 'gemini-nano-banana-2.1-4k',
+                              imageResolution: '4K',
                             }
-                          : {}),
+                          : editingRow.projectKey === 'jd_video'
+                            ? {
+                                multiviewModel: 'gpt-image-2',
+                              }
+                            : {}),
                       }));
                       if (!draftRemark.trim()) {
                         setDraftRemark(preset.remarkHint);
@@ -1025,6 +1429,10 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
                           ),
                         }))}
                       />
+                      {renderStageTokenBar(
+                        'imageFilter',
+                        draftConfig.imageFilterModel,
+                      )}
                     </div>
                     <div>
                       <Text
@@ -1066,6 +1474,10 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
                           ),
                         }))}
                       />
+                      {renderStageTokenBar(
+                        'copywriting',
+                        draftConfig.copywritingModel,
+                      )}
                     </div>
                     <div>
                       <Text
@@ -1106,6 +1518,10 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
                           ),
                         }))}
                       />
+                      {renderStageTokenBar(
+                        'promptGen',
+                        draftConfig.promptGenModel,
+                      )}
                     </div>
                   </Flex>
                 ) : (
@@ -1148,6 +1564,7 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
                           ),
                         }))}
                       />
+                      {renderStageTokenBar('chat', draftConfig.chatModel)}
                     </div>
                     {editingRow.projectKey === 'jd_video' && (
                       <div>
@@ -1188,6 +1605,10 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
                             ),
                           }))}
                         />
+                        {renderStageTokenBar(
+                          'imageFilter',
+                          draftConfig.imageFilterModel,
+                        )}
                       </div>
                     )}
                   </Flex>
@@ -1211,6 +1632,56 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
                 }}
               >
                 <Row gutter={[12, 12]}>
+                  {(editingRow.projectKey === 'jd_graphic' ||
+                    editingRow.projectKey === 'jd_video') && (
+                    <Col span={24}>
+                      <Text
+                        type="secondary"
+                        style={{
+                          display: 'block',
+                          marginBottom: 4,
+                          fontSize: 12,
+                        }}
+                      >
+                        商品多视图锚点模型（16:9 实物档案板，推荐 GPT-Image-2）
+                      </Text>
+                      <Select
+                        style={{ width: '100%' }}
+                        value={
+                          findModelById(
+                            imageModels,
+                            draftConfig.multiviewModel || 'gpt-image-2',
+                          )?.modelId ||
+                          draftConfig.multiviewModel ||
+                          'gpt-image-2'
+                        }
+                        onChange={(val) =>
+                          setDraftConfig((prev) => ({
+                            ...prev,
+                            multiviewModel: val,
+                          }))
+                        }
+                        options={imageModels.map((m) => ({
+                          value: m.modelId,
+                          label: (
+                            <Space size={6}>
+                              <AiVendorLogo
+                                vendor={m.vendor}
+                                modelId={m.modelId}
+                                size={16}
+                                useModelLogo
+                              />
+                              <span>{m.displayName}</span>
+                            </Space>
+                          ),
+                        }))}
+                      />
+                      {renderStageTokenBar(
+                        'multiview',
+                        draftConfig.multiviewModel || 'gpt-image-2',
+                      )}
+                    </Col>
+                  )}
                   <Col span={14}>
                     <Text
                       type="secondary"
@@ -1220,7 +1691,9 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
                         fontSize: 12,
                       }}
                     >
-                      默认图像模型
+                      {editingRow.projectKey === 'jd_graphic'
+                        ? '最终正式生图模型（3:4 种草成图，推荐 Nano Banana 2.1 4K）'
+                        : '默认图像模型'}
                     </Text>
                     <Select
                       style={{ width: '100%' }}
@@ -1241,6 +1714,10 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
                         ),
                       }))}
                     />
+                    {renderStageTokenBar(
+                      'image',
+                      activeImgModel?.modelId || draftConfig.imageModel,
+                    )}
                   </Col>
                   <Col span={10}>
                     <Text
@@ -1403,6 +1880,10 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
                         ),
                       }))}
                     />
+                    {renderStageTokenBar(
+                      'video',
+                      activeVidModel?.modelId || draftConfig.videoModel,
+                    )}
                   </Col>
                   <Col span={10}>
                     <Text
@@ -1536,6 +2017,52 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
           </Flex>
         )}
       </Drawer>
+
+      <ProjectTokenModal
+        target={tokenModalTarget}
+        allSites={allSites}
+        allModels={allModels}
+        onClose={() => setTokenModalTarget(null)}
+        onSaved={async (savedSite, opts) => {
+          if (!editingRow) {
+            await refreshSitesAndProjects();
+            return;
+          }
+          const nextConfig: ProjectAiMediaConfig = { ...draftConfig };
+          if (opts.targetStageKey) {
+            nextConfig[STAGE_SITE_FIELD_MAP[opts.targetStageKey]] = savedSite.id;
+          }
+          if (opts.applySameFamilyStages) {
+            const stageModels: [ProjectStageKey, string | undefined][] = [
+              ['chat', nextConfig.chatModel],
+              ['imageFilter', nextConfig.imageFilterModel],
+              ['copywriting', nextConfig.copywritingModel],
+              ['promptGen', nextConfig.promptGenModel],
+              ['multiview', nextConfig.multiviewModel],
+              ['image', nextConfig.imageModel],
+              ['video', nextConfig.videoModel],
+            ];
+            for (const [sk, mid] of stageModels) {
+              if (
+                mid &&
+                inferModelGroupFamily(mid) === opts.family
+              ) {
+                nextConfig[STAGE_SITE_FIELD_MAP[sk]] = savedSite.id;
+              }
+            }
+          }
+          setDraftConfig(nextConfig);
+          await handleSaveProject(
+            editingRow,
+            draftEnabled,
+            draftCaps,
+            draftRemark,
+            nextConfig,
+            `已保存「${editingRow.projectLabel}」专属令牌并立即绑定`,
+          );
+          await refreshSitesAndProjects();
+        }}
+      />
     </>
   );
 

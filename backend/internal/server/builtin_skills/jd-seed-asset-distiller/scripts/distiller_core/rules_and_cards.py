@@ -1705,7 +1705,7 @@ def analyze_deferred_pack(
                 pack_dir=pack_dir,
                 raw_items=kept_envs,
                 cat_map=cat_map,
-                min_group_views=1,
+                min_group_views=max(3, int(os.environ.get("MIN_SCENE_GROUP_VIEWS", "3") or 3)),
                 only_cats=incremental_cats,
             )
         else:
@@ -1774,17 +1774,23 @@ def run_dynamic_distill(
     verify_scenes_vlm: bool = True,
     skip_colors: bool = False,
     dashed_thirds: bool = False,
+    min_scene_views: int = 3,
 ) -> dict[str, Any]:
-    """全量实拍素材动态清洗总入口：有多少合格实拍素材，就动态洗出多少视觉资产。"""
+    """全量实拍素材动态清洗总入口：有多少合格实拍素材，就动态洗出多少视觉资产（默认禁止 1/2 视角空镜残组）。"""
+    env_min_raw = os.environ.get("MIN_SCENE_GROUP_VIEWS", "").strip()
+    eff_min_scene_views = max(1, int(env_min_raw) if (env_min_raw.isdigit() and min_scene_views == 3) else int(min_scene_views or 3))
     out_dir, pack_dir, is_zh = _resolve_pack_layout(out_dir, for_write=True)
     p_info = _pack_paths(pack_dir, is_zh=is_zh)
     pack_dir.mkdir(parents=True, exist_ok=True)
     cache_dir = out_dir / ".distill_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     eff_preset = (scan_preset or "auto").strip().lower()
-    if eff_preset not in ("auto", "full", "raw_all", "curated", "core"):
-        raise ValueError(f"不支持的 scan_preset: {scan_preset}（可选 auto/full/raw_all/curated/core）")
+    if eff_preset not in ("auto", "full", "raw_all", "curated", "core", "dedup_poses"):
+        raise ValueError(f"不支持的 scan_preset: {scan_preset}（可选 auto/full/raw_all/curated/core/dedup_poses）")
     is_raw_all = (eff_preset == "raw_all")
+    is_dedup_poses = (eff_preset == "dedup_poses")
+    pose_allow_all = is_raw_all
+    scene_allow_all = is_raw_all or is_dedup_poses
     batch_post_keys: set[str] | None = None
     batch_uids_file = os.environ.get("DISTILL_BATCH_POST_UIDS_FILE", "").strip()
     if batch_uids_file:
@@ -1801,7 +1807,7 @@ def run_dynamic_distill(
     sig_parts: list[str] = list(norm_cats or [])
     if batch_post_keys:
         sig_parts.append("bp:" + hashlib.sha1(",".join(sorted(batch_post_keys)).encode("utf-8")).hexdigest()[:8])
-    cache_prefix = "v40_scanned_posts_raw_all" if is_raw_all else "v40_scanned_posts"
+    cache_prefix = "v40_scanned_posts_raw_all" if is_raw_all else ("v70_dedup_full_queue" if is_dedup_poses else "v40_scanned_posts")
     if sig_parts:
         cat_sig = hashlib.sha1(",".join(sig_parts).encode("utf-8")).hexdigest()[:8]
         scan_cache = cache_dir / f"{cache_prefix}_{cat_sig}.json"
@@ -1901,18 +1907,24 @@ def run_dynamic_distill(
             cand_cache_dirs.append(in_cache_dir)
 
         if step != "scan":
-            if eff_preset == "curated":
+            if eff_preset in ("curated", "dedup_poses"):
+                cache_names = (
+                    ("v70_dedup_full_queue.json", "v40_scanned_posts_curated_quota.json")
+                    if is_dedup_poses
+                    else ("v40_scanned_posts_curated_quota.json", "v40_scanned_posts.json")
+                )
                 cur_p = next(
-                    (d / fn for d in cand_cache_dirs for fn in ("v40_scanned_posts_curated_quota.json", "v40_scanned_posts.json") if (d / fn).is_file()),
+                    (d / fn for d in cand_cache_dirs for fn in cache_names if (d / fn).is_file()),
                     None,
                 )
-                if cur_p is None:
+                if cur_p is None and eff_preset == "curated":
                     raise FileNotFoundError(
                         f"未找到精品配额预筛缓存 {cache_dir / 'v40_scanned_posts_curated_quota.json'}，请先运行 `distiller_tool.py prescreen --input-dir ... --out-dir {out_dir}`"
                     )
-                cand = _rebase_and_validate_cached_posts(_filter_cached_posts(json.loads(cur_p.read_text(encoding="utf-8"))))
-                if cand is not None:
-                    posts = cand
+                if cur_p is not None:
+                    cand = _rebase_and_validate_cached_posts(_filter_cached_posts(json.loads(cur_p.read_text(encoding="utf-8"))))
+                    if cand is not None:
+                        posts = cand
             elif eff_preset == "core":
                 core_p = next(
                     (d / fn for d in cand_cache_dirs for fn in ("v40_scanned_posts_core_db.json", "v40_scanned_posts_core11.json") if (d / fn).is_file()),
@@ -1970,8 +1982,9 @@ def run_dynamic_distill(
                 posts, _ = cp.select_v70_dedup_full_queue(
                     posts,
                     pose_dedup_angle=dedup_ang,
-                    min_env_views=1,
+                    min_env_views=eff_min_scene_views,
                     baseline_cache_paths=[],
+                    scene_mode=("full" if is_dedup_poses else "curated"),
                 )
             if batch_post_keys:
                 posts = _filter_cached_posts(posts) or []
@@ -1982,6 +1995,24 @@ def run_dynamic_distill(
                 p_raw.pop("_skip_env", None)
                 for im_raw in (p_raw.get("images") or []):
                     im_raw.pop("_skip_pose", None)
+                    im_raw.pop("_skip_env_view", None)
+        elif is_dedup_poses and posts:
+            has_pose_flags = any("_skip_pose" in im_raw for p_raw in posts for im_raw in (p_raw.get("images") or []))
+            if not has_pose_flags:
+                has_v_joints = any(len(im_raw.get("joints") or {}) >= 5 for p_raw in posts for im_raw in (p_raw.get("images") or []))
+                if has_v_joints:
+                    import corpus_prescreener as cp  # noqa: E402
+                    dedup_ang = float(pose_dedup_threshold) if float(pose_dedup_threshold) > 0 else 12.0
+                    posts, _ = cp.select_v70_dedup_full_queue(
+                        posts,
+                        pose_dedup_angle=dedup_ang,
+                        min_env_views=eff_min_scene_views,
+                        baseline_cache_paths=[],
+                        scene_mode="full",
+                    )
+            for p_raw in posts:
+                p_raw.pop("_skip_env", None)
+                for im_raw in (p_raw.get("images") or []):
                     im_raw.pop("_skip_env_view", None)
 
         valid_img_cnt = sum(len(p["images"]) for p in posts)
@@ -2027,41 +2058,89 @@ def run_dynamic_distill(
             task_logger.log("SUCCESS", "personas", f"人设提炼完成: {len(personas)} 条")
 
         if step in ("all", "gen", "poses"):
-            poses = distill_dynamic_poses(
-                posts, out_dir, h3_url=h3_url, vlm_bridge_url=vlm_bridge_url,
-                max_poses=max_poses, dedup_threshold=(0.0 if is_raw_all else pose_dedup_threshold),
-                concurrency=concurrency, dry_run=dry_run, task_logger=task_logger,
-                all_categories=global_cats, incremental_cats=norm_cats,
-                co_edit_url=co_edit_url, h3_concurrency=h3_concurrency, co_concurrency=co_concurrency,
-                repair_broken=repair_broken, defer_vlm=eff_defer_vlm,
-                dashed_thirds=dashed_thirds,
-                allow_all_valid=is_raw_all,
-            )
-            if repair_broken and (not dry_run):
-                summary["repaired_existing_poses"] = _repair_existing_pack_broken_poses(
-                    out_dir,
-                    h3_url=h3_url,
-                    co_edit_url=co_edit_url,
-                    h3_concurrency=h3_concurrency,
-                    co_concurrency=co_concurrency,
-                    vlm_bridge_url=vlm_bridge_url,
-                    concurrency=concurrency,
+            skip_pose_env = os.environ.get("SKIP_CLOUD_POSES", "").strip()
+            skip_cloud_poses = (
+                step in ("all", "gen")
+                and skip_pose_env != "0"
+                and (
+                    skip_pose_env == "1"
+                    or os.environ.get("DISTILL_SKIP_POSES", "").strip() == "1"
+                    or Path("/root/autodl-tmp/curated_batch/.skip_cloud_poses").is_file()
                 )
-            summary["poses_count"] = len(poses)
+            )
+            if skip_cloud_poses:
+                pose_idx_read = _pick_existing_path(p_info["pose_index"], p_info["pose_index_legacy"])
+                existing_poses_cnt = 0
+                if pose_idx_read.is_file():
+                    try:
+                        existing_poses_cnt = len(json.loads(pose_idx_read.read_text(encoding="utf-8")))
+                    except Exception:
+                        existing_poses_cnt = 0
+                summary["poses_count"] = existing_poses_cnt
+                summary["skipped_poses"] = True
+                task_logger.log(
+                    "INFO",
+                    "poses",
+                    f"检测到云端纯场景冲刺开关 (SKIP_CLOUD_POSES/.skip_cloud_poses)，跳过云端动作生成（沿用存量 {existing_poses_cnt} 条），直奔场景空镜",
+                )
+            else:
+                poses = distill_dynamic_poses(
+                    posts, out_dir, h3_url=h3_url, vlm_bridge_url=vlm_bridge_url,
+                    max_poses=max_poses, dedup_threshold=(0.0 if is_raw_all else pose_dedup_threshold),
+                    concurrency=concurrency, dry_run=dry_run, task_logger=task_logger,
+                    all_categories=global_cats, incremental_cats=norm_cats,
+                    co_edit_url=co_edit_url, h3_concurrency=h3_concurrency, co_concurrency=co_concurrency,
+                    repair_broken=repair_broken, defer_vlm=eff_defer_vlm,
+                    dashed_thirds=dashed_thirds,
+                    allow_all_valid=pose_allow_all,
+                )
+                if repair_broken and (not dry_run):
+                    summary["repaired_existing_poses"] = _repair_existing_pack_broken_poses(
+                        out_dir,
+                        h3_url=h3_url,
+                        co_edit_url=co_edit_url,
+                        h3_concurrency=h3_concurrency,
+                        co_concurrency=co_concurrency,
+                        vlm_bridge_url=vlm_bridge_url,
+                        concurrency=concurrency,
+                    )
+                summary["poses_count"] = len(poses)
 
         if step in ("all", "gen", "scenes"):
             envs = distill_dynamic_scenes(
                 posts, out_dir, h3_url=h3_url, vlm_bridge_url=vlm_bridge_url,
-                max_scene_posts=max_scene_posts, concurrency=concurrency, dry_run=dry_run, task_logger=task_logger,
+                max_scene_posts=max_scene_posts, min_views_per_post=eff_min_scene_views,
+                concurrency=concurrency, dry_run=dry_run, task_logger=task_logger,
                 all_categories=global_cats, incremental_cats=norm_cats,
                 co_edit_url=co_edit_url, h3_concurrency=h3_concurrency, co_concurrency=co_concurrency,
                 repair_broken=repair_broken, defer_vlm=eff_defer_vlm,
-                allow_all_valid=is_raw_all,
+                allow_all_valid=scene_allow_all,
             )
             summary["envs_count"] = len(envs)
             summary["scene_groups_count"] = len({e.get("group_id") or e.get("scene_group_id") for e in envs})
 
         if step == "analyze" or (step == "all" and eff_defer_vlm):
+            skip_env = os.environ.get("SKIP_CLOUD_ANALYZE", "").strip()
+            skip_cloud_analyze = (
+                step == "analyze"
+                and skip_env != "0"
+                and (
+                    skip_env == "1"
+                    or os.environ.get("DISTILL_SKIP_ANALYZE", "").strip() == "1"
+                    or Path("/root/autodl-tmp/curated_batch/.skip_cloud_analyze").is_file()
+                )
+            )
+            if skip_cloud_analyze:
+                task_logger.log(
+                    "INFO",
+                    "analyze",
+                    "检测到云端纯生图开关 (SKIP_CLOUD_ANALYZE/.skip_cloud_analyze)，跳过 --step analyze 并保留 deferred_vlm_manifest 交本机 Mac 离线接管",
+                )
+                summary["skipped_analyze"] = True
+                summary["manifest"] = refresh_v4_manifest(out_dir)
+                task_logger.log("SUCCESS", "done", "已跳过云端 --step analyze，纯生图批次可直接打包回传")
+                task_logger.close(final_status="SUCCEEDED")
+                return summary
             analyze_res = analyze_deferred_pack(
                 posts,
                 out_dir,

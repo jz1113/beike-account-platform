@@ -105,10 +105,10 @@ export function isMiniMaxH3SelfHostUrl(raw?: string): boolean {
   try {
     const parsed = new URL(trimmed);
     const host = parsed.hostname.toLowerCase();
-    if (parsed.port === '6006' && (host === '127.0.0.1' || host === 'localhost' || host === '::1')) {
+    if (['6006', '16006', '6007', '16007'].includes(parsed.port) && (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]')) {
       return true;
     }
-    return host === 'seetacloud.com' || host.endsWith('.seetacloud.com');
+    return ['seetacloud.com', 'autodl.com', 'autodl.pro'].some((d) => host === d || host.endsWith(`.${d}`));
   } catch {
     return false;
   }

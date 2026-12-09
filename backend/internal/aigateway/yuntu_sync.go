@@ -224,30 +224,46 @@ func SyncFromBeikeYuntu(st *store.Store, overwriteExisting bool) (YuntuSyncRepor
 		Remark:          "Sand AI 中国官方站，专用于 MAGI-2 视频生成与素材上传",
 	})
 
-	// 3.5 英伟达自建双模型推理通道（显式配置了 MINIMAX_H3_BASE_URL / NVIDIA_SELFHOST_URL 时同步写入）
-	h3Base := strings.TrimRight(strings.TrimSpace(os.Getenv("NVIDIA_SELFHOST_URL")), "/")
-	if h3Base == "" {
-		h3Base = strings.TrimRight(strings.TrimSpace(os.Getenv("MINIMAX_H3_BASE_URL")), "/")
+	// 3.5 AutoDL 云卡统一绘图 API 通道（显式配置了 CLOUD_BASE_URL / NVIDIA_SELFHOST_URL / MINIMAX_H3_BASE_URL 时同步写入）
+	h3Base := ""
+	for _, k := range []string{"CLOUD_BASE_URL", "CLOUD_GPU_BASE_URL", "NVIDIA_SELFHOST_URL", "MINIMAX_H3_BASE_URL"} {
+		if v := strings.TrimRight(strings.TrimSpace(os.Getenv(k)), "/"); v != "" {
+			h3Base = v
+			break
+		}
 	}
 	if h3Base == "" {
-		h3Base = strings.TrimRight(strings.TrimSpace(mediaEnv["NVIDIA_SELFHOST_URL"]), "/")
+		for _, k := range []string{"CLOUD_BASE_URL", "CLOUD_GPU_BASE_URL", "NVIDIA_SELFHOST_URL", "MINIMAX_H3_BASE_URL"} {
+			if v := strings.TrimRight(strings.TrimSpace(mediaEnv[k]), "/"); v != "" {
+				h3Base = v
+				break
+			}
+		}
 	}
-	if h3Base == "" {
-		h3Base = strings.TrimRight(strings.TrimSpace(mediaEnv["MINIMAX_H3_BASE_URL"]), "/")
+	h3Key := ""
+	for _, k := range []string{"CLOUD_API_KEY", "MINIMAX_H3_API_KEY"} {
+		if v := store.SanitizeAPIKey(os.Getenv(k)); v != "" {
+			h3Key = v
+			break
+		}
+		if v := store.SanitizeAPIKey(mediaEnv[k]); v != "" {
+			h3Key = v
+			break
+		}
 	}
 	if h3Base != "" {
 		candidates = append(candidates, model.AiProviderSite{
 			Name:            "英伟达自建",
 			BaseURL:         h3Base,
-			APIKey:          store.SanitizeAPIKey(mediaEnv["MINIMAX_H3_API_KEY"]),
+			APIKey:          h3Key,
 			ProtocolMode:    "minimax_h3",
 			Region:          "cn",
-			SupportedModels: []string{"minimax-h3-image", "qwen-image-2.1-turbo"},
+			SupportedModels: DefaultSelfHostModels(),
 			AllowAnyModel:   false,
 			Priority:        135,
 			Enabled:         true,
 			Source:          "beike_yuntu",
-			Remark:          "NVIDIA RTX PRO 6000 自建双模型推理服务（MiniMax-H3-Image :6006 & Qwen-Image-2.1-Turbo :6007），统一 OpenAI /v1/images 接口与原位 LoRA 热切换（免 API Key）",
+			Remark:          "AutoDL 云卡统一绘图 API 网关（:6006 / :8443），支持 MiniMax-H3-Image、MOSS-Image-SFT、Qwen-Image-2.1-Turbo、FLUX.2-klein-4B 四模型与 /v1/loras，支持 Bearer Key 鉴权",
 		})
 	}
 
@@ -306,6 +322,10 @@ func SyncFromBeikeYuntu(st *store.Store, overwriteExisting bool) (YuntuSyncRepor
 	}
 	byKey := map[string]model.AiProviderSite{}
 	for _, s := range existingSites {
+		// 用户显式配置的分组锁定或项目专属站点，绝不被自动同步默认渠道覆盖
+		if strings.EqualFold(strings.TrimSpace(s.ScopeType), "project") || strings.TrimSpace(s.GroupName) != "" || s.LockModels {
+			continue
+		}
 		k := strings.ToLower(strings.TrimRight(s.BaseURL, "/") + "|" + s.ProtocolMode)
 		byKey[k] = s
 	}
@@ -340,47 +360,68 @@ func SyncFromBeikeYuntu(st *store.Store, overwriteExisting bool) (YuntuSyncRepor
 	return rep, nil
 }
 
-// EnsureMiniMaxH3DefaultSite 确保平台存在至少一条英伟达自建双模型推理站点（若尚未配置则按环境或默认隧道地址创建；已存在旧名时自动迁移名称与双模型绑定）
+// EnsureMiniMaxH3DefaultSite 确保平台存在至少一条 AutoDL 云卡统一绘图 API 站点（已存在旧站时自动迁移名称、4模型清单与描述）
 func EnsureMiniMaxH3DefaultSite(st *store.Store) error {
 	if st == nil {
 		return nil
 	}
 	home, _ := os.UserHomeDir()
 	mediaEnv := parseSimpleEnvFile(filepath.Join(home, ".gemini", "config", "ai-media.env"))
-	explicitBase := strings.TrimRight(strings.TrimSpace(os.Getenv("NVIDIA_SELFHOST_URL")), "/")
-	if explicitBase == "" {
-		explicitBase = strings.TrimRight(strings.TrimSpace(os.Getenv("MINIMAX_H3_BASE_URL")), "/")
+	explicitBase := ""
+	for _, k := range []string{"CLOUD_BASE_URL", "CLOUD_GPU_BASE_URL", "NVIDIA_SELFHOST_URL", "MINIMAX_H3_BASE_URL"} {
+		if v := strings.TrimRight(strings.TrimSpace(os.Getenv(k)), "/"); v != "" {
+			explicitBase = v
+			break
+		}
 	}
 	if explicitBase == "" {
-		explicitBase = strings.TrimRight(strings.TrimSpace(mediaEnv["NVIDIA_SELFHOST_URL"]), "/")
+		for _, k := range []string{"CLOUD_BASE_URL", "CLOUD_GPU_BASE_URL", "NVIDIA_SELFHOST_URL", "MINIMAX_H3_BASE_URL"} {
+			if v := strings.TrimRight(strings.TrimSpace(mediaEnv[k]), "/"); v != "" {
+				explicitBase = v
+				break
+			}
+		}
 	}
-	if explicitBase == "" {
-		explicitBase = strings.TrimRight(strings.TrimSpace(mediaEnv["MINIMAX_H3_BASE_URL"]), "/")
+	explicitKey := ""
+	for _, k := range []string{"CLOUD_API_KEY", "MINIMAX_H3_API_KEY"} {
+		if v := store.SanitizeAPIKey(os.Getenv(k)); v != "" {
+			explicitKey = v
+			break
+		}
+		if v := store.SanitizeAPIKey(mediaEnv[k]); v != "" {
+			explicitKey = v
+			break
+		}
 	}
 
 	sites, err := st.ListAiProviderSites(false)
 	if err != nil {
 		return err
 	}
-	defaultSelfHostModels := []string{"minimax-h3-image", "qwen-image-2.1-turbo"}
+	defaultSelfHostModels := DefaultSelfHostModels()
+	updatedRemark := "AutoDL 云卡统一绘图 API 网关（:6006 / :8443），支持 MiniMax-H3-Image、MOSS-Image-SFT、Qwen-Image-2.1-Turbo、FLUX.2-klein-4B 四模型与 /v1/loras，支持 Bearer Key 鉴权"
 	for _, s := range sites {
 		if ResolveProtocol(s) == "minimax_h3" {
 			curBase := strings.TrimRight(strings.TrimSpace(s.BaseURL), "/")
 			needSave := false
 			resetCheck := false
-			if explicitBase != "" && curBase == "http://127.0.0.1:6006" {
+			if explicitBase != "" && (curBase == "http://127.0.0.1:6006" || IsMiniMaxH3SelfHostBase(curBase)) && explicitBase != curBase {
 				s.BaseURL = explicitBase
 				s.Enabled = true
 				needSave = true
 				resetCheck = true
+			}
+			if explicitKey != "" && !s.HasAPIKey {
+				s.APIKey = explicitKey
+				needSave = true
 			}
 			trimmedName := strings.TrimSpace(s.Name)
 			if trimmedName == "" || trimmedName == "MiniMax-H3 自建推理" || trimmedName == "MiniMax-H3 自建" {
 				s.Name = "英伟达自建"
 				needSave = true
 			}
-			if strings.Contains(s.Remark, "MiniMax-H3-Image v2.0 推理服务") {
-				s.Remark = "NVIDIA RTX PRO 6000 自建双模型推理服务（MiniMax-H3-Image :6006 & Qwen-Image-2.1-Turbo :6007），统一 OpenAI /v1/images 接口与原位 LoRA 热切换（免 API Key）"
+			if strings.Contains(s.Remark, "MiniMax-H3-Image v2.0 推理服务") || strings.Contains(s.Remark, "自建双模型推理服务") {
+				s.Remark = updatedRemark
 				needSave = true
 			}
 			merged := mergeUniqueModelIDs(s.SupportedModels, defaultSelfHostModels)
@@ -406,7 +447,7 @@ func EnsureMiniMaxH3DefaultSite(st *store.Store) error {
 	_, err = st.SaveAiProviderSite(model.AiProviderSite{
 		Name:            "英伟达自建",
 		BaseURL:         h3Base,
-		APIKey:          store.SanitizeAPIKey(mediaEnv["MINIMAX_H3_API_KEY"]),
+		APIKey:          explicitKey,
 		ProtocolMode:    "minimax_h3",
 		Region:          "cn",
 		SupportedModels: defaultSelfHostModels,
@@ -414,7 +455,7 @@ func EnsureMiniMaxH3DefaultSite(st *store.Store) error {
 		Priority:        135,
 		Enabled:         enabled,
 		Source:          "beike_yuntu",
-		Remark:          "NVIDIA RTX PRO 6000 自建双模型推理服务（MiniMax-H3-Image :6006 & Qwen-Image-2.1-Turbo :6007），统一 OpenAI /v1/images 接口与原位 LoRA 热切换（免 API Key）",
+		Remark:          updatedRemark,
 	})
 	return err
 }
@@ -422,6 +463,8 @@ func EnsureMiniMaxH3DefaultSite(st *store.Store) error {
 // HasExplicitSelfHostConfig 判断环境变量或 ~/.gemini/config/ai-media.env 中是否显式配置了自建推理地址
 func HasExplicitSelfHostConfig() bool {
 	keys := []string{
+		"CLOUD_BASE_URL",
+		"CLOUD_GPU_BASE_URL",
 		"NVIDIA_SELFHOST_URL",
 		"MINIMAX_H3_BASE_URL",
 		"MINIMAX_H3_SELFHOST_URL",
@@ -463,10 +506,12 @@ func EnsureOfficialVendorSites(st *store.Store) error {
 	if err != nil {
 		return err
 	}
-	existingHosts := make(map[string]bool, len(existingSites))
+	existingByHost := make(map[string]model.AiProviderSite, len(existingSites))
 	for _, s := range existingSites {
 		if h := extractHost(s.BaseURL); h != "" {
-			existingHosts[h] = true
+			if _, exists := existingByHost[h]; !exists {
+				existingByHost[h] = s
+			}
 		}
 	}
 
@@ -523,7 +568,7 @@ func EnsureOfficialVendorSites(st *store.Store) error {
 				BaseURL:         "https://generativelanguage.googleapis.com",
 				ProtocolMode:    "gemini",
 				Region:          "global",
-				SupportedModels: []string{"gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon", "gemini-nano-banana-2.1", "gemini-nano-banana-2.1-2k", "gemini-nano-banana-2.1-4k", "gemini-3.1-flash-image-preview", "gemini-omni-1.2-flash"},
+				SupportedModels: []string{"gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon", "gemini-nano-banana-3", "gemini-nano-banana-3-2k", "gemini-nano-banana-3-4k", "gemini-nano-banana-2.1", "gemini-nano-banana-2.1-2k", "gemini-nano-banana-2.1-4k", "gemini-3.1-flash-image-preview", "gemini-omni-1.2-flash"},
 				Priority:        80,
 				Remark:          "Google Gemini 官方直连通道（对话 / Nano Banana / Omni 视频）",
 			},
@@ -686,14 +731,37 @@ func EnsureOfficialVendorSites(st *store.Store) error {
 	}
 
 	for _, spec := range specs {
-		exists := false
+		var matched *model.AiProviderSite
 		for _, h := range spec.hosts {
-			if existingHosts[h] {
-				exists = true
+			if s, ok := existingByHost[h]; ok {
+				copied := s
+				matched = &copied
 				break
 			}
 		}
-		if exists {
+		if matched != nil {
+			if strings.EqualFold(strings.TrimSpace(matched.Source), "official_preset") && !matched.LockModels {
+				seen := make(map[string]bool, len(matched.SupportedModels))
+				merged := append([]string(nil), matched.SupportedModels...)
+				for _, m := range matched.SupportedModels {
+					seen[strings.ToLower(strings.TrimSpace(m))] = true
+				}
+				added := false
+				for _, m := range spec.site.SupportedModels {
+					key := strings.ToLower(strings.TrimSpace(m))
+					if key != "" && !seen[key] {
+						seen[key] = true
+						merged = append(merged, m)
+						added = true
+					}
+				}
+				if added {
+					matched.SupportedModels = merged
+					if _, saveErr := st.SaveAiProviderSite(*matched); saveErr != nil {
+						return saveErr
+					}
+				}
+			}
 			continue
 		}
 		cand := spec.site
@@ -705,7 +773,7 @@ func EnsureOfficialVendorSites(st *store.Store) error {
 			return saveErr
 		}
 		if h := extractHost(cand.BaseURL); h != "" {
-			existingHosts[h] = true
+			existingByHost[h] = cand
 		}
 	}
 	return nil
@@ -750,13 +818,14 @@ func CalibrateProviderSites(st *store.Store) error {
 	}
 
 	comflyModels := []string{
-		"gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gemini-4-hydrogen", "gemini-4-argon",
+		"gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon",
 		"claude-fable-5-2", "claude-haiku-5-5", "grok-4.7", "muse-wonder-1.0",
 		"deepseek-v4.1-flash-1017", "kimi-k3.1-pro", "qwen3.8-max", "glm-5.3-flash", "glm-5.3",
-		"wan3.0-video", "wan3.0-video-prime", "doubao-seedance-2.5", "doubao-seedance-2-0-260128",
+		"wan3.0-video", "wan3.0-video-prime", "kling-4.0", "minimax-h3-max", "doubao-seedance-2.5", "doubao-seedance-2-0-260128",
 		"doubao-seedance-2-0-fast-260128", "doubao-seedance-2.0-mini", "viduq4-preview",
 		"gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst",
-		"gpt-image-2", "gemini-nano-banana-2.1", "gemini-nano-banana-2.1-2k", "gemini-nano-banana-2.1-4k",
+		"gpt-image-2", "gemini-nano-banana-3", "gemini-nano-banana-3-2k", "gemini-nano-banana-3-4k",
+		"gemini-nano-banana-2.1", "gemini-nano-banana-2.1-2k", "gemini-nano-banana-2.1-4k",
 		"gemini-3.1-flash-image-preview", "seedream-v5.5", "doubao-seedream-5-0-flash-260915", "speech-2.8-hd",
 	}
 	soonModels := []string{
@@ -790,13 +859,14 @@ func CalibrateProviderSites(st *store.Store) error {
 
 	for _, site := range sites {
 		baseLower := strings.ToLower(strings.TrimSpace(site.BaseURL))
+		isGroupOrProjectLocked := site.LockModels || strings.TrimSpace(site.GroupName) != "" || strings.EqualFold(strings.TrimSpace(site.ScopeType), "project")
 		changed := false
 		switch {
 		case ResolveProtocol(site) == "minimax_h3":
 			if len(site.SupportedModels) == 0 {
-				site.SupportedModels = filterModels([]string{"minimax-h3-image", "qwen-image-2.1-turbo"})
+				site.SupportedModels = filterModels(DefaultSelfHostModels())
 				if len(site.SupportedModels) == 0 {
-					site.SupportedModels = []string{"minimax-h3-image", "qwen-image-2.1-turbo"}
+					site.SupportedModels = DefaultSelfHostModels()
 				}
 			} else if len(allowed) > 0 {
 				cleaned, _ := FilterDiscoveredModelsForCatalog(site.SupportedModels, catalog)
@@ -807,6 +877,63 @@ func CalibrateProviderSites(st *store.Store) error {
 			site.AllowAnyModel = false
 			if site.Priority <= 0 {
 				site.Priority = 135
+			}
+			changed = true
+		case isGroupOrProjectLocked:
+			// 已配置分组/项目隔离的站点严禁被全站模型清单覆写；Gemini 生图组同步追加 Nano Banana 3 三档型号后规范化
+			if isComflyHost(site.BaseURL) && strings.TrimSpace(site.GroupName) == "Gemini生图组" {
+				hasBanana := false
+				seen := make(map[string]bool, len(site.SupportedModels))
+				for _, m := range site.SupportedModels {
+					low := strings.ToLower(strings.TrimSpace(m))
+					seen[low] = true
+					if strings.Contains(low, "gemini-nano-banana-2.1") {
+						hasBanana = true
+					}
+				}
+				if hasBanana {
+					for _, nb3 := range []string{"gemini-nano-banana-3", "gemini-nano-banana-3-2k", "gemini-nano-banana-3-4k"} {
+						if !seen[nb3] {
+							site.SupportedModels = append(site.SupportedModels, nb3)
+						}
+					}
+				}
+			}
+			if len(allowed) > 0 && len(site.SupportedModels) > 0 {
+				cleaned, _ := FilterDiscoveredModelsForCatalog(site.SupportedModels, catalog)
+				if len(cleaned) > 0 {
+					site.SupportedModels = cleaned
+				}
+			}
+			if site.LockModels {
+				site.AllowAnyModel = false
+			}
+			if isComflyHost(site.BaseURL) {
+				if site.ModelMapping == nil {
+					site.ModelMapping = map[string]string{}
+				}
+				if _, ok := site.ModelMapping["doubao-seedream-5-0-flash-260915"]; !ok {
+					site.ModelMapping["doubao-seedream-5-0-flash-260915"] = "seedream-v5-flash"
+				}
+				if _, ok := site.ModelMapping["kling-4.0"]; !ok {
+					site.ModelMapping["kling-4.0"] = "kling-video-4.0"
+				}
+				if _, ok := site.ModelMapping["minimax-h3-max"]; !ok {
+					site.ModelMapping["minimax-h3-max"] = "MiniMax-H3"
+				}
+			} else if isSoonStudioHost(site.BaseURL) {
+				if site.ModelMapping == nil {
+					site.ModelMapping = map[string]string{}
+				}
+				if _, ok := site.ModelMapping["doubao-seedream-5-0-flash-260915"]; !ok {
+					site.ModelMapping["doubao-seedream-5-0-flash-260915"] = "Dola-Seedream-5.0-Flash"
+				}
+				if _, ok := site.ModelMapping["minimax-h3-max"]; !ok {
+					site.ModelMapping["minimax-h3-max"] = "MiniMax-H3-Max"
+				}
+				if _, ok := site.ModelMapping["minimax-h3-image"]; !ok {
+					site.ModelMapping["minimax-h3-image"] = "MiniMax-h3-image"
+				}
 			}
 			changed = true
 		case strings.Contains(baseLower, "sandai.cn") || strings.Contains(baseLower, "sand.ai"):
@@ -822,6 +949,8 @@ func CalibrateProviderSites(st *store.Store) error {
 				site.ModelMapping = map[string]string{}
 			}
 			site.ModelMapping["doubao-seedream-5-0-flash-260915"] = "seedream-v5-flash"
+			site.ModelMapping["kling-4.0"] = "kling-video-4.0"
+			site.ModelMapping["minimax-h3-max"] = "MiniMax-H3"
 			site.AllowAnyModel = false
 			if site.Priority <= 0 {
 				site.Priority = 100

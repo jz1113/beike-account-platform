@@ -20,15 +20,26 @@ import (
 
 // orchestrateJdPostWithSkill 联动「图文Prompt编排」脚本、系统视觉资产库快照与 Go 原生 2×2 线稿拼图，失败或无资产时自动降级回单图 Prompt。
 type skuInFlightRecipeEntry struct {
-	SceneGroupID string
-	SpaceType    string
-	LightingTag  string
-	PersonaID    string
-	EnvUIDs      []string
-	PoseUIDs     []string
-	PoseFamilies []string
-	PairKeys     []string
-	ExpiresAt    time.Time
+	SceneGroupID     string
+	SpaceType        string
+	LightingTag      string
+	PersonaID        string
+	EnvUIDs          []string
+	PoseUIDs         []string
+	PoseFamilies     []string
+	PairKeys         []string
+	ReservedAtMillis int64
+	ExpiresAt        time.Time
+}
+
+func normalizeJdTsToMillis(ts int64) int64 {
+	if ts <= 0 {
+		return 0
+	}
+	if ts < 1_000_000_000_000 {
+		return ts * 1000
+	}
+	return ts
 }
 
 var (
@@ -118,9 +129,10 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 	globalPairCounts := make(map[string]int)
 	usedPersonasMap := make(map[string]struct{})
 	usedPosesMap := make(map[string]struct{})
+	inFlightPosesMap := make(map[string]struct{})
 	familyCounts := make(map[string]int)
-	persistedGlobalSlots := make(map[string]bool)
-	persistedSkuSlots := make(map[string]bool)
+	persistedGlobalSlotTs := make(map[string]int64)
+	persistedSkuSlotTs := make(map[string]int64)
 	slotHasExistingPost := false
 
 	if s != nil && s.store != nil {
@@ -132,16 +144,28 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 				globalGroupRecent7d[k] = v
 			}
 			recentCooldownGroups = append(recentCooldownGroups, usageSum.RecentCooldownGroups...)
-			for uid, v := range usageSum.AssetCounts {
-				if strings.HasPrefix(uid, "env:") {
+			if len(usageSum.EnvAssetCounts) > 0 || len(usageSum.PoseAssetCounts) > 0 {
+				for uid, v := range usageSum.EnvAssetCounts {
 					globalEnvUIDCounts[uid] = v
-				} else {
+				}
+				for uid, v := range usageSum.PoseAssetCounts {
 					globalPoseCounts[uid] = v
 				}
-			}
-			for uid, v := range usageSum.AssetRecent7d {
-				if !strings.HasPrefix(uid, "env:") {
+				for uid, v := range usageSum.PoseAssetRecent7d {
 					globalPoseRecent7d[uid] = v
+				}
+			} else {
+				for uid, v := range usageSum.AssetCounts {
+					if strings.HasPrefix(uid, "env:") {
+						globalEnvUIDCounts[uid] = v
+					} else {
+						globalPoseCounts[uid] = v
+					}
+				}
+				for uid, v := range usageSum.AssetRecent7d {
+					if !strings.HasPrefix(uid, "env:") {
+						globalPoseRecent7d[uid] = v
+					}
 				}
 			}
 			for pk, v := range usageSum.PairCounts {
@@ -149,7 +173,7 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 			}
 		}
 
-		// 1. 统计全库跨 SKU 场景组、空间地貌与动作线稿全局使用频次（账本已命中时仅补充 spaceCounts 与已落盘槽位标记）
+		// 1. 统计全库跨 SKU 场景组、空间地貌与动作线稿全局使用频次（账本已命中时仅补充 spaceCounts 与已落盘槽位时间戳）
 		needLegacyGlobalFallback := len(globalGroupCounts) == 0 && len(globalPoseCounts) == 0
 		if allItems, allErr := s.store.ListJdContents("graphic", "ALL", "", "ALL", "", 240); allErr == nil {
 			for _, it := range allItems {
@@ -157,8 +181,12 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 					((sku.ID > 0 && it.SkuPoolID == sku.ID) || (it.SkuPoolID == 0 && strings.TrimSpace(sku.SkuID) != "" && it.SkuID == sku.SkuID)) {
 					slotHasExistingPost = true
 				}
+				itemTsMs := normalizeJdTsToMillis(it.CreatedAt)
 				if it.SkuPoolID > 0 && it.SlotIndex > 0 {
-					persistedGlobalSlots[fmt.Sprintf("%d:%d", it.SkuPoolID, it.SlotIndex)] = true
+					sk := fmt.Sprintf("%d:%d", it.SkuPoolID, it.SlotIndex)
+					if itemTsMs > persistedGlobalSlotTs[sk] {
+						persistedGlobalSlotTs[sk] = itemTsMs
+					}
 				}
 				recipePath := filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(it.ID, 10), "recipe_meta.json")
 				raw, rErr := os.ReadFile(recipePath)
@@ -168,6 +196,15 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 				var rm map[string]any
 				if json.Unmarshal(raw, &rm) != nil {
 					continue
+				}
+				if it.SkuPoolID > 0 && it.SlotIndex > 0 {
+					if rc, ok := rm["created_at"].(float64); ok && rc > 0 {
+						rmMs := normalizeJdTsToMillis(int64(rc))
+						sk := fmt.Sprintf("%d:%d", it.SkuPoolID, it.SlotIndex)
+						if rmMs > persistedGlobalSlotTs[sk] {
+							persistedGlobalSlotTs[sk] = rmMs
+						}
+					}
 				}
 				gGroup, gSpace, _ := extractRecipeEnvGroupAndSpace(rm)
 				if gSpace != "" {
@@ -247,7 +284,16 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 					continue
 				}
 				if sku.ID > 0 && it.SlotIndex > 0 {
-					persistedSkuSlots[fmt.Sprintf("%d:%d", sku.ID, it.SlotIndex)] = true
+					sk := fmt.Sprintf("%d:%d", sku.ID, it.SlotIndex)
+					tsMs := normalizeJdTsToMillis(it.CreatedAt)
+					if rc, ok := rm["created_at"].(float64); ok && rc > 0 {
+						if rmMs := normalizeJdTsToMillis(int64(rc)); rmMs > tsMs {
+							tsMs = rmMs
+						}
+					}
+					if tsMs > persistedSkuSlotTs[sk] || persistedSkuSlotTs[sk] == 0 {
+						persistedSkuSlotTs[sk] = tsMs
+					}
 				}
 				if sel, ok := rm["selected_assets"].(map[string]any); ok {
 					if pc, ok2 := sel["persona_card"].(map[string]any); ok2 {
@@ -299,7 +345,11 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 		if k == selfKey {
 			continue
 		}
-		if !persistedGlobalSlots[k] {
+		globalAlreadyPersisted := false
+		if pTs, ok := persistedGlobalSlotTs[k]; ok && entry.ReservedAtMillis > 0 && pTs >= entry.ReservedAtMillis {
+			globalAlreadyPersisted = true
+		}
+		if !globalAlreadyPersisted {
 			if entry.SceneGroupID != "" {
 				globalGroupCounts[entry.SceneGroupID]++
 				globalGroupRecent7d[entry.SceneGroupID]++
@@ -317,6 +367,7 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 				if pu != "" {
 					globalPoseCounts[pu]++
 					globalPoseRecent7d[pu]++
+					inFlightPosesMap[pu] = struct{}{}
 				}
 			}
 			for _, pk := range entry.PairKeys {
@@ -325,7 +376,11 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 				}
 			}
 		}
-		if sku.ID <= 0 || !strings.HasPrefix(k, prefix) || persistedSkuSlots[k] {
+		skuAlreadyPersisted := false
+		if pTs, ok := persistedSkuSlotTs[k]; ok && entry.ReservedAtMillis > 0 && pTs >= entry.ReservedAtMillis {
+			skuAlreadyPersisted = true
+		}
+		if sku.ID <= 0 || !strings.HasPrefix(k, prefix) || skuAlreadyPersisted {
 			continue
 		}
 		if entry.SceneGroupID != "" {
@@ -368,22 +423,28 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 		poses = append(poses, k)
 	}
 	sort.Strings(poses)
+	inFlightPoses := make([]string, 0, len(inFlightPosesMap))
+	for k := range inFlightPosesMap {
+		inFlightPoses = append(inFlightPoses, k)
+	}
+	sort.Strings(inFlightPoses)
 
 	return map[string]any{
-		"used_scene_group_ids":       groups,
-		"used_space_type_counts":     spaceCounts,
-		"used_lighting_tag_counts":   lightCounts,
-		"global_scene_group_counts":  globalGroupCounts,
+		"used_scene_group_ids":         groups,
+		"used_space_type_counts":       spaceCounts,
+		"used_lighting_tag_counts":     lightCounts,
+		"global_scene_group_counts":    globalGroupCounts,
 		"global_scene_group_recent_7d": globalGroupRecent7d,
 		"recent_cooldown_scene_groups": recentCooldownGroups,
-		"global_env_uid_counts":      globalEnvUIDCounts,
-		"global_space_type_counts":   globalSpaceCounts,
-		"global_pose_counts":         globalPoseCounts,
-		"global_pose_recent_7d":      globalPoseRecent7d,
-		"global_pair_counts":         globalPairCounts,
-		"used_persona_ids":           personas,
-		"used_pose_uids":             poses,
-		"used_pose_family_counts":    familyCounts,
+		"global_env_uid_counts":        globalEnvUIDCounts,
+		"global_space_type_counts":     globalSpaceCounts,
+		"global_pose_counts":           globalPoseCounts,
+		"global_pose_recent_7d":        globalPoseRecent7d,
+		"global_pair_counts":           globalPairCounts,
+		"used_persona_ids":             personas,
+		"used_pose_uids":               poses,
+		"in_flight_pose_uids":          inFlightPoses,
+		"used_pose_family_counts":      familyCounts,
 	}, slotHasExistingPost
 }
 
@@ -409,6 +470,7 @@ func reserveSkuRecipeSlot(skuID int64, slotIndex int, persona map[string]any, sh
 		return
 	}
 	var entry skuInFlightRecipeEntry
+	entry.ReservedAtMillis = time.Now().UnixMilli()
 	entry.ExpiresAt = time.Now().Add(15 * time.Minute)
 	if len(persona) > 0 {
 		for _, k := range []string{"id", "asset_uid"} {
@@ -990,14 +1052,22 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 						roles = append(roles, "persona")
 					}
 				}
-				posePath := strings.TrimSpace(shotsPlan[idx].PosePath)
-				if posePath == "" && strings.TrimSpace(shotsPlan[idx].PoseUID) != "" && idx < len(out.PosePaths) {
-					posePath = strings.TrimSpace(out.PosePaths[idx])
-				}
-				if posePath != "" {
-					roles = append(roles, "pose")
-					originRoles = append(originRoles, "pose")
-					anchorRoles = append(anchorRoles, "pose")
+				poseAllowed := shotsPlan[idx].UsePoseRef == nil || *shotsPlan[idx].UsePoseRef
+				if !poseAllowed {
+					shotsPlan[idx].PoseUID = ""
+					shotsPlan[idx].PosePath = ""
+					shotsPlan[idx].PoseURL = ""
+					shotsPlan[idx].RecomposedPosePath = ""
+				} else {
+					posePath := strings.TrimSpace(shotsPlan[idx].PosePath)
+					if posePath == "" && strings.TrimSpace(shotsPlan[idx].PoseUID) != "" && idx < len(out.PosePaths) {
+						posePath = strings.TrimSpace(out.PosePaths[idx])
+					}
+					if posePath != "" {
+						roles = append(roles, "pose")
+						originRoles = append(originRoles, "pose")
+						anchorRoles = append(anchorRoles, "pose")
+					}
 				}
 			}
 			shotEnv := strings.TrimSpace(shotsPlan[idx].EnvPath)
@@ -1069,15 +1139,57 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 		if strings.TrimSpace(logoDesc) != "" {
 			rePayload["logo_desc"] = strings.TrimSpace(logoDesc)
 		}
-		if len(shotsPlan) > 0 && strings.TrimSpace(shotsPlan[0].EnvUID) != "" {
-			rePayload["override_env_uid"] = strings.TrimSpace(shotsPlan[0].EnvUID)
-		} else if selEnvUID != "" {
-			rePayload["override_env_uid"] = selEnvUID
-		}
+		hasLockedEnvs := false
 		if disallowSeated {
 			rePayload["disallow_seated"] = true
+		} else if selEnvUID == "" && len(shotsPlan) > 0 {
+			lockedPoses := make([]string, 0, len(shotsPlan))
+			lockedPoseSlots := make([]string, len(shotsPlan))
+			lockedEnvs := make([]string, 0, len(shotsPlan))
+			for i, sp := range shotsPlan {
+				pu := strings.TrimSpace(sp.PoseUID)
+				if sp.UsePoseRef != nil && !*sp.UsePoseRef {
+					pu = ""
+				}
+				lockedPoseSlots[i] = pu
+				if pu != "" {
+					lockedPoses = append(lockedPoses, pu)
+				}
+				if eu := strings.TrimSpace(sp.EnvUID); eu != "" {
+					lockedEnvs = append(lockedEnvs, eu)
+				}
+			}
+			rePayload["locked_pose_slots"] = lockedPoseSlots
+			if len(lockedPoses) == len(shotsPlan) {
+				rePayload["locked_pose_uids"] = lockedPoses
+			}
+			if len(lockedEnvs) == len(shotsPlan) {
+				rePayload["locked_env_uids"] = lockedEnvs
+				hasLockedEnvs = true
+			}
 		}
-		if reOut, reErr := runJdPromptOrchestratorScript(ctx, scriptPath, rePayload); reErr == nil && reOut != nil && !reOut.Skipped && len(reOut.ShotsPlan) > 0 {
+		// 仅在未完整锁定 4 槽位 EnvUID 时回落传 override_env_uid，避免单场景锚点覆盖 4 镜头各自精确顺序
+		if !hasLockedEnvs {
+			if len(shotsPlan) > 0 && strings.TrimSpace(shotsPlan[0].EnvUID) != "" {
+				rePayload["override_env_uid"] = strings.TrimSpace(shotsPlan[0].EnvUID)
+			} else if selEnvUID != "" {
+				rePayload["override_env_uid"] = selEnvUID
+			}
+		}
+		var reOut *rawPromptOrchestratorStdout
+		var reErr error
+		if !previewOnly && (disallowSeated || selEnvUID != "") {
+			globalStage1SelectMu.Lock()
+			rePayload["sku_history"], _ = s.collectSkuRecipeHistoryWithStatus(sku, slotIndex)
+			reOut, reErr = runJdPromptOrchestratorScript(ctx, scriptPath, rePayload)
+			if reErr == nil && reOut != nil && !reOut.Skipped && len(reOut.ShotsPlan) > 0 {
+				reserveSkuRecipeSlotFromRaw(sku.ID, slotIndex, reOut)
+			}
+			globalStage1SelectMu.Unlock()
+		} else {
+			reOut, reErr = runJdPromptOrchestratorScript(ctx, scriptPath, rePayload)
+		}
+		if reErr == nil && reOut != nil && !reOut.Skipped && len(reOut.ShotsPlan) > 0 {
 			if disallowSeated {
 				reOut, snap = s.ensureSelectedAssetsLocalAndRecomposeIfNeeded(ctx, scriptPath, rePayload, reOut, snap)
 				if snap != nil {
@@ -1105,6 +1217,7 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 			for i := range shotsPlan {
 				if i < len(reOut.ShotsPlan) {
 					rsp := reOut.ShotsPlan[i]
+					prevPoseUID := strings.TrimSpace(shotsPlan[i].PoseUID)
 					savedGaze := shotsPlan[i].HeadAndGaze
 					savedAct := shotsPlan[i].ActionAndHands
 					if rsp.ShotIndex <= 0 {
@@ -1138,10 +1251,11 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 					if len(rsp.LightingRule) == 0 && len(lightingPayload) > 0 {
 						rsp.LightingRule = lightingPayload
 					}
-					if keepGaze && savedGaze != "" {
+					samePose := prevPoseUID != "" && strings.TrimSpace(rsp.PoseUID) == prevPoseUID
+					if samePose && keepGaze && savedGaze != "" {
 						rsp.HeadAndGaze = savedGaze
 					}
-					if keepAction && savedAct != "" {
+					if samePose && keepAction && savedAct != "" {
 						rsp.ActionAndHands = savedAct
 					}
 					shotsPlan[i] = rsp
@@ -1157,6 +1271,12 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 			if len(shotsPlan) > 0 && strings.TrimSpace(shotsPlan[0].EnvUID) != "" {
 				enrichedSel["env_uid"] = shotsPlan[0].EnvUID
 				enrichedSel["env_url"] = shotsPlan[0].EnvURL
+			}
+			if len(shotsPlan) > 0 && strings.TrimSpace(shotsPlan[0].SceneGroupID) != "" {
+				enrichedSel["scene_group_id"] = shotsPlan[0].SceneGroupID
+			}
+			if len(shotsPlan) > 0 && strings.TrimSpace(shotsPlan[0].SpaceType) != "" {
+				enrichedSel["space_type"] = shotsPlan[0].SpaceType
 			}
 			rePoseUIDs := make([]string, 0, len(shotsPlan))
 			rePoseURLs := make([]string, 0, len(shotsPlan))
@@ -1201,13 +1321,18 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 		populateJdShotComposedPreviewURLs(shotsPlan, s.store.JdVisualAssetsDir())
 	}
 
+	noEnvAssets := len(envByUID) == 0 && len(out.CandidateEnvs) == 0 && strings.TrimSpace(out.EnvSheetPath) == ""
 	if bypassStage2VLM {
 		prodFacts = readyFactsSummary
 		envFacts = cachedEnvFacts
-	} else if (runMode == "single" || runMode == "grid") && useVisualAssets && len(shotsPlan) > 0 && skuFactsReady && cachedEnvFacts != "" {
-		// 商品外观摘要 + 空镜真值均已入库持久化，直接本地确定性重排免调 Stage-2 VLM（跨槽位/跨商品省 80%+ Token 与 6~10s）
-		multimodalUsed = true
-		promptGenModel = "cached-stage2-facts"
+	} else if (runMode == "single" || runMode == "grid") && useVisualAssets && len(shotsPlan) > 0 && skuFactsReady && (cachedEnvFacts != "" || noEnvAssets) {
+		// 商品外观摘要与空镜真值已就绪（或视觉资产库暂无空镜）时，直接本地确定性重排免调 Stage-2 VLM
+		if noEnvAssets {
+			promptGenModel = "cached-multiview-facts"
+		} else {
+			multimodalUsed = true
+			promptGenModel = "cached-stage2-facts"
+		}
 		prodFacts = readyFactsSummary
 		envFacts = cachedEnvFacts
 		runDeterministicReorchestrate(
@@ -1256,9 +1381,21 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 		}
 	}
 	for k, v := range singlePrompts {
-		singlePrompts[k] = legacyPictureTagRe.ReplaceAllString(v, "@图$1")
+		singlePrompts[k] = sanitizeJdSafetyPromptTerms(legacyPictureTagRe.ReplaceAllString(v, "@图$1"))
 	}
-	out.GridPrompt = legacyPictureTagRe.ReplaceAllString(out.GridPrompt, "@图$1")
+	out.GridPrompt = sanitizeJdSafetyPromptTerms(legacyPictureTagRe.ReplaceAllString(out.GridPrompt, "@图$1"))
+
+	activePoseCount := 0
+	for _, sp := range shotsPlan {
+		poseAllowed := sp.UsePoseRef == nil || *sp.UsePoseRef
+		if useVisualAssets && poseAllowed && strings.TrimSpace(sp.PosePath) != "" {
+			activePoseCount++
+		}
+	}
+	if activePoseCount == 0 && useVisualAssets && len(shotsPlan) == 0 && len(out.PosePaths) > 0 {
+		activePoseCount = len(out.PosePaths)
+	}
+	usedPose = useVisualAssets && activePoseCount > 0
 
 	refs := make([]string, 0, 9)
 	if mvRef != "" {
@@ -1294,28 +1431,28 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 			return ""
 		}
 
+		activePoseCount = 0
 		if usedPose {
 			gridPosePaths := make([]string, 0, 4)
 			for i := 0; i < len(shotsPlan) && i < 4; i++ {
-				var fallbackOutPath string
-				if i < len(out.PosePaths) {
-					fallbackOutPath = out.PosePaths[i]
+				if shotsPlan[i].UsePoseRef != nil && !*shotsPlan[i].UsePoseRef {
+					continue
 				}
-				chosen := firstExistingFile(shotsPlan[i].RecomposedPosePath, shotsPlan[i].PosePath, fallbackOutPath)
+				chosen := firstExistingFile(shotsPlan[i].RecomposedPosePath, shotsPlan[i].PosePath)
 				if chosen != "" {
 					gridPosePaths = append(gridPosePaths, chosen)
 				}
 			}
-			if len(gridPosePaths) < 4 {
-				return fallbackResult("独立动作/构图线稿不足4张，安全回退单图", promptSkill)
-			}
 			for _, pPath := range gridPosePaths {
 				pURI, pErr := loadCachedRefURI(pPath)
 				if pErr != nil {
-					return fallbackResult("读取动作/构图线稿失败，安全回退单图："+fmt.Sprint(pErr), promptSkill)
+					log.Printf("[jd-orchestrator] 读取弹性动作线稿失败(%s): %v，降级跳过该线稿", pPath, pErr)
+					continue
 				}
 				refs = append(refs, pURI)
+				activePoseCount++
 			}
+			usedPose = activePoseCount > 0
 		}
 		if usedEnv {
 			gridEnvPaths := make([]string, 0, 4)
@@ -1365,19 +1502,20 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 				routeMode = "wearable-single-1ref"
 			}
 		} else {
+			isObj := strings.EqualFold(out.ProductMode, "object")
+			prefix := "wearable"
+			if isObj {
+				prefix = "object"
+			}
 			switch {
-			case strings.EqualFold(out.ProductMode, "object") && usedPose && usedEnv:
-				routeMode = "object-9ref"
-			case usedPose && usedEnv:
-				routeMode = "wearable-9ref"
-			case usedPose && !usedEnv && strings.EqualFold(out.ProductMode, "object"):
-				routeMode = "object-5ref"
+			case usedEnv && activePoseCount >= 4:
+				routeMode = prefix + "-9ref"
+			case usedEnv && activePoseCount >= 1:
+				routeMode = fmt.Sprintf("%s-elastic-%dref", prefix, 1+activePoseCount+4)
+			case usedEnv:
+				routeMode = prefix + "-5ref"
 			case usedPose && !usedEnv:
-				routeMode = "wearable-5ref"
-			case !usedPose && usedEnv && strings.EqualFold(out.ProductMode, "object"):
-				routeMode = "object-5ref"
-			case !usedPose && usedEnv:
-				routeMode = "env-5ref"
+				routeMode = prefix + "-5ref"
 			default:
 				if strings.TrimSpace(out.ProductMode) != "" {
 					routeMode = strings.TrimSpace(out.ProductMode) + "-1ref"
@@ -1412,8 +1550,8 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 			} else {
 				refs = append(refs, "multiview")
 			}
-			if usedPose {
-				refs = append(refs, "pose_tl", "pose_tr", "pose_bl", "pose_br")
+			for i := 0; i < activePoseCount && i < 4; i++ {
+				refs = append(refs, fmt.Sprintf("pose_%d", i+1))
 			}
 			if usedEnv {
 				refs = append(refs, "env_tl", "env_tr", "env_bl", "env_br")
@@ -1482,6 +1620,7 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 		ShotsPlan:          shotsPlan,
 		PosePaths:          out.PosePaths,
 		EnvSheetPath:       out.EnvSheetPath,
+		PosePlanMode:       strings.TrimSpace(out.PosePlanMode),
 		PoseCount:          len(out.PosePaths),
 		RefsCount:          refsCount,
 		SnapshotUpdatedAt:  snapUpdatedAt,
@@ -1506,7 +1645,15 @@ func (s *Server) BuildJdSkuPostPreviewPayload(ctx context.Context, sku model.JdS
 	if multiviewReady {
 		mv = *sku.Multiview
 		hasSummaryFacts := strings.TrimSpace(mv.Summary) != "" && !isGenericJdMultiviewSummary(mv.Summary, sku.SkuName)
-		if s.findCachedJdSkuMultiviewLocalPath(sku.ID, mv.URL) != "" || !hasSummaryFacts {
+		if cachedPath := s.findCachedJdSkuMultiviewLocalPath(sku.ID, mv.URL); cachedPath != "" {
+			if raw, rErr := os.ReadFile(cachedPath); rErr == nil && len(raw) > 0 {
+				mvRaw = raw
+				mvRef = "multiview"
+			} else if raw, _, lErr := s.loadJdCandidateImage(ctx, sku.ID, mv.URL); lErr == nil && len(raw) > 0 {
+				mvRaw = raw
+				mvRef = "multiview"
+			}
+		} else if !hasSummaryFacts {
 			if raw, _, lErr := s.loadJdCandidateImage(ctx, sku.ID, mv.URL); lErr == nil && len(raw) > 0 {
 				mvRaw = raw
 				mvRef = "multiview"
@@ -1567,6 +1714,8 @@ func (s *Server) BuildJdSkuPostPreviewPayload(ctx context.Context, sku model.JdS
 		"route_mode":           res.Input.RouteMode,
 		"fusionMode":           res.Input.RouteMode,
 		"fusion_mode":          res.Input.RouteMode,
+		"pose_plan_mode":       res.PosePlanMode,
+		"posePlanMode":         res.PosePlanMode,
 		"usedOrchestrator":     res.UsedOrchestrator,
 		"used_orchestrator":    res.UsedOrchestrator,
 		"skipped":              res.Skipped,

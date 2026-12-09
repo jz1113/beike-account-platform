@@ -1108,6 +1108,25 @@ paths:
                       - true
                   total:
                     type: integer
+                  summary:
+                    type: object
+                    properties:
+                      totalCount:
+                        type: integer
+                      successCount:
+                        type: integer
+                      refundedCount:
+                        type: integer
+                      reservedCount:
+                        type: integer
+                      selfHostedFreeCount:
+                        type: integer
+                      settledPoints:
+                        type: number
+                      reservedPoints:
+                        type: number
+                      costYuan:
+                        type: number
                   logs:
                     type: array
                     items:
@@ -1146,6 +1165,10 @@ paths:
             type: string
         - in: query
           name: status
+          schema:
+            type: string
+        - in: query
+          name: source
           schema:
             type: string
         - in: query
@@ -5655,6 +5678,10 @@ paths:
           name: status
           schema:
             type: string
+        - in: query
+          name: source
+          schema:
+            type: string
             enum:
               - '1'
           description: 传 1 查询节点执行状态
@@ -7402,6 +7429,10 @@ paths:
       parameters:
         - in: query
           name: status
+          schema:
+            type: string
+        - in: query
+          name: source
           schema:
             type: string
         - in: query
@@ -9325,6 +9356,8 @@ components:
         userId:
           type: string
         userEmail:
+          type: string
+        userNickname:
           type: string
         keyId:
           type: string

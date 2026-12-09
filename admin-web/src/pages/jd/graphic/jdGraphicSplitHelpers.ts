@@ -189,7 +189,10 @@ export function extractFinishedImages(
   return [];
 }
 
-export function cleanMultiviewSummary(summary?: string, title?: string): string {
+export function cleanMultiviewSummary(
+  summary?: string,
+  title?: string,
+): string {
   const s = (summary || '').trim();
   if (!s) return '';
   const stripLeadingPunct = (val: string) =>

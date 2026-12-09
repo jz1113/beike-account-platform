@@ -138,6 +138,60 @@
       "supportEdits": true
     },
     {
+      "id": "gemini-nano-banana-3-4k",
+      "capability": "image",
+      "vendor": "google",
+      "name": "Nano Banana 3 4K",
+      "shortName": "Nano Banana 3 4K",
+      "adapter": "gemini-nano",
+      "docs": "docs/README.md#models",
+      "badge": "3.0 4K",
+      "description": "Google Gemini Nano Banana 3 4K 超清生图与智能修图，支持 14 种画幅比例",
+      "supportedQualities": [
+        "high",
+        "medium",
+        "low"
+      ],
+      "defaultSize": "4096x4096",
+      "supportEdits": true
+    },
+    {
+      "id": "gemini-nano-banana-3-2k",
+      "capability": "image",
+      "vendor": "google",
+      "name": "Nano Banana 3 2K",
+      "shortName": "Nano Banana 3 2K",
+      "adapter": "gemini-nano",
+      "docs": "docs/README.md#models",
+      "badge": "3.0 2K",
+      "description": "Google Gemini Nano Banana 3 2K 高清生图与智能修图，支持 14 种画幅比例",
+      "supportedQualities": [
+        "high",
+        "medium",
+        "low"
+      ],
+      "defaultSize": "2048x2048",
+      "supportEdits": true
+    },
+    {
+      "id": "gemini-nano-banana-3",
+      "capability": "image",
+      "vendor": "google",
+      "name": "Nano Banana 3",
+      "shortName": "Nano Banana 3",
+      "adapter": "gemini-nano",
+      "docs": "docs/README.md#models",
+      "badge": "3.0 新一代",
+      "description": "Google Gemini Nano Banana 3 新一代高精度生图与智能修图，支持 1K/2K/4K 与 14 种比例",
+      "supportedQualities": [
+        "high",
+        "medium",
+        "low"
+      ],
+      "defaultSize": "2048x2048",
+      "supportEdits": true
+    },
+    {
       "id": "gemini-nano-banana-2.1",
       "capability": "image",
       "vendor": "google",
@@ -157,6 +211,40 @@
       "supportEdits": true
     },
     {
+      "id": "gemini-nano-banana-2.1-4k",
+      "capability": "image",
+      "vendor": "google",
+      "name": "Nano Banana 2.1 4K",
+      "shortName": "Nano Banana 2.1 4K",
+      "adapter": "gemini-nano",
+      "docs": "docs/README.md#models",
+      "description": "Google Gemini Nano Banana 2.1 4K 超清固定档位通道",
+      "supportedQualities": [
+        "high",
+        "medium",
+        "low"
+      ],
+      "defaultSize": "4096x4096",
+      "supportEdits": true
+    },
+    {
+      "id": "gemini-nano-banana-2.1-2k",
+      "capability": "image",
+      "vendor": "google",
+      "name": "Nano Banana 2.1 2K",
+      "shortName": "Nano Banana 2.1 2K",
+      "adapter": "gemini-nano",
+      "docs": "docs/README.md#models",
+      "description": "Google Gemini Nano Banana 2.1 2K 高清固定档位通道",
+      "supportedQualities": [
+        "high",
+        "medium",
+        "low"
+      ],
+      "defaultSize": "2048x2048",
+      "supportEdits": true
+    },
+    {
       "id": "minimax-h3-image",
       "capability": "image",
       "vendor": "minimax",
@@ -164,7 +252,21 @@
       "shortName": "MiniMax-H3-Image",
       "adapter": "minimax-h3-image",
       "docs": "docs/README.md#models",
-      "description": "MiniMax H3 生图与多参考图编辑",
+      "description": "MiniMax H3 生图与最多 16 张参考图编辑",
+      "defaultSize": "1536x2048",
+      "supportEdits": true
+    },
+    {
+      "id": "moss-image-sft",
+      "capability": "image",
+      "vendor": "openmoss",
+      "name": "MOSS-Image-SFT",
+      "shortName": "MOSS-Image-SFT",
+      "adapter": "minimax-h3-image",
+      "docs": "docs/README.md#models",
+      "badge": "云卡精排",
+      "description": "MOSS-Image-SFT 精确中英文渲染、JSON Layout 排版与多图指令编辑",
+      "defaultSize": "1536x2048",
       "supportEdits": true
     },
     {
@@ -212,9 +314,22 @@
       "shortName": "Qwen 2.1 Turbo",
       "adapter": "minimax-h3-image",
       "docs": "docs/README.md#models",
-      "badge": "自建极速",
-      "description": "开源通义千问 Qwen-Image-2.1-Turbo 8步极速文生图与多图编辑（支持 RGBA 透明通道）",
-      "defaultSize": "1024x1024",
+      "badge": "云卡极速",
+      "description": "开源通义千问 Qwen-Image-2.1-Turbo 4步极速文生图与多图编辑",
+      "defaultSize": "1536x2048",
+      "supportEdits": true
+    },
+    {
+      "id": "flux.2-klein-4b",
+      "capability": "image",
+      "vendor": "bfl",
+      "name": "FLUX.2-klein-4B",
+      "shortName": "FLUX.2 klein 4B",
+      "adapter": "minimax-h3-image",
+      "docs": "docs/README.md#models",
+      "badge": "云卡4步",
+      "description": "Black Forest Labs FLUX.2-klein-4B 4步高速轻量化文生图与局部编辑",
+      "defaultSize": "1536x2048",
       "supportEdits": true
     },
     {
@@ -952,6 +1067,12 @@
     "alibaba/qwen-image-3/text-to-image": "qwen-image-3",
     "qwen/qwen-image-2.1-turbo": "qwen-image-2.1-turbo",
     "qwen-image-2-1-turbo": "qwen-image-2.1-turbo",
+    "qwen-image-2.1": "qwen-image-2.1-turbo",
+    "qwen21": "qwen-image-2.1-turbo",
+    "moss": "moss-image-sft",
+    "moss-image": "moss-image-sft",
+    "flux2-klein-4b": "flux.2-klein-4b",
+    "flux-klein-4b": "flux.2-klein-4b",
     "minimaxai/minimax-h3-image": "minimax-h3-image",
     "doubao-seedance-2-0-mini": "doubao-seedance-2.0-mini",
     "doubao-seedance-2-0-mini-260615": "doubao-seedance-2.0-mini",
@@ -972,7 +1093,12 @@
     "seedream-5.0-flash": "doubao-seedream-5-0-flash-260915",
     "dola-seedream-5.0-flash": "doubao-seedream-5-0-flash-260915",
     "gemini-nano-banana-2.1-preview": "gemini-nano-banana-2.1",
+    "nano-banana-3": "gemini-nano-banana-3",
+    "nano-banana-3-2k": "gemini-nano-banana-3-2k",
+    "nano-banana-3-4k": "gemini-nano-banana-3-4k",
     "nano-banana-2.1": "gemini-nano-banana-2.1",
+    "nano-banana-2.1-2k": "gemini-nano-banana-2.1-2k",
+    "nano-banana-2.1-4k": "gemini-nano-banana-2.1-4k",
     "nano-banana-2.1-preview": "gemini-nano-banana-2.1",
     "kling-video-4.0": "kling-4.0",
     "magi2": "magi-2",
@@ -1072,8 +1198,28 @@
       "pattern": "(?:doubao-seedream-5[.-]0-flash(?:-260915)?|seedream-(?:v5|5[.]0)-flash|dola-seedream-5[.]0-flash)"
     },
     {
+      "profile": "gemini-nano-banana-3-4k",
+      "pattern": "(?:gemini-)?nano-banana-3-4k"
+    },
+    {
+      "profile": "gemini-nano-banana-3-2k",
+      "pattern": "(?:gemini-)?nano-banana-3-2k"
+    },
+    {
+      "profile": "gemini-nano-banana-3",
+      "pattern": "(?:gemini-)?nano-banana-3"
+    },
+    {
       "profile": "gemini-nano-banana-2.1",
       "pattern": "(?:gemini-)?nano-banana-2\\.1(?:-preview)?"
+    },
+    {
+      "profile": "gemini-nano-banana-2.1-4k",
+      "pattern": "(?:gemini-)?nano-banana-2\\.1-4k"
+    },
+    {
+      "profile": "gemini-nano-banana-2.1-2k",
+      "pattern": "(?:gemini-)?nano-banana-2\\.1-2k"
     },
     {
       "profile": "qwen-image-3",
@@ -1081,7 +1227,15 @@
     },
     {
       "profile": "qwen-image-2.1-turbo",
-      "pattern": "qwen-image-2[.-]1-turbo"
+      "pattern": "qwen-image-2[.-]1(?:-turbo)?|qwen21"
+    },
+    {
+      "profile": "flux.2-klein-4b",
+      "pattern": "flux[.]?2-klein-4b|flux-klein-4b"
+    },
+    {
+      "profile": "moss-image-sft",
+      "pattern": "moss-image-sft|moss-image|moss"
     },
     {
       "profile": "minimax-h3-image",

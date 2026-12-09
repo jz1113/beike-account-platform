@@ -16,6 +16,24 @@ import (
 	"meituan-novel-backend/internal/model"
 )
 
+const jdVisualStatsCacheTTL = 45 * time.Second
+
+type jdVisualStatsCacheEntry struct {
+	stats        model.JdVisualAssetStats
+	usageSummary JdVisualAssetUsageSummary
+	expiresAt    time.Time
+}
+
+// InvalidateJdVisualAssetStatsCache 清空视觉资产全表聚合统计与使用频次缓存。
+func (s *Store) InvalidateJdVisualAssetStatsCache() {
+	if s == nil {
+		return
+	}
+	s.visualStatsMu.Lock()
+	s.visualStatsCache = nil
+	s.visualStatsMu.Unlock()
+}
+
 var visualFocalLengthRe = regexp.MustCompile(`(?i)\b\d{2,3}mm\b`)
 
 const jdVisualAssetCols = `
@@ -167,8 +185,17 @@ func hydrateJdVisualAssetDerivedFields(it *model.JdVisualAssetItem) {
 	if it.AssetKind == model.JdVisualAssetKindPoseSingle && it.PosePool == "" {
 		it.PosePool = derivePosePoolFallback(it, meta)
 	}
+	if pc := jsonMapString(meta, "pose_category"); pc != "" {
+		it.PoseCategory = strings.ToLower(pc)
+	}
+	if it.AssetKind == model.JdVisualAssetKindPoseSingle && it.PoseCategory == "" {
+		it.PoseCategory = derivePoseCategoryFallback(it, meta)
+	}
 	if su := jsonMapString(meta, "scene_usage"); su != "" {
 		it.SceneUsage = strings.ToLower(su)
+	}
+	if ct := jsonMapString(meta, "carrier_type"); ct != "" {
+		it.CarrierType = strings.ToLower(ct)
 	}
 	if se := jsonMapString(meta, "space_env"); se != "" {
 		it.SpaceEnv = strings.ToLower(se)
@@ -183,6 +210,9 @@ func hydrateJdVisualAssetDerivedFields(it *model.JdVisualAssetItem) {
 			} else {
 				it.SceneUsage = "human"
 			}
+		}
+		if it.CarrierType == "" {
+			it.CarrierType = deriveCarrierTypeFallback(it, meta)
 		}
 		if it.SpaceEnv == "" {
 			if jsonMapBool(meta, "is_indoor") {
@@ -223,6 +253,44 @@ func derivePosePoolFallback(it *model.JdVisualAssetItem, meta map[string]any) st
 		return "WEAR_UPPER"
 	}
 	return "WEAR_FULL"
+}
+
+func derivePoseCategoryFallback(it *model.JdVisualAssetItem, meta map[string]any) string {
+	placement := strings.ToLower(jsonMapString(meta, "placement"))
+	if placement == "floor_stand" {
+		return "floor_layout"
+	}
+	pp := strings.ToUpper(strings.TrimSpace(it.PosePool))
+	if strings.EqualFold(it.ProductMode, "object") || strings.EqualFold(it.BodyZone, "object") || pp == "STILL_PAIR" || pp == "STILL_ITEM" {
+		return "still_layout"
+	}
+	ss := strings.ToUpper(strings.TrimSpace(it.ShotScale))
+	if reqSeat, ok := meta["requires_seating"].(bool); (ok && reqSeat) || ss == "SEATED_FULL" || placement == "wear_seat" || strings.EqualFold(it.Slot, "DYNAMIC_SEATED") {
+		return "human_seated"
+	}
+	if strings.EqualFold(it.BodyZone, "footwear") || pp == "WEAR_FOOT" || ss == "LOW_ANGLE_SHOE" {
+		return "footwear_legs"
+	}
+	if ss == "MACRO_DETAIL" && !strings.EqualFold(it.ProductMode, "object") {
+		return "detail_closeup"
+	}
+	if pp == "WEAR_UPPER" ||
+		(!strings.EqualFold(it.BodyZone, "lower_body") &&
+			(strings.EqualFold(it.Slot, "HALF_BODY") || ss == "CHEST_HALF" || ss == "UPPER_BODY" || ss == "HALF_BODY" || ss == "WAIST_UP" || ss == "HEAD_CLOSEUP" || ss == "HAND_DETAIL")) {
+		return "human_upper"
+	}
+	return "human_full"
+}
+
+func deriveCarrierTypeFallback(it *model.JdVisualAssetItem, meta map[string]any) string {
+	placement := strings.ToLower(jsonMapString(meta, "placement"))
+	if placement == "floor_stand" {
+		return "floor_surface"
+	}
+	if strings.EqualFold(it.SceneUsage, "still") || strings.EqualFold(it.ProductMode, "object") || placement == "flatlay" {
+		return "tabletop"
+	}
+	return "human_space"
 }
 
 func unmarshalVisualMeta(metaJSON string) map[string]any {
@@ -899,6 +967,17 @@ func (s *Store) GetJdVisualAssetStats() (model.JdVisualAssetStats, error) {
 }
 
 func (s *Store) getJdVisualAssetStatsWithUsage() (model.JdVisualAssetStats, JdVisualAssetUsageSummary, error) {
+	if s != nil {
+		s.visualStatsMu.RLock()
+		cached := s.visualStatsCache
+		if cached != nil && time.Now().Before(cached.expiresAt) {
+			stCopy, usCopy := cached.stats, cached.usageSummary
+			s.visualStatsMu.RUnlock()
+			return stCopy, usCopy, nil
+		}
+		s.visualStatsMu.RUnlock()
+	}
+
 	stats := model.JdVisualAssetStats{
 		PosePools:          make(map[string]int),
 		Categories:         make([]string, 0),
@@ -930,6 +1009,7 @@ func (s *Store) getJdVisualAssetStatsWithUsage() (model.JdVisualAssetStats, JdVi
 	focalSet := make(map[string]struct{})
 	sceneGroupSet := make(map[string]struct{})
 	activeSceneGroupSet := make(map[string]struct{})
+	rejectedSceneGroupSet := make(map[string]struct{})
 	usedNonZeroSum := 0
 	usedNonZeroDenom := 0
 
@@ -949,9 +1029,13 @@ func (s *Store) getJdVisualAssetStatsWithUsage() (model.JdVisualAssetStats, JdVi
 			stats.NeedsAdjustCount++
 		}
 		isActiveEnabled := enabled != 0 && !isNeedsAdjust
+		negCnt := int(jsonMapFloat(meta, "reject_count")) + int(jsonMapFloat(meta, "single_delete_count"))
 		switch kind {
 		case model.JdVisualAssetKindPoseSingle:
 			stats.PoseCount++
+			if negCnt > 0 {
+				stats.PoseRejectedCount++
+			}
 			addVisualAssetCategories(poseCatSet, catL3, meta)
 			tmpIt := model.JdVisualAssetItem{AssetKind: kind, Slot: slot, Title: jsonMapString(meta, "title"), BodyZone: jsonMapString(meta, "body_zone"), ShotScale: jsonMapString(meta, "shot_scale")}
 			pp := strings.ToUpper(jsonMapString(meta, "pose_pool"))
@@ -971,6 +1055,9 @@ func (s *Store) getJdVisualAssetStatsWithUsage() (model.JdVisualAssetStats, JdVi
 			}
 		case model.JdVisualAssetKindEnvSheet:
 			stats.EnvCount++
+			if negCnt > 0 {
+				stats.EnvRejectedCount++
+			}
 			addVisualAssetCategories(envCatSet, catL3, meta)
 			if st := jsonMapString(meta, "scene_type"); st != "" {
 				sceneTypeSet[st] = struct{}{}
@@ -987,6 +1074,9 @@ func (s *Store) getJdVisualAssetStatsWithUsage() (model.JdVisualAssetStats, JdVi
 			}
 			if sg != "" {
 				sceneGroupSet[sg] = struct{}{}
+				if negCnt > 0 {
+					rejectedSceneGroupSet[sg] = struct{}{}
+				}
 				if isActiveEnabled {
 					activeSceneGroupSet[sg] = struct{}{}
 				}
@@ -1050,6 +1140,7 @@ func (s *Store) getJdVisualAssetStatsWithUsage() (model.JdVisualAssetStats, JdVi
 		}
 	}
 	stats.SceneGroupCount = len(sceneGroupSet)
+	stats.SceneGroupRejectedCount = len(rejectedSceneGroupSet)
 	stats.Categories = sortedSetKeys(catSet)
 	stats.PoseCategories = sortedSetKeys(poseCatSet)
 	stats.EnvCategories = sortedSetKeys(envCatSet)
@@ -1067,14 +1158,29 @@ func (s *Store) getJdVisualAssetStatsWithUsage() (model.JdVisualAssetStats, JdVi
 		}
 		return stats.CameraFocalLengths[i] < stats.CameraFocalLengths[j]
 	})
+	if s != nil {
+		s.visualStatsMu.Lock()
+		s.visualStatsCache = &jdVisualStatsCacheEntry{
+			stats:        stats,
+			usageSummary: usageSummary,
+			expiresAt:    time.Now().Add(jdVisualStatsCacheTTL),
+		}
+		s.visualStatsMu.Unlock()
+	}
 	return stats, usageSummary, nil
 }
 
 // ListJdVisualAssets 按条件筛选视觉资产，同时返回全量统计 stats。
 func (s *Store) ListJdVisualAssets(filter model.JdVisualAssetFilter) ([]model.JdVisualAssetItem, model.JdVisualAssetStats, error) {
+	items, _, _, stats, err := s.ListJdVisualAssetsPaged(filter)
+	return items, stats, err
+}
+
+// ListJdVisualAssetsPaged 按条件筛选视觉资产并支持可选服务端分页，同时返回全量统计 stats、命中条目/组数与空镜总视角数。
+func (s *Store) ListJdVisualAssetsPaged(filter model.JdVisualAssetFilter) ([]model.JdVisualAssetItem, int, int, model.JdVisualAssetStats, error) {
 	stats, usageSummary, err := s.getJdVisualAssetStatsWithUsage()
 	if err != nil {
-		return nil, stats, err
+		return nil, 0, 0, stats, err
 	}
 
 	conds := []string{"1=1"}
@@ -1119,7 +1225,7 @@ func (s *Store) ListJdVisualAssets(filter model.JdVisualAssetFilter) ([]model.Jd
 	query := `SELECT ` + jdVisualAssetCols + ` FROM jd_visual_assets WHERE ` + strings.Join(conds, " AND ") + ` ORDER BY id DESC`
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
-		return nil, stats, err
+		return nil, 0, 0, stats, err
 	}
 	defer rows.Close()
 
@@ -1134,23 +1240,36 @@ func (s *Store) ListJdVisualAssets(filter model.JdVisualAssetFilter) ([]model.Jd
 	lightingTagFilter := strings.TrimSpace(filter.LightingTag)
 	focalLengthFilter := strings.TrimSpace(filter.FocalLength)
 	posePoolFilter := strings.ToUpper(strings.TrimSpace(filter.PosePool))
+	poseCategoryFilter := strings.ToLower(strings.TrimSpace(filter.PoseCategory))
 	sceneUsageFilter := strings.ToLower(strings.TrimSpace(filter.SceneUsage))
+	carrierTypeFilter := strings.ToLower(strings.TrimSpace(filter.CarrierType))
 	spaceEnvFilter := strings.ToLower(strings.TrimSpace(filter.SpaceEnv))
 	seasonTagFilter := strings.ToLower(strings.TrimSpace(filter.SeasonTag))
 	assetStatusFilter := strings.ToLower(strings.TrimSpace(filter.AssetStatus))
 	usageFilter := strings.ToLower(strings.TrimSpace(filter.UsageFilter))
-	items := make([]model.JdVisualAssetItem, 0)
+	sortBy := strings.ToLower(strings.TrimSpace(filter.SortBy))
+	type scannedVisualItem struct {
+		item           model.JdVisualAssetItem
+		effectiveUsage int
+		sceneGroup     string
+	}
+	scanned := make([]scannedVisualItem, 0)
+	groupRejectMax := make(map[string]int)
+	groupSingleDelSum := make(map[string]int)
+
 	for rows.Next() {
 		it, sErr := scanJdVisualAsset(rows)
 		if sErr != nil {
-			return nil, stats, sErr
+			return nil, 0, 0, stats, sErr
 		}
 		it.UsageCount = usageSummary.AssetCounts[it.AssetUID]
 		it.Recent7dUsageCount = usageSummary.AssetRecent7d[it.AssetUID]
 		it.LastUsedAt = usageSummary.AssetLastUsed[it.AssetUID]
 		effectiveUsageCount := it.UsageCount
+		var sg string
 		if strings.EqualFold(it.AssetKind, model.JdVisualAssetKindEnvSheet) {
-			if sg := resolveEnvItemSceneGroupID(it); sg != "" {
+			sg = resolveEnvItemSceneGroupID(it)
+			if sg != "" {
 				it.GroupUsageCount = usageSummary.SceneGroupCounts[sg]
 				effectiveUsageCount = it.GroupUsageCount
 				if it.Recent7dUsageCount == 0 && usageSummary.SceneGroupRecent7d[sg] > 0 {
@@ -1159,28 +1278,22 @@ func (s *Store) ListJdVisualAssets(filter model.JdVisualAssetFilter) ([]model.Jd
 				if it.LastUsedAt == 0 && usageSummary.SceneGroupLastUsed[sg] > 0 {
 					it.LastUsedAt = usageSummary.SceneGroupLastUsed[sg]
 				}
-			}
-		}
-		if usageFilter != "" && usageFilter != "all" {
-			switch usageFilter {
-			case "unused":
-				if effectiveUsageCount != 0 {
-					continue
+				if it.RejectCount > groupRejectMax[sg] {
+					groupRejectMax[sg] = it.RejectCount
 				}
-			case "used":
-				if effectiveUsageCount <= 0 {
-					continue
-				}
-			case "hot":
-				if effectiveUsageCount < stats.HotThreshold {
-					continue
-				}
+				groupSingleDelSum[sg] += it.SingleDeleteCount
 			}
 		}
 		if posePoolFilter != "" && posePoolFilter != "ALL" && !strings.EqualFold(it.PosePool, posePoolFilter) {
 			continue
 		}
+		if poseCategoryFilter != "" && poseCategoryFilter != "all" && !strings.EqualFold(it.PoseCategory, poseCategoryFilter) {
+			continue
+		}
 		if sceneUsageFilter != "" && sceneUsageFilter != "all" && !strings.EqualFold(it.SceneUsage, sceneUsageFilter) {
+			continue
+		}
+		if carrierTypeFilter != "" && carrierTypeFilter != "all" && !strings.EqualFold(it.CarrierType, carrierTypeFilter) {
 			continue
 		}
 		if spaceEnvFilter != "" && spaceEnvFilter != "all" && !strings.EqualFold(it.SpaceEnv, spaceEnvFilter) {
@@ -1222,49 +1335,179 @@ func (s *Store) ListJdVisualAssets(filter model.JdVisualAssetFilter) ([]model.Jd
 		if focalLengthFilter != "" && !jdVisualAssetMatchesFocalLength(it, focalLengthFilter) {
 			continue
 		}
-		items = append(items, it)
+		scanned = append(scanned, scannedVisualItem{
+			item:           it,
+			effectiveUsage: effectiveUsageCount,
+			sceneGroup:     sg,
+		})
 	}
-	// 实景空镜按「场景组编号升序 -> 组内视角编号升序」聚合排列；
-	// 穿搭色卡按「具体业务类目优先（通用基础置后）-> 类目名升序 -> asset_uid 升序」稳定排列。
-	sort.SliceStable(items, func(i, j int) bool {
-		a, b := items[i], items[j]
-		aIsEnv := strings.EqualFold(strings.TrimSpace(a.AssetKind), model.JdVisualAssetKindEnvSheet)
-		bIsEnv := strings.EqualFold(strings.TrimSpace(b.AssetKind), model.JdVisualAssetKindEnvSheet)
-		if aIsEnv && bIsEnv {
-			ga := strings.TrimSpace(a.SceneGroupID)
-			gb := strings.TrimSpace(b.SceneGroupID)
-			if ga != gb {
-				if ga == "" {
-					return false
-				}
-				if gb == "" {
-					return true
-				}
-				return ga < gb
-			}
-			if a.ViewIndex != b.ViewIndex {
-				return a.ViewIndex < b.ViewIndex
-			}
-			return a.ID < b.ID
+
+	effectiveRejectFor := func(entry scannedVisualItem) int {
+		if entry.sceneGroup != "" {
+			return groupRejectMax[entry.sceneGroup] + groupSingleDelSum[entry.sceneGroup]
 		}
-		aIsColor := strings.EqualFold(strings.TrimSpace(a.AssetKind), model.JdVisualAssetKindColorHarmony)
-		bIsColor := strings.EqualFold(strings.TrimSpace(b.AssetKind), model.JdVisualAssetKindColorHarmony)
-		if aIsColor && bIsColor {
-			ca := strings.TrimSpace(a.CatL3)
-			cb := strings.TrimSpace(b.CatL3)
-			ua := isUniversalVisualCategoryName(ca)
-			ub := isUniversalVisualCategoryName(cb)
-			if ua != ub {
-				return !ua
+		return entry.item.RejectCount + entry.item.SingleDeleteCount
+	}
+
+	filtered := make([]scannedVisualItem, 0, len(scanned))
+	for _, entry := range scanned {
+		if usageFilter != "" && usageFilter != "all" {
+			switch usageFilter {
+			case "unused":
+				if entry.effectiveUsage != 0 {
+					continue
+				}
+			case "used":
+				if entry.effectiveUsage <= 0 {
+					continue
+				}
+			case "hot":
+				if entry.effectiveUsage < stats.HotThreshold {
+					continue
+				}
+			case "rejected":
+				if effectiveRejectFor(entry) <= 0 {
+					continue
+				}
 			}
-			if ca != cb {
-				return ca < cb
-			}
-			return a.AssetUID < b.AssetUID
 		}
-		return false
-	})
-	return items, stats, nil
+		filtered = append(filtered, entry)
+	}
+
+	if sortBy == "reject_desc" || sortBy == "usage_desc" || sortBy == "usage_asc" {
+		sort.SliceStable(filtered, func(i, j int) bool {
+			a, b := filtered[i], filtered[j]
+			ra, rb := effectiveRejectFor(a), effectiveRejectFor(b)
+			ua, ub := a.effectiveUsage, b.effectiveUsage
+			switch sortBy {
+			case "reject_desc":
+				if ra != rb {
+					return ra > rb
+				}
+				if ua != ub {
+					return ua > ub
+				}
+			case "usage_desc":
+				if ua != ub {
+					return ua > ub
+				}
+				if ra != rb {
+					return ra > rb
+				}
+			case "usage_asc":
+				if ua != ub {
+					return ua < ub
+				}
+				if ra != rb {
+					return ra > rb
+				}
+			}
+			if a.sceneGroup != "" && a.sceneGroup == b.sceneGroup {
+				if a.item.ViewIndex != b.item.ViewIndex {
+					return a.item.ViewIndex < b.item.ViewIndex
+				}
+				return a.item.ID < b.item.ID
+			}
+			return a.item.ID > b.item.ID
+		})
+	}
+
+	items := make([]model.JdVisualAssetItem, 0, len(filtered))
+	for _, entry := range filtered {
+		items = append(items, entry.item)
+	}
+	if sortBy != "reject_desc" && sortBy != "usage_desc" && sortBy != "usage_asc" {
+		// 实景空镜按「场景组编号升序 -> 组内视角编号升序」聚合排列；
+		// 穿搭色卡按「具体业务类目优先（通用基础置后）-> 类目名升序 -> asset_uid 升序」稳定排列。
+		sort.SliceStable(items, func(i, j int) bool {
+			a, b := items[i], items[j]
+			aIsEnv := strings.EqualFold(strings.TrimSpace(a.AssetKind), model.JdVisualAssetKindEnvSheet)
+			bIsEnv := strings.EqualFold(strings.TrimSpace(b.AssetKind), model.JdVisualAssetKindEnvSheet)
+			if aIsEnv && bIsEnv {
+				ga := strings.TrimSpace(a.SceneGroupID)
+				gb := strings.TrimSpace(b.SceneGroupID)
+				if ga != gb {
+					if ga == "" {
+						return false
+					}
+					if gb == "" {
+						return true
+					}
+					return ga < gb
+				}
+				if a.ViewIndex != b.ViewIndex {
+					return a.ViewIndex < b.ViewIndex
+				}
+				return a.ID < b.ID
+			}
+			aIsColor := strings.EqualFold(strings.TrimSpace(a.AssetKind), model.JdVisualAssetKindColorHarmony)
+			bIsColor := strings.EqualFold(strings.TrimSpace(b.AssetKind), model.JdVisualAssetKindColorHarmony)
+			if aIsColor && bIsColor {
+				ca := strings.TrimSpace(a.CatL3)
+				cb := strings.TrimSpace(b.CatL3)
+				ua := isUniversalVisualCategoryName(ca)
+				ub := isUniversalVisualCategoryName(cb)
+				if ua != ub {
+					return !ua
+				}
+				if ca != cb {
+					return ca < cb
+				}
+				return a.AssetUID < b.AssetUID
+			}
+			return false
+		})
+	}
+	totalViews := len(items)
+	if filter.Page <= 0 || filter.PageSize <= 0 {
+		return items, len(items), totalViews, stats, nil
+	}
+
+	page := filter.Page
+	pageSize := filter.PageSize
+	if strings.EqualFold(strings.TrimSpace(filter.Kind), model.JdVisualAssetKindEnvSheet) {
+		groups := make([][]model.JdVisualAssetItem, 0, len(items)/3+1)
+		groupIdx := make(map[string]int, len(items)/3+1)
+		for _, it := range items {
+			sg := resolveEnvItemSceneGroupID(it)
+			key := sg
+			if key == "" {
+				key = fmt.Sprintf("__single:%d", it.ID)
+			}
+			if pos, ok := groupIdx[key]; ok {
+				groups[pos] = append(groups[pos], it)
+			} else {
+				groupIdx[key] = len(groups)
+				groups = append(groups, []model.JdVisualAssetItem{it})
+			}
+		}
+		totalMatched := len(groups)
+		start := (page - 1) * pageSize
+		if start >= totalMatched {
+			return []model.JdVisualAssetItem{}, totalMatched, totalViews, stats, nil
+		}
+		end := start + pageSize
+		if end > totalMatched {
+			end = totalMatched
+		}
+		paged := make([]model.JdVisualAssetItem, 0, (end-start)*4)
+		for _, grp := range groups[start:end] {
+			paged = append(paged, grp...)
+		}
+		return paged, totalMatched, totalViews, stats, nil
+	}
+
+	totalMatched := len(items)
+	start := (page - 1) * pageSize
+	if start >= totalMatched {
+		return []model.JdVisualAssetItem{}, totalMatched, totalViews, stats, nil
+	}
+	end := start + pageSize
+	if end > totalMatched {
+		end = totalMatched
+	}
+	paged := append([]model.JdVisualAssetItem(nil), items[start:end]...)
+	return paged, totalMatched, totalViews, stats, nil
 }
 
 // GetJdVisualAsset 按 ID 读取单条视觉资产记录。
@@ -1359,7 +1602,30 @@ func (s *Store) UpdateJdVisualAssetStorageMeta(id int64, filePath, fileURL, meta
 		`UPDATE jd_visual_assets SET file_path = ?, file_url = ?, meta_json = ?, updated_at = ? WHERE id = ?`,
 		strings.TrimSpace(filePath), strings.TrimSpace(fileURL), metaJSON, now, id,
 	)
+	if err == nil {
+		s.InvalidateJdVisualAssetStatsCache()
+	}
 	return err
+}
+
+// GetJdVisualAssetURLMapByUID 批量读取库内已有 asset_uid -> file_url 映射，供增量导入跳过重复上传。
+func (s *Store) GetJdVisualAssetURLMapByUID() map[string]string {
+	out := make(map[string]string)
+	if s == nil || s.db == nil {
+		return out
+	}
+	rows, err := s.db.Query(`SELECT asset_uid, file_url FROM jd_visual_assets WHERE file_url <> ''`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var uid, fu string
+		if rows.Scan(&uid, &fu) == nil && strings.TrimSpace(uid) != "" {
+			out[strings.TrimSpace(uid)] = strings.TrimSpace(fu)
+		}
+	}
+	return out
 }
 
 // GetJdVisualAssetByLocalPath 按托管本地文件路径反查视觉资产（支持 .png/.jpg 后缀兼容）。
@@ -1387,6 +1653,26 @@ func (s *Store) GetJdVisualAssetByLocalPath(filePath string) (*model.JdVisualAss
 		}
 	}
 	return nil, nil
+}
+
+// GetJdVisualAssetByFileURL 按云端 file_url 反查本地视觉资产记录，供图片代理优先走本机 SSD 缓存快路径。
+func (s *Store) GetJdVisualAssetByFileURL(fileURL string) (*model.JdVisualAssetItem, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	target := strings.TrimSpace(fileURL)
+	if target == "" {
+		return nil, nil
+	}
+	row := s.db.QueryRow(`SELECT `+jdVisualAssetCols+` FROM jd_visual_assets WHERE file_url = ? ORDER BY id DESC LIMIT 1`, target)
+	it, err := scanJdVisualAsset(row)
+	if err == nil {
+		return &it, nil
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return nil, err
 }
 
 // CountJdVisualAssetObjectRefs 统计数据库中仍在引用同一云端对象 Key 或远程 URL 的记录数。
@@ -1611,6 +1897,45 @@ func (s *Store) DeleteJdVisualSceneGroup(sceneGroupID string) ([]string, int64, 
 	return orphanPaths, deleted, nil
 }
 
+// DeleteJdVisualAssetsByIDs 批量删除指定 ID 的视觉资产记录并统一刷新一次系统快照。
+func (s *Store) DeleteJdVisualAssetsByIDs(ids []int64) (int64, error) {
+	if s == nil || s.db == nil || len(ids) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var deleted int64
+	stmt, sErr := tx.Prepare(`DELETE FROM jd_visual_assets WHERE id = ?`)
+	if sErr != nil {
+		return 0, sErr
+	}
+	defer stmt.Close()
+
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		res, dErr := stmt.Exec(id)
+		if dErr != nil {
+			return 0, dErr
+		}
+		aff, _ := res.RowsAffected()
+		deleted += aff
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	s.InvalidateJdVisualAssetStatsCache()
+	if _, err := s.RefreshJdVisualAssetsSnapshot(); err != nil {
+		return deleted, err
+	}
+	return deleted, nil
+}
+
 // PurgeAllJdOrchestrateCaches 清理 jd_sku_pool/<id>/ 目录下历史遗留的 orchestrate_*_cache_*.json 编排缓存文件，
 // 严禁触碰商品采集图 (hd800_*.jpg) 与 16:9 无字多视图 (multiview_*.png)。
 func (s *Store) PurgeAllJdOrchestrateCaches() int {
@@ -1692,6 +2017,7 @@ func (s *Store) PurgeAllJdVisualAssets() (int64, error) {
 
 // RefreshJdVisualAssetsSnapshot 从数据库读取全部已启用视觉资产，并原子写入 <DataDir>/jd_visual_assets/index_snapshot.json。
 func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, error) {
+	s.InvalidateJdVisualAssetStatsCache()
 	snap := &model.JdVisualAssetSnapshot{
 		UpdatedAt:           time.Now().Unix(),
 		Poses:               make([]model.JdVisualAssetSnapshotPose, 0),

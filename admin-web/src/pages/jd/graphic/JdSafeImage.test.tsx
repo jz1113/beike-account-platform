@@ -56,7 +56,7 @@ describe('buildJdImageUrl 缩略图与鉴权扩展', () => {
     expect(buildJdImageUrl('')).toBe('');
   });
 
-  it('火山 TOS 源站经 /api/jd/proxy-image 走 WebP 加速通道，第三方 CDN 与自定义加速域名直连返回原 URL', () => {
+  it('无 CDN 火山 TOS 源站缩略图走本机热缓存代理，volccdn CDN 保持 x-tos-process 直连，原图与第三方 CDN 直连', () => {
     const tosUrl =
       'https://my-bucket.tos-cn-beijing.volces.com/jd-graphic/visual-assets/env_sheet/v1.jpg';
     const cdnUrl =
@@ -65,11 +65,20 @@ describe('buildJdImageUrl 缩略图与鉴权扩展', () => {
       'https://my-bucket.oss-cn-beijing.aliyuncs.com/jd-graphic/multiview/1/mv.jpg';
     const qiniuUrl =
       'https://cdn-demo.qiniucdn.com/jd-graphic/visual-assets/pose_single/p1.png';
+    expect(buildJdImageUrl(tosUrl)).toBe(tosUrl);
     expect(buildJdImageUrl(tosUrl, { thumb: true })).toBe(
       `/api/jd/proxy-image?url=${encodeURIComponent(tosUrl)}&thumb=1`,
     );
     expect(supportsJdThumbProxy(tosUrl)).toBe(true);
-    expect(buildJdImageUrl(cdnUrl, { thumb: true })).toBe(cdnUrl);
+    expect(supportsJdThumbProxy(cdnUrl)).toBe(true);
+    expect(buildJdImageUrl(cdnUrl, { thumb: true })).toBe(
+      `${cdnUrl}?x-tos-process=image%2Fresize%2Cw_480%2Fquality%2Cq_75%2Fformat%2Cwebp`,
+    );
+    expect(
+      buildJdImageUrl('/api/jd/graphic/visual-assets/files/env_sheet/v1.jpg', {
+        thumb: true,
+      }),
+    ).toBe('/api/jd/graphic/visual-assets/files/env_sheet/v1.jpg?thumb=1');
     expect(buildJdImageUrl(ossUrl)).toBe(ossUrl);
     expect(buildJdImageUrl(qiniuUrl)).toBe(qiniuUrl);
 
@@ -275,7 +284,7 @@ describe('JdSafeImage (JdThumb & JdGridPreviewImage)', () => {
     expect(html).toContain('pointer-events:auto');
   });
 
-  it('preloadJdPostImages 对 4 张成品图统一预热带 thumb=1 的缩略图地址（与网格视图缓存对齐）', () => {
+  it('preloadJdPostImages 对无 CDN 的 TOS 源站统一走本机热缓存缩略图代理，对 volccdn CDN 走直连 WebP 缩略图', () => {
     mocks.getAuthToken.mockReturnValue(null);
     const requestedSrcs: string[] = [];
     class MockImage {
@@ -297,23 +306,21 @@ describe('JdSafeImage (JdThumb & JdGridPreviewImage)', () => {
     });
 
     const tosImages = [1, 2, 3, 4].map(
-      (i) =>
-        `https://jdtw.tos-cn-beijing.volces.com/posts/demo-slot/${i}.jpg`,
+      (i) => `https://jdtw.tos-cn-beijing.volces.com/posts/demo-slot/${i}.jpg`,
     );
     preloadJdPostImages(
       {
         coverUrl: tosImages[0],
         mediaFiles: tosImages.map((url) => ({ url })),
       },
-      { priority: 'high' },
+      { priority: 'low' },
     );
 
     expect(requestedSrcs).toHaveLength(4);
     for (let i = 0; i < 4; i += 1) {
-      const parsed = new URL(requestedSrcs[i], 'http://127.0.0.1:5173');
-      expect(parsed.pathname).toBe('/api/jd/proxy-image');
-      expect(parsed.searchParams.get('url')).toBe(tosImages[i]);
-      expect(parsed.searchParams.get('thumb')).toBe('1');
+      expect(requestedSrcs[i]).toBe(
+        `/api/jd/proxy-image?url=${encodeURIComponent(tosImages[i])}&thumb=1`,
+      );
       expect(requestedSrcs[i]).toBe(buildJdThumbImageUrl(tosImages[i]));
     }
     vi.unstubAllGlobals();

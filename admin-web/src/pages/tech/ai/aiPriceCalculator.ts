@@ -156,6 +156,13 @@ export function computeImageSpecUnits(
   };
 }
 
+const DEFAULT_SELFHOST_IMAGE_MODEL_IDS = new Set([
+  'minimax-h3-image',
+  'moss-image-sft',
+  'qwen-image-2.1-turbo',
+  'flux.2-klein-4b',
+]);
+
 /** 判断单个渠道是否属于自建免费 GPU 推理渠道 */
 export function isSelfHostedChannel(
   channel?: Partial<ChannelMarginDTO> | null,
@@ -163,7 +170,7 @@ export function isSelfHostedChannel(
 ): boolean {
   if (!channel) {
     const id = (modelId || '').trim().toLowerCase();
-    return id === 'minimax-h3-image' || id === 'qwen-image-2.1-turbo';
+    return DEFAULT_SELFHOST_IMAGE_MODEL_IDS.has(id);
   }
   const proto = (channel.protocolOverride || '').trim().toLowerCase();
   if (
@@ -194,6 +201,7 @@ export function isSelfHostedChannel(
   const name = (channel.channelName || '').trim().toLowerCase();
   if (
     name.includes('英伟达自建') ||
+    name.includes('云卡') ||
     name.includes('自建推理') ||
     name.includes('本地推理') ||
     name.includes('minimax-h3 自建')
@@ -213,7 +221,7 @@ export function isModelSelfHostedByDefault(
     return margins.every((ch) => isSelfHostedChannel(ch, model.modelId));
   }
   const id = (model.modelId || '').trim().toLowerCase();
-  return id === 'minimax-h3-image' || id === 'qwen-image-2.1-turbo';
+  return DEFAULT_SELFHOST_IMAGE_MODEL_IDS.has(id);
 }
 
 /** 将原始货币或配额点按汇率与折扣系数折算为人民币元（微元四舍五入精度） */

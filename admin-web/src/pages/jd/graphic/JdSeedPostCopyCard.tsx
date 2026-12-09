@@ -263,7 +263,7 @@ export const JdSeedPostCopyCard: React.FC<JdSeedPostCopyCardProps> = ({
         left: coords.left,
         top: coords.top,
         height: coords.height,
-        pulse: bumpPulse ? (prev?.pulse ?? 0) + 1 : prev?.pulse ?? 1,
+        pulse: bumpPulse ? (prev?.pulse ?? 0) + 1 : (prev?.pulse ?? 1),
       }));
     },
     [editable, focusedField],

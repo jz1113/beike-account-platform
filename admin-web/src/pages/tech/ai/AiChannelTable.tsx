@@ -385,8 +385,7 @@ export function AiChannelTable(props: Props) {
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                       {site.allowAnyModel
                         ? '模型通配'
-                        : (site.supportedModels?.length || 0) +
-                          ' 个指定模型'}{' '}
+                        : `${site.supportedModels?.length || 0} 个指定模型`}{' '}
                       · 权重 {site.priority}
                     </Typography.Text>
                   </Tooltip>
@@ -402,7 +401,9 @@ export function AiChannelTable(props: Props) {
               const keyInfo =
                 item.kind === 'site'
                   ? item.site.apiKeyMasked ||
-                    (item.site.protocolMode === 'minimax_h3' ? '免密直连' : '')
+                    (item.site.protocolMode === 'minimax_h3'
+                      ? '可选密钥 / 免鉴权'
+                      : '')
                   : item.kind === 'relay' && item.channel.keyCount
                     ? `${item.channel.keyCount} 把密钥`
                     : '';

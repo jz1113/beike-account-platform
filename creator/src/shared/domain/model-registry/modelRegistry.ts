@@ -25,7 +25,8 @@ type ModelVendorId =
   | 'vidu'
   | 'zhipu'
   | 'xiaomi'
-  | 'meta';
+  | 'meta'
+  | 'openmoss';
 
 type VideoAudioSupportType = 'controllable' | 'default_off' | 'prompt_controlled';
 
@@ -52,7 +53,7 @@ interface ApprovedModel {
 
 const approvedModelSchema: z.ZodType<ApprovedModel> = z.object({
   id: z.string().min(1), capability: z.enum(['image', 'video', 'multimodal']),
-  vendor: z.enum(['openai', 'google', 'bytedance', 'alibaba', 'midjourney', 'bfl', 'kuaishou', 'xai', 'minimax', 'sandai', 'anthropic', 'deepseek', 'moonshot', 'vidu', 'zhipu', 'xiaomi', 'meta']),
+  vendor: z.enum(['openai', 'google', 'bytedance', 'alibaba', 'midjourney', 'bfl', 'kuaishou', 'xai', 'minimax', 'sandai', 'anthropic', 'deepseek', 'moonshot', 'vidu', 'zhipu', 'xiaomi', 'meta', 'openmoss']),
   name: z.string().min(1), shortName: z.string().min(1), adapter: z.string().min(1), docs: z.string().min(1),
   badge: z.string().optional(), description: z.string().optional(), isPrimary: z.boolean().optional(), isThinking: z.boolean().optional(),
   supportedQualities: z.array(z.enum(['max', 'xhigh', 'high', 'medium', 'low'])).optional(),
@@ -253,6 +254,7 @@ export function vendorLabel(vendor: ModelVendorId): string {
     zhipu: 'Zhipu',
     xiaomi: 'Xiaomi',
     meta: 'Meta',
+    openmoss: 'OpenMOSS',
   };
   return labels[vendor];
 }

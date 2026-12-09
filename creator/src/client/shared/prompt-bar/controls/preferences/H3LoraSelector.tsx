@@ -84,7 +84,7 @@ export function H3LoraSelector({
         }}
         className="w-full rounded-xl border border-slate-200/90 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-slate-400 dark:border-white/10 dark:bg-white/5 dark:text-slate-100"
       >
-        <option value="">不使用 LoRA（原版 MiniMax-H3-Image）</option>
+        <option value="">不使用 LoRA（当前底模）</option>
         {options.map(item => (
           <option key={item.alias} value={item.alias}>
             {resolveH3LoraCardMeta(item).title}（{item.sizeMb.toFixed(0)} MB）

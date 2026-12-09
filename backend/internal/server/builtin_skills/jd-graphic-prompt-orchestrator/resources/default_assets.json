@@ -33,7 +33,7 @@
           "inner_layer_hex": "#F5F5F3",
           "inner_layer_desc": "洁白基础打底",
           "secondary_garment_hex": "#6E7378",
-          "secondary_garment_desc": "炭灰无标户外长裤",
+          "secondary_garment_desc": "炭灰无标休闲长裤",
           "footwear_hex": "#C8C6C0",
           "footwear_desc": "低饱和灰白休闲鞋",
           "background_hex": "#CFCFC9",
@@ -121,7 +121,7 @@
           "inner_layer_hex": "#34393E",
           "inner_layer_desc": "深炭灰打底",
           "secondary_garment_hex": "#2F353B",
-          "secondary_garment_desc": "深灰无标户外长裤",
+          "secondary_garment_desc": "深灰无标休闲长裤",
           "footwear_hex": "#2A2C2E",
           "footwear_desc": "深色鞋履",
           "background_hex": "#7A7E7B",
@@ -528,31 +528,31 @@
       "accessories": "极简珍珠小耳钉，无大牌Logo"
     },
     {
-      "id": "PERSONA-M-14",
-      "title": "14岁活力男大童（青少年男）",
+      "id": "PERSONA-M-19",
+      "title": "19岁活力校园男青年",
       "gender": "男",
-      "age": "14岁",
+      "age": "19岁",
       "age_group": "youth",
       "prompt_only": true,
-      "face_bone": "14岁青春期东亚少年清瘦骨骼感，婴儿肥消退后的干净少年下颌线与原生健康肌肤",
-      "hair": "校园清爽齐眉碎短黑发",
-      "expression": "朝气蓬勃的干净少年浅笑，略微好奇望向斜前方",
-      "expression_management": "保有初中生特有的青涩爽朗感，眼神清澈明亮，笑容干净不油腻不成熟化",
-      "micro_action_rules": "身体灵动轻快，迈步幅度自然有活力，肩背舒展带少年校园日常感",
-      "accessories": "无（纯素净学生日常感）"
+      "face_bone": "19岁东亚男青年清瘦干净下颌线与原生健康肌肤，自然日光下真实清透肤质",
+      "hair": "校园清爽碎短黑发",
+      "expression": "朝气清爽的日常自然浅笑，略带生活随拍感望向斜前方",
+      "expression_management": "保有校园青年特有的松弛爽朗感，眼神清澈明亮，神态自然不油腻",
+      "micro_action_rules": "身体灵动轻快，迈步幅度自然有活力，肩背舒展带日常青春感",
+      "accessories": "无（纯素净日常感）"
     },
     {
-      "id": "PERSONA-F-14",
-      "title": "14岁阳光女大童（青少年女）",
+      "id": "PERSONA-F-19",
+      "title": "19岁阳光校园女青年",
       "gender": "女",
-      "age": "14岁",
+      "age": "19岁",
       "age_group": "youth",
       "prompt_only": true,
-      "face_bone": "14岁青春期东亚少女清秀圆润脸庞，无化妆纯素颜原生清透皮肤与自然弯眉",
-      "hair": "利落高马尾黑长发，额前自然碎发",
-      "expression": "校园阳光少女的明朗自然微笑，眼神清亮有朝气",
-      "expression_management": "纯素颜少年感（严禁成人浓妆或成熟妩媚表情），微笑轻松自然，呈现真实中大童户外活力",
-      "micro_action_rules": "动作轻快舒展，双手自然扶帽檐/摆臂或轻松坐姿，体态符合14岁青少年瘦长比例",
+      "face_bone": "19岁东亚女青年清秀自然脸庞，无化妆纯素颜原生清透皮肤与自然弯眉",
+      "hair": "利落高马尾或柔和中长黑发，额前自然碎发",
+      "expression": "校园女青年的明朗自然微微笑意，眼神清亮有朝气",
+      "expression_management": "纯素颜生活感（拒绝浓妆精修或商业摆拍假笑），微笑轻松自然，呈现真实日常青春活力",
+      "micro_action_rules": "动作轻快舒展，双手自然扶帽檐/摆臂或轻松坐姿，体态符合19岁青年日常比例",
       "accessories": "纯黑素色发圈"
     }
   ],
@@ -612,7 +612,7 @@
       "id": "CAM-RULE-CHEST-HALF",
       "asset_uid": "camera:CAM-RULE-CHEST-HALF",
       "title": "半身领口光影近景机位",
-      "body_zones": ["headwear", "handwear", "upper_body"],
+      "body_zones": ["headwear", "handwear", "upper_body", "bag"],
       "shot_scales": ["CHEST_HALF"],
       "device": "50mm f/2.2 适度光学背景虚化近景",
       "focal_length": "50mm",
@@ -625,7 +625,7 @@
       "id": "CAM-RULE-THREE-QUARTER",
       "asset_uid": "camera:CAM-RULE-THREE-QUARTER",
       "title": "七分身户外穿搭生活机位",
-      "body_zones": ["headwear", "handwear", "upper_body", "lower_body"],
+      "body_zones": ["headwear", "handwear", "upper_body", "lower_body", "bag"],
       "shot_scales": ["THREE_QUARTER", "SEATED_FULL"],
       "device": "iPhone 28mm 原生纪实抓拍",
       "focal_length": "28mm",
@@ -638,7 +638,7 @@
       "id": "CAM-RULE-FULL-BODY",
       "asset_uid": "camera:CAM-RULE-FULL-BODY",
       "title": "全身环境穿搭三分构图机位",
-      "body_zones": ["upper_body", "lower_body", "footwear"],
+      "body_zones": ["upper_body", "lower_body", "footwear", "bag"],
       "shot_scales": ["FULL_BODY"],
       "device": "26mm f/4.0 原生广角三分构图直拍",
       "focal_length": "26mm",
@@ -657,14 +657,14 @@
       "focal_length": "26mm",
       "angle": "贴地平拍或30°前俯斜拍",
       "dof": "中景深 f/4，鞋面织纹、中底厚度与路面质感清晰分明",
-      "framing_rule": "仅取景小腿下段至地面（无头局部），双脚一前一后完整露出鞋头至后跟与鞋底轮廓",
+      "framing_rule": "低机位近景聚焦小腿下段至地面，双脚一前一后完整露出鞋头至后跟与鞋底轮廓",
       "prompt_only": true
     },
     {
       "id": "CAM-RULE-MACRO-DETAIL",
       "asset_uid": "camera:CAM-RULE-MACRO-DETAIL",
       "title": "纯局部超近景微距机位",
-      "body_zones": ["headwear", "handwear", "upper_body", "lower_body", "footwear", "object"],
+      "body_zones": ["headwear", "handwear", "upper_body", "lower_body", "footwear", "bag", "object"],
       "shot_scales": ["MACRO_DETAIL", "HAND_DETAIL", "OBJ_MACRO", "OBJ_HAND"],
       "device": "65mm~85mm 近摄微距镜感",
       "focal_length": "65mm",
@@ -697,7 +697,7 @@
       "light_direction": "全天穹均匀漫射顶侧光",
       "shadow_quality": "极柔和无死黑硬影，暗部细节通透",
       "color_rule": "关闭滤镜偏色，白平衡准确，100%还原黑/白/亮色固有色",
-      "suitable_zones": ["headwear", "handwear", "upper_body", "lower_body", "footwear", "object"],
+      "suitable_zones": ["headwear", "handwear", "upper_body", "lower_body", "footwear", "bag", "object"],
       "prompt_only": true
     },
     {
@@ -709,7 +709,7 @@
       "light_direction": "侧逆向暖金阳光，发丝与肩线带自然轮廓光",
       "shadow_quality": "地面带真实稀疏长树影，面部与主品受柔和环境反射补光",
       "color_rule": "暖光自然洒在环境路面，商品本体保持真实固有色不偏黄",
-      "suitable_zones": ["headwear", "handwear", "upper_body", "lower_body", "footwear"],
+      "suitable_zones": ["headwear", "handwear", "upper_body", "lower_body", "footwear", "bag"],
       "prompt_only": true
     },
     {
@@ -721,7 +721,7 @@
       "light_direction": "45°顺侧自然日光",
       "shadow_quality": "高光通透不溢出，织物褶皱与鞋面纹理立体分明",
       "color_rule": "清透纪实白平衡，无过度锐化与重滤镜",
-      "suitable_zones": ["headwear", "handwear", "upper_body", "lower_body", "footwear", "object"],
+      "suitable_zones": ["headwear", "handwear", "upper_body", "lower_body", "footwear", "bag", "object"],
       "prompt_only": true
     },
     {
@@ -733,7 +733,7 @@
       "light_direction": "建筑阴影下开放式漫射环境光",
       "shadow_quality": "柔和包络光影，极度凸显冲锋衣/抓绒/鞋面高级面料质感",
       "color_rule": "100% 原色还原，禁止灰蒙蒙欠曝",
-      "suitable_zones": ["headwear", "handwear", "upper_body", "lower_body", "footwear"],
+      "suitable_zones": ["headwear", "handwear", "upper_body", "lower_body", "footwear", "bag"],
       "prompt_only": true
     },
     {
@@ -745,7 +745,7 @@
       "light_direction": "大落地窗侧透入柔和自然天光",
       "shadow_quality": "窗光渐变柔和过渡，暗部细节饱满",
       "color_rule": "严格禁用白炽灯黄调，白平衡自然通透",
-      "suitable_zones": ["headwear", "handwear", "upper_body", "lower_body", "footwear", "object"],
+      "suitable_zones": ["headwear", "handwear", "upper_body", "lower_body", "footwear", "bag", "object"],
       "prompt_only": true
     },
     {

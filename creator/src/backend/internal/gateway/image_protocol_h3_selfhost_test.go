@@ -141,13 +141,13 @@ func TestH3SelfHostImageProtocolGenerateEditAndErrors(t *testing.T) {
 		t.Fatalf("edit failed: err=%v res=%+v prompts=%v counts=%v", err, res3, editPrompts, editFileCount)
 	}
 
-	// 4. Outpaint builds gray canvas matching target dimensions
+	// 4. Outpaint builds gray canvas matching Doc 2.2 target dimensions (1K 16:9 = 1536x864)
 	res4, err := proto.Submit(ImageRequest{
 		Ctx: ctx, Base: srv.URL, Model: "minimax-h3-image",
 		Prompt: "extend right", Refs: []string{smallDataURL},
 		AspectRatio: "16:9", Size: "1K", Lora: "outpaint", TaskType: "outpaint",
 	})
-	if err != nil || res4.Status != 200 || outpaintCanvasSize != [2]int{1344, 768} {
+	if err != nil || res4.Status != 200 || outpaintCanvasSize != [2]int{1536, 864} {
 		t.Fatalf("outpaint failed: err=%v canvas=%v", err, outpaintCanvasSize)
 	}
 
@@ -515,5 +515,197 @@ func TestResolveSelfHostRootProductionDisablesLocalTunnelHijack(t *testing.T) {
 	}
 	if !shouldProbeSelfHostTunnelForURL(remoteBase) {
 		t.Fatal("expected remote URL tunnel probe enabled when BEIKE_SELFHOST_LOCAL_TUNNEL=1")
+	}
+}
+
+func TestCloudGpuUnifiedV1FourModelsAuthMaskAndNestedPoll(t *testing.T) {
+	smallPNG := testPNGBytes(t, 32, 32)
+	smallDataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(smallPNG)
+	expectedKey := "sk-autodl-creator-key"
+
+	var (
+		gotGenPayload map[string]any
+		gotEditsMask  bool
+		gotEditsImage bool
+		loraQueried   []string
+	)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/models":
+			if r.Header.Get("Authorization") != "Bearer "+expectedKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"message":"unauthorized"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"minimax-h3-image"},{"id":"moss-image-sft"},{"id":"qwen-image-2.1-turbo"},{"id":"flux.2-klein-4b"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/health":
+			_, _ = w.Write([]byte(`{"status":"ok","models":["minimax-h3-image","moss-image-sft","qwen-image-2.1-turbo","flux.2-klein-4b"]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/loras":
+			loraQueried = append(loraQueried, r.URL.Path)
+			if r.Header.Get("Authorization") != "Bearer "+expectedKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"lora_root":"/loras","loras":[{"alias":"test_v1_lora","filename":"a.safetensors","path":"/loras/a.safetensors","size_mb":42,"is_active":false}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/images/generations":
+			_ = json.NewDecoder(r.Body).Decode(&gotGenPayload)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model": gotGenPayload["model"],
+				"data":  []map[string]any{{"url": "http://0.0.0.0:6006/v1/files/generated.png"}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/images/edits":
+			if err := r.ParseMultipartForm(16 << 20); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			gotEditsImage = len(r.MultipartForm.File["image"]) == 1
+			gotEditsMask = len(r.MultipartForm.File["mask"]) == 1
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model": "moss-image-sft",
+				"data":  []map[string]any{{"url": srv.URL + "/v1/files/edited.png"}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/images/tasks/task_3level":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "SUCCESS",
+				"data": map[string]any{
+					"status": "SUCCESS",
+					"data":   []map[string]any{{"url": srv.URL + "/v1/files/polled.png"}},
+				},
+			})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/files/"):
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(smallPNG)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	ctx := WithModelHTTP(context.Background(), network.LoopbackOrSafeClient(true))
+
+	// 1. 401 鉴权错误绝不能被 200 /health 吞掉
+	if _, err := DiscoverSelfHostModels(ctx, srv.URL, "bad-key"); err == nil || !strings.Contains(err.Error(), "鉴权") {
+		t.Fatalf("expected DiscoverSelfHostModels 401 error even when /health is 200, got %v", err)
+	}
+	if _, err := FetchH3SelfHostLoras(ctx, srv.URL, "bad-key"); err == nil || !strings.Contains(err.Error(), "鉴权") {
+		t.Fatalf("expected FetchH3SelfHostLoras 401 error, got %v", err)
+	}
+
+	// 2. 正确鉴权发现全部 4 模型 & 读取 /v1/loras
+	models, err := DiscoverSelfHostModels(ctx, srv.URL, expectedKey)
+	if err != nil || len(models) != 4 {
+		t.Fatalf("expected 4 discovered models, got err=%v models=%+v", err, models)
+	}
+	loras, err := FetchH3SelfHostLoras(ctx, srv.URL, expectedKey)
+	if err != nil || len(loras.Loras) != 1 || len(loraQueried) == 0 || loraQueried[0] != "/v1/loras" {
+		t.Fatalf("expected /v1/loras queried first, got err=%v loras=%+v paths=%v", err, loras, loraQueried)
+	}
+
+	// 3. Submit moss-image-sft: "image" 单数键 + 不注入 <Picture N> + 0.0.0.0 URL 自动映射当前网关
+	proto := ImageAdapterFor(srv.URL, "minimax_h3")
+	genRes, err := proto.Submit(ImageRequest{
+		Ctx: ctx, Base: srv.URL, APIKey: expectedKey, Model: "moss-image-sft",
+		Prompt: "第一张图主角站在雪山前", Refs: []string{smallDataURL}, AspectRatio: "3:4", Size: "2K",
+	})
+	if err != nil || !strings.HasPrefix(genRes.Direct, "data:image/png;base64,") {
+		t.Fatalf("moss-image-sft submit failed: err=%v res=%+v", err, genRes)
+	}
+	if _, oldKey := gotGenPayload["images"]; oldKey {
+		t.Fatalf("must send 'image' instead of 'images': %+v", gotGenPayload)
+	}
+	if imgs, ok := gotGenPayload["image"].([]any); !ok || len(imgs) != 1 {
+		t.Fatalf("expected 'image' array in /v1/images/generations, got %+v", gotGenPayload)
+	}
+	if prompt, _ := gotGenPayload["prompt"].(string); strings.Contains(prompt, "<Picture") {
+		t.Fatalf("MOSS must not inject <Picture N>, got %q", prompt)
+	}
+
+	// 4. Mask 编辑走 POST /v1/images/edits multipart
+	editRes, err := proto.Submit(ImageRequest{
+		Ctx: ctx, Base: srv.URL, APIKey: expectedKey, Model: "moss-image-sft",
+		Prompt: "inpaint area", Refs: []string{smallDataURL}, Mask: smallDataURL,
+	})
+	if err != nil || !strings.HasPrefix(editRes.Direct, "data:image/png;base64,") || !gotEditsImage || !gotEditsMask {
+		t.Fatalf("mask edit failed: err=%v img=%v mask=%v res=%+v", err, gotEditsImage, gotEditsMask, editRes)
+	}
+
+	// 5. 3 层嵌套 data.data.data[] 轮询
+	pollRes, _, ok := proto.Poll(ImagePollRequest{Ctx: ctx, Base: srv.URL, APIKey: expectedKey, Model: "flux.2-klein-4b", TaskID: "task_3level"})
+	if !ok || pollRes.Status != "SUCCESS" || !strings.HasPrefix(pollRes.Result, "data:image/png;base64,") {
+		t.Fatalf("3-level nested poll failed: ok=%v res=%+v", ok, pollRes)
+	}
+
+	// 6. 旧前端超限尺寸 (3072x4097 / 3546x4728 + aspect 3:4) 自动收敛为 2400x3200，且 ?async=true 返回 task_id
+	for _, tc := range []struct{ model, rawSize string }{
+		{"moss-image-sft", "3072x4097"},
+		{"minimax-h3-image", "3546x4728"},
+	} {
+		wClamped, hClamped, tierOut, clampErr := resolveCloudSelfHostDimensions(tc.model, "3:4", tc.rawSize, "high", "")
+		if clampErr != nil || wClamped != 2400 || hClamped != 3200 || tierOut != "4K" {
+			t.Fatalf("expected legacy %s size %s clamped to 2400x3200 (4K), got %dx%d tier=%s err=%v", tc.model, tc.rawSize, wClamped, hClamped, tierOut, clampErr)
+		}
+	}
+	var gotAsyncQuery string
+	var gotAsyncRespFmt any
+	var gotDefaultOutFmt any
+	var gotExplicitPngFmt any
+	var asyncSrv *httptest.Server
+	asyncSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/images/generations":
+			gotAsyncQuery = r.URL.RawQuery
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotAsyncRespFmt = body["response_format"]
+			if body["prompt"] == "explicit_png" {
+				gotExplicitPngFmt = body["output_format"]
+			} else {
+				gotDefaultOutFmt = body["output_format"]
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": "success", "task_id": "moss_async_4k_tid",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/images/tasks/moss_async_4k_tid_running":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": "success",
+				"data": map[string]any{"status": "IN_PROGRESS", "progress": "58%"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/images/tasks/moss_async_4k_tid":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "SUCCESS",
+				"data":   map[string]any{"status": "SUCCESS", "data": []map[string]any{{"url": "http://127.0.0.1:6006/v1/files/async_4k.png"}}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/files/async_4k.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(smallPNG)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer asyncSrv.Close()
+	asyncProto := ImageAdapterFor(asyncSrv.URL, "minimax_h3")
+	asyncRes, asyncErr := asyncProto.Submit(ImageRequest{
+		Ctx: ctx, Base: asyncSrv.URL, APIKey: expectedKey, Model: "moss-image-sft",
+		Prompt: "艾草面包新品海报", AspectRatio: "3:4", Size: "3072x4097", Quality: "high",
+	})
+	if asyncErr != nil || asyncRes.TaskID != "moss_async_4k_tid" || !strings.Contains(gotAsyncQuery, "async=true") || gotAsyncRespFmt != "url" || gotDefaultOutFmt != "webp" {
+		t.Fatalf("expected async=true url webp submit returning task_id, got query=%q respFmt=%v outFmt=%v err=%v res=%+v", gotAsyncQuery, gotAsyncRespFmt, gotDefaultOutFmt, asyncErr, asyncRes)
+	}
+	if _, eErr := asyncProto.Submit(ImageRequest{
+		Ctx: ctx, Base: asyncSrv.URL, APIKey: expectedKey, Model: "moss-image-sft",
+		Prompt: "explicit_png", AspectRatio: "3:4", Size: "2400x3200", OutputFormat: "png",
+	}); eErr != nil || gotExplicitPngFmt != "png" {
+		t.Fatalf("expected explicit output_format=png preserved, got %v err=%v", gotExplicitPngFmt, eErr)
+	}
+	runPollRes, _, runPollOK := asyncProto.Poll(ImagePollRequest{Ctx: ctx, Base: asyncSrv.URL, APIKey: expectedKey, Model: "moss-image-sft", TaskID: "moss_async_4k_tid_running"})
+	if !runPollOK || runPollRes.Status != "IN_PROGRESS" || runPollRes.Progress != "58%" {
+		t.Fatalf("expected IN_PROGRESS progress=58%%, got ok=%v res=%+v", runPollOK, runPollRes)
+	}
+	asyncPollRes, _, asyncPollOK := asyncProto.Poll(ImagePollRequest{Ctx: ctx, Base: asyncSrv.URL, APIKey: expectedKey, Model: "moss-image-sft", TaskID: "moss_async_4k_tid"})
+	if !asyncPollOK || asyncPollRes.Status != "SUCCESS" || !strings.HasPrefix(asyncPollRes.Result, "data:image/png;base64,") {
+		t.Fatalf("async url poll (rewritten from stale 127.0.0.1:6006) failed: ok=%v res=%+v", asyncPollOK, asyncPollRes)
 	}
 }

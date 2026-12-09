@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -165,12 +166,26 @@ func executeImageSubmission(ctx context.Context, cfg config.Config, headers http
 		}
 		return v
 	}
+	var guidanceScalePtr *float64
+	if gsStr := optNumOrStr("guidanceScale"); gsStr != "" {
+		if gs, pErr := strconv.ParseFloat(gsStr, 64); pErr == nil {
+			guidanceScalePtr = &gs
+		}
+	}
+	var numStepsPtr *int
+	if stStr := optNumOrStr("numInferenceSteps"); stStr != "" {
+		if stVal, pErr := strconv.Atoi(stStr); pErr == nil && stVal > 0 {
+			numStepsPtr = &stVal
+		}
+	}
+	nCount, _ := strconv.Atoi(optNumOrStr("n"))
 	result, err := protocol.Submit(gateway.ImageRequest{
 		Ctx: submitCtx, Base: base, APIKey: apiKey, Model: execModel, EndpointOverride: route.EndpointOverride, Prompt: prompt, Size: size, AspectRatio: aspectRatio, Quality: quality, ImageQuality: imageQuality, ImageBackground: imageBackground,
 		OperationID: claim.recordID,
 		Strength:    gateway.RawString(payload, "inferenceStrength"), Negative: gateway.RawString(payload, "negativePrompt"),
+		GuidanceScale: guidanceScalePtr, NumInferenceSteps: numStepsPtr, OutputFormat: gateway.RawString(payload, "outputFormat"), N: nCount,
 		Lora: gateway.RawString(payload, "lora"), LoraScale: optNumOrStr("loraScale"), Seed: optNumOrStr("seed"), MinGenerationArea: optNumOrStr("minGenerationArea"), TaskType: gateway.RawString(payload, "taskType"),
-		Refs: refs, Workspace: httpx.WorkspaceIn(ctx), Production: cfg.Production(), Template: template,
+		Refs: refs, Mask: gateway.RawString(payload, "mask"), Workspace: httpx.WorkspaceIn(ctx), Production: cfg.Production(), Template: template,
 	})
 	latencyMs := int(time.Since(started).Milliseconds())
 	adapted := result.Adapted

@@ -354,6 +354,11 @@ func (s *Server) handleGenerateJdVideoSkuMultiview(w http.ResponseWriter, r *htt
 	s.generateJdSkuMultiviewByBiz(w, r, "video")
 }
 
+// POST /api/jd/video/skus/{id}/multiview/accept 人工回捞采用视频 SKU 已生成的失败多视图并返回制作池。
+func (s *Server) handleAcceptJdVideoSkuMultiview(w http.ResponseWriter, r *http.Request) {
+	s.acceptJdSkuMultiviewByBiz(w, r, "video")
+}
+
 // GET /api/jd/video/skus/multiview-job 获取视频池批量 16:9 多视图后台任务进度。
 func (s *Server) handleGetJdVideoMultiviewJob(w http.ResponseWriter, _ *http.Request) {
 	writeOK(w, s.getJdMultiviewJobStateByBiz("video").snapshot())
@@ -594,20 +599,66 @@ func (s *Server) handleStartJdVideoBatchJob(w http.ResponseWriter, r *http.Reque
 		audioMode = "voiceover"
 	}
 
+	type videoBatchPlan struct {
+		sku       model.JdSkuPoolItem
+		remaining int
+	}
+	plans := make([]videoBatchPlan, 0, len(req.SkuPoolIDs))
+	totalPlannedSlots := 0
+	invalidSkuCount := 0
+	for _, sid := range req.SkuPoolIDs {
+		sku, sErr := s.store.GetJdSkuPoolItem(sid)
+		if sErr != nil || sku == nil || store.NormalizeJdSkuBizType(sku.BizType) != "video" || (isSupplier && sku.OrgID != orgID) {
+			invalidSkuCount++
+			continue
+		}
+		maxSlots := store.ClampJdMaxCount(sku.MaxCount)
+		nonRejected := 0
+		if detail, dErr := s.store.GetJdSkuPoolWithItemsByBiz("video", sku.OrgID, sku.ID, sku.SkuID); dErr == nil && detail != nil && detail.Item != nil {
+			for _, ct := range detail.Item.Items {
+				if !strings.EqualFold(strings.TrimSpace(ct.AuditStatus), "rejected") {
+					nonRejected++
+				}
+			}
+		}
+		remaining := maxSlots - nonRejected
+		if remaining <= 0 {
+			continue
+		}
+		plans = append(plans, videoBatchPlan{sku: *sku, remaining: remaining})
+		totalPlannedSlots += remaining
+	}
+
 	globalJdVideoBatchState.mu.Lock()
 	if globalJdVideoBatchState.status.Running {
 		globalJdVideoBatchState.mu.Unlock()
 		writeErr(w, http.StatusConflict, "当前已有批量视频任务正在运行，请等待完成或先停止")
 		return
 	}
+	if totalPlannedSlots == 0 && invalidSkuCount == 0 {
+		globalJdVideoBatchState.mu.Unlock()
+		writeOK(w, jdVideoBatchJobStatus{
+			Running:       false,
+			Total:         0,
+			CurrentSkuIDs: []string{},
+			RecentJobIDs:  []int64{},
+			FinishedAt:    time.Now().UnixMilli(),
+		})
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	globalJdVideoBatchState.cancel = cancel
 	globalJdVideoBatchState.status = jdVideoBatchJobStatus{
 		Running:       true,
-		Total:         len(req.SkuPoolIDs),
+		Total:         totalPlannedSlots + invalidSkuCount,
+		Done:          invalidSkuCount,
+		Failed:        invalidSkuCount,
 		CurrentSkuIDs: []string{},
 		RecentJobIDs:  []int64{},
 		StartedAt:     time.Now().UnixMilli(),
+	}
+	if invalidSkuCount > 0 {
+		globalJdVideoBatchState.status.LastError = "部分视频商品不存在、属图文池或无权限"
 	}
 	globalJdVideoBatchState.mu.Unlock()
 
@@ -624,89 +675,86 @@ func (s *Server) handleStartJdVideoBatchJob(w http.ResponseWriter, r *http.Reque
 
 		sem := make(chan struct{}, req.Concurrency)
 		var wg sync.WaitGroup
-		for _, sid := range req.SkuPoolIDs {
+		for _, plan := range plans {
 			if ctx.Err() != nil {
 				break
 			}
 			sem <- struct{}{}
 			wg.Add(1)
-			go func(skuPoolID int64) {
+			go func(p videoBatchPlan) {
 				defer wg.Done()
 				defer func() { <-sem }()
 
-				sku, sErr := s.store.GetJdSkuPoolItem(skuPoolID)
-				if sErr != nil || sku == nil || store.NormalizeJdSkuBizType(sku.BizType) != "video" || (isSupplier && sku.OrgID != orgID) {
-					globalJdVideoBatchState.mu.Lock()
-					globalJdVideoBatchState.status.Done++
-					globalJdVideoBatchState.status.Failed++
-					globalJdVideoBatchState.status.LastError = "视频商品不存在、属图文池或无权限"
-					globalJdVideoBatchState.mu.Unlock()
-					return
-				}
-
+				sku := p.sku
 				globalJdVideoBatchState.mu.Lock()
 				globalJdVideoBatchState.status.CurrentSkuIDs = append(globalJdVideoBatchState.status.CurrentSkuIDs, sku.SkuID)
 				globalJdVideoBatchState.mu.Unlock()
 
-				slotIdx, _, allocErr := s.allocateAndMarkJdVideoSlot(*sku, 0)
-				if allocErr != nil {
-					globalJdVideoBatchState.mu.Lock()
-					globalJdVideoBatchState.status.Done++
-					globalJdVideoBatchState.status.Failed++
-					globalJdVideoBatchState.status.LastError = allocErr.Error()
-					globalJdVideoBatchState.mu.Unlock()
-					return
-				}
-				defer releaseVideoSlotInFlight(sku.ID, slotIdx)
-
-				jobCode := fmt.Sprintf("JDV-B-%d-S%d-%d", sku.ID, slotIdx, time.Now().Unix()%100000)
-				jdVideoReconcileMu.RLock()
-				jobID, cErr := s.store.CreateJdVideoJob(model.JdVideoJob{
-					JobCode:     jobCode,
-					SkuPoolID:   sku.ID,
-					SkuID:       sku.SkuID,
-					OrgID:       sku.OrgID,
-					SlotIndex:   slotIdx,
-					Status:      "PENDING",
-					AudioMode:   audioMode,
-					VoicePoolID: strings.TrimSpace(req.VoicePoolID),
-					CreatorID:   uid,
-					CreatorName: actorName,
-				})
-				if cErr == nil && jobID > 0 {
-					markJdVideoJobInFlight(jobID)
-				}
-				jdVideoReconcileMu.RUnlock()
-				if cErr == nil && jobID > 0 {
-					defer unmarkJdVideoJobInFlight(jobID)
-					globalJdVideoBatchState.mu.Lock()
-					globalJdVideoBatchState.status.RecentJobIDs = append(globalJdVideoBatchState.status.RecentJobIDs, jobID)
-					globalJdVideoBatchState.mu.Unlock()
-					_, runErr := s.ExecuteJdVideoJob(ctx, jobID, JdVideoExecOptions{
-						AutoMultiview:    req.AutoMultiview,
-						ImageModel:       req.ImageModel,
-						CopywritingModel: req.CopywritingModel,
-						ClientIP:         clientIP,
-					})
-					globalJdVideoBatchState.mu.Lock()
-					globalJdVideoBatchState.status.Done++
-					if runErr != nil {
+				for i := 0; i < p.remaining; i++ {
+					if ctx.Err() != nil {
+						return
+					}
+					slotIdx, _, allocErr := s.allocateAndMarkJdVideoSlot(sku, 0)
+					if allocErr != nil {
+						globalJdVideoBatchState.mu.Lock()
+						globalJdVideoBatchState.status.Done++
 						globalJdVideoBatchState.status.Failed++
-						globalJdVideoBatchState.status.LastError = runErr.Error()
+						globalJdVideoBatchState.status.LastError = allocErr.Error()
+						globalJdVideoBatchState.mu.Unlock()
+						continue
+					}
+
+					jobCode := fmt.Sprintf("JDV-B-%d-S%d-%d", sku.ID, slotIdx, time.Now().Unix()%100000)
+					jdVideoReconcileMu.RLock()
+					jobID, cErr := s.store.CreateJdVideoJob(model.JdVideoJob{
+						JobCode:     jobCode,
+						SkuPoolID:   sku.ID,
+						SkuID:       sku.SkuID,
+						OrgID:       sku.OrgID,
+						SlotIndex:   slotIdx,
+						Status:      "PENDING",
+						AudioMode:   audioMode,
+						VoicePoolID: strings.TrimSpace(req.VoicePoolID),
+						CreatorID:   uid,
+						CreatorName: actorName,
+					})
+					if cErr == nil && jobID > 0 {
+						markJdVideoJobInFlight(jobID)
+					}
+					jdVideoReconcileMu.RUnlock()
+					if cErr == nil && jobID > 0 {
+						globalJdVideoBatchState.mu.Lock()
+						globalJdVideoBatchState.status.RecentJobIDs = append(globalJdVideoBatchState.status.RecentJobIDs, jobID)
+						globalJdVideoBatchState.mu.Unlock()
+						_, runErr := s.ExecuteJdVideoJob(ctx, jobID, JdVideoExecOptions{
+							AutoMultiview:    req.AutoMultiview,
+							ImageModel:       req.ImageModel,
+							CopywritingModel: req.CopywritingModel,
+							ClientIP:         clientIP,
+						})
+						unmarkJdVideoJobInFlight(jobID)
+						releaseVideoSlotInFlight(sku.ID, slotIdx)
+						globalJdVideoBatchState.mu.Lock()
+						globalJdVideoBatchState.status.Done++
+						if runErr != nil {
+							globalJdVideoBatchState.status.Failed++
+							globalJdVideoBatchState.status.LastError = runErr.Error()
+						} else {
+							globalJdVideoBatchState.status.Succeeded++
+						}
+						globalJdVideoBatchState.mu.Unlock()
 					} else {
-						globalJdVideoBatchState.status.Succeeded++
+						releaseVideoSlotInFlight(sku.ID, slotIdx)
+						globalJdVideoBatchState.mu.Lock()
+						globalJdVideoBatchState.status.Done++
+						globalJdVideoBatchState.status.Failed++
+						if cErr != nil {
+							globalJdVideoBatchState.status.LastError = cErr.Error()
+						}
+						globalJdVideoBatchState.mu.Unlock()
 					}
-					globalJdVideoBatchState.mu.Unlock()
-				} else {
-					globalJdVideoBatchState.mu.Lock()
-					globalJdVideoBatchState.status.Done++
-					globalJdVideoBatchState.status.Failed++
-					if cErr != nil {
-						globalJdVideoBatchState.status.LastError = cErr.Error()
-					}
-					globalJdVideoBatchState.mu.Unlock()
 				}
-			}(sid)
+			}(plan)
 		}
 		wg.Wait()
 	}()

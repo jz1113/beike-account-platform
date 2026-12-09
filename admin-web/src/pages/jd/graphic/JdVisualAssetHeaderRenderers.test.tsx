@@ -4,13 +4,9 @@ import { describe, expect, it, vi } from 'vitest';
 import type { JdVisualAssetItem } from '@/services/manage/types';
 
 vi.mock('./JdSafeImage', () => ({
-  JdGridPreviewImage: ({
-    rawUrl,
-    alt,
-  }: {
-    rawUrl?: string;
-    alt?: string;
-  }) => <img data-testid="grid-preview-img" src={rawUrl} alt={alt || ''} />,
+  JdGridPreviewImage: ({ rawUrl, alt }: { rawUrl?: string; alt?: string }) => (
+    <img data-testid="grid-preview-img" src={rawUrl} alt={alt || ''} />
+  ),
 }));
 
 import { JdVisualAssetCardHeader } from './JdVisualAssetHeaderRenderers';

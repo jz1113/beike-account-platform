@@ -112,22 +112,27 @@ if not nodes:
     raise SystemExit("[ERR] 未解析出有效 GPU 节点")
 
 img_exts = {".jpg", ".jpeg", ".png", ".webp"}
-ignored_dirs = {"_json", "__pycache__", "清洗完_原图", "清洗完", "已经清洗", "清洗完_成品资产库"}
+ignored_dirs = {"_json", "__pycache__", "清洗完_原图", "清洗完", "已经清洗", "清洗完_成品资产库", "已完成", "已经完成", "已跑完"}
+def _is_ignored_dir(name: str) -> bool:
+    return name.startswith(".") or name in ignored_dirs or name.endswith(("_已完成", "_已清洗"))
+
 target_set = {c.strip() for c in cats_override.split(",") if c.strip()} if cats_override else None
 cat_counts: list[tuple[str, int]] = []
-sub_names = {d.name for d in pool_dir.iterdir() if d.is_dir() and not d.name.startswith(".") and d.name not in ignored_dirs}
+sub_names = {d.name for d in pool_dir.iterdir() if d.is_dir() and not _is_ignored_dir(d.name)}
 is_three_track = bool(sub_names & {"场景", "动作", "静物"}) and (sub_names <= {"场景", "动作", "静物"})
 cache_loaded = False
 
 def _is_live_raw_file(fp: Path) -> bool:
     if not fp.is_file() or not fp.is_relative_to(pool_dir):
         return False
-    return not any(tok in ignored_dirs or tok.startswith(".") for tok in fp.relative_to(pool_dir).parts)
+    return not any(_is_ignored_dir(tok) for tok in fp.relative_to(pool_dir).parts)
 
 for c_p in (
     () if upload_all_raw else (
+        out_root / ".distill_cache/v70_dedup_full_queue.json",
         out_root / ".distill_cache/v40_scanned_posts_curated_quota.json",
         out_root / ".distill_cache/v40_scanned_posts.json",
+        pool_dir / ".distill_cache/v70_dedup_full_queue.json",
         pool_dir / ".distill_cache/v40_scanned_posts_curated_quota.json",
         pool_dir / ".distill_cache/v40_scanned_posts.json",
     )
@@ -163,7 +168,7 @@ if not cache_loaded:
     mapped_tops: set[str] = set()
     clean_to_top_dirs: dict[str, list[Path]] = {}
     for d in sorted(pool_dir.iterdir()):
-        if d.is_dir() and not d.name.startswith(".") and d.name not in ignored_dirs:
+        if d.is_dir() and not _is_ignored_dir(d.name):
             clean_to_top_dirs.setdefault(re.sub(r"^\d+_", "", d.name).strip() or d.name, []).append(d)
     jdir = pool_dir / "_json"
     if jdir.is_dir():
@@ -173,7 +178,7 @@ if not cache_loaded:
             try:
                 jd = json.loads(jp.read_text(encoding="utf-8"))
                 cdir = str(jd.get("category") or jp.stem.replace("_parsed", "")).strip()
-                if not cdir or cdir in ignored_dirs:
+                if not cdir or _is_ignored_dir(cdir):
                     continue
                 exact_p = pool_dir / cdir
                 matched_tops = [exact_p] if exact_p.is_dir() else clean_to_top_dirs.get(re.sub(r"^\d+_", "", cdir).strip(), [])
@@ -200,7 +205,7 @@ if not cache_loaded:
     for k, cnt in sorted(mapped_counts.items()):
         cat_counts.append((k, int(cnt)))
     for d in sorted(pool_dir.iterdir()):
-        if not d.is_dir() or d.name.startswith(".") or d.name in ignored_dirs or d.name in mapped_tops:
+        if not d.is_dir() or _is_ignored_dir(d.name) or d.name in mapped_tops:
             continue
         clean_name = re.sub(r"^\d+_", "", d.name).strip() or d.name
         if target_set is not None and d.name not in target_set and clean_name not in target_set:
@@ -301,7 +306,7 @@ while IFS=$'\t' read -r s_idx s_alias s_cats; do
   s_log="${STAGING_ROOT}/logs/shard_${s_idx}.log"
   mkdir -p "${s_out}/动作/人物" "${s_out}/动作/静物" "${s_out}/场景" "${s_out}/色卡" "${s_out}/规则" "${s_out}/.distill_cache"
   if [[ "${SCAN_PRESET}" != "raw_all" && "${SCAN_PRESET}" != "full" ]]; then
-    for cfile in v40_scanned_posts_curated_quota.json v40_scanned_posts.json; do
+    for cfile in v70_dedup_full_queue.json v40_scanned_posts_curated_quota.json v40_scanned_posts.json; do
       if [[ -f "${OUT_ROOT}/.distill_cache/${cfile}" ]]; then
         cp -f "${OUT_ROOT}/.distill_cache/${cfile}" "${s_out}/.distill_cache/${cfile}"
       elif [[ -f "${POOL_DIR}/.distill_cache/${cfile}" ]]; then

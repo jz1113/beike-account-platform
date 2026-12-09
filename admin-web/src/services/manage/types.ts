@@ -913,7 +913,9 @@ export interface JdVisualAssetItem {
   sourceBatch?: string;
   enabled: boolean;
   posePool?: string;
+  poseCategory?: string;
   sceneUsage?: string;
+  carrierType?: string;
   spaceEnv?: string;
   seasonTag?: string;
   assetStatus?: string;
@@ -937,13 +939,16 @@ export interface JdVisualAssetStats {
   poseCount: number;
   poseUsedCount?: number;
   poseUnusedCount?: number;
+  poseRejectedCount?: number;
   posePools?: Record<string, number>;
   envCount: number;
   envUsedCount?: number;
   envUnusedCount?: number;
+  envRejectedCount?: number;
   sceneGroupCount?: number;
   sceneGroupUsedCount?: number;
   sceneGroupUnusedCount?: number;
+  sceneGroupRejectedCount?: number;
   hotThreshold?: number;
   cardCount: number;
   colorCount?: number;
@@ -1057,7 +1062,9 @@ export interface JdItemRecipeAssetsResponse {
 
 export interface JdVisualAssetTagPatch {
   posePool?: string;
+  poseCategory?: string;
   sceneUsage?: string;
+  carrierType?: string;
   spaceEnv?: string;
   seasonTag?: string;
   assetStatus?: string;
@@ -1067,6 +1074,8 @@ export interface JdVisualAssetTagPatch {
 export interface JdVisualAssetListResponse {
   items: JdVisualAssetItem[];
   stats: JdVisualAssetStats;
+  totalMatched?: number;
+  totalViews?: number;
 }
 
 export interface JdVisualAssetImportResponse {
@@ -1281,6 +1290,8 @@ export interface JdPromptShotPlanItem {
   antiDefectGuards?: string[];
   body_zone?: string;
   bodyZone?: string;
+  use_pose_ref?: boolean;
+  usePoseRef?: boolean;
   pose_uid?: string;
   poseUid?: string;
   pose_path?: string;
@@ -1668,6 +1679,7 @@ export interface JdSkuImportPreviewResponse {
   willCreate: number;
   willUpdate: number;
   skipped: number;
+  zeroShortfallSkipped?: number;
   clampedCount: number;
   riskCount: number;
   totalSlots: number;
@@ -1678,6 +1690,7 @@ export interface JdSkuImportCommitResponse {
   created: number;
   updated: number;
   skipped: number;
+  zeroShortfallSkipped?: number;
   total: number;
   clampedCount?: number;
   riskCount?: number;
@@ -1689,6 +1702,8 @@ export interface JdSkuImportCommitResponse {
   nodeLabel?: string;
   nodeRange?: string;
   dayInNode?: number;
+  autoCollectStarted?: boolean;
+  autoProduceEnqueued?: number;
 }
 
 export interface JdAiSkillSummary {
@@ -1710,6 +1725,8 @@ export interface JdAiStatusInfo {
   copywritingReady?: boolean;
   promptGenModel?: string;
   promptGenReady?: boolean;
+  multiviewModel?: string;
+  multiviewReady?: boolean;
   imageModel: string;
   imageReady: boolean;
   imageRatio: string;
@@ -1758,6 +1775,7 @@ export interface ProjectAiMediaConfig {
   imageFilterModel?: string;
   copywritingModel?: string;
   promptGenModel?: string;
+  multiviewModel?: string;
   imageModel?: string;
   imageResolution?: string;
   imageAspectRatio?: string;
@@ -1769,6 +1787,14 @@ export interface ProjectAiMediaConfig {
   videoDuration?: number;
   videoAudio?: boolean;
   creativeStudioEnabled?: boolean;
+  tokenIsolationMode?: '' | 'strict' | 'fallback_same_group';
+  chatSiteId?: number;
+  imageFilterSiteId?: number;
+  copywritingSiteId?: number;
+  promptGenSiteId?: number;
+  multiviewSiteId?: number;
+  imageSiteId?: number;
+  videoSiteId?: number;
 }
 
 export interface BizProjectRegistryItem {
@@ -2005,6 +2031,10 @@ export interface AiProviderSite {
   priority: number;
   enabled: boolean;
   source: string;
+  scopeType?: 'global' | 'project' | string;
+  projectKeys?: string[];
+  groupName?: string;
+  lockModels?: boolean;
   lastCheckStatus: string;
   lastCheckMsg: string;
   lastCheckAt: number;

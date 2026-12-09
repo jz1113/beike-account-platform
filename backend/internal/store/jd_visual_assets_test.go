@@ -742,3 +742,136 @@ func TestJdSkuPoolMultiviewPreservedAcrossReopen(t *testing.T) {
 		}
 	}
 }
+
+func TestJdVisualAssetsPoseCategoryAndCarrierTypeFilterAndPatch(t *testing.T) {
+	dataDir := t.TempDir()
+	st, err := NewWithConfig(Config{
+		DBPath:  filepath.Join(dataDir, "test.db"),
+		DataDir: filepath.Join(dataDir, "uploads"),
+	})
+	if err != nil {
+		t.Fatalf("初始化 Store 失败: %v", err)
+	}
+	defer st.Close()
+
+	_, _, err = st.UpsertJdVisualAssetsBatch([]model.JdVisualAssetItem{
+		{
+			AssetUID:    "pose:full",
+			AssetKind:   model.JdVisualAssetKindPoseSingle,
+			Slot:        "FULL_BODY",
+			ProductMode: "wearable",
+			MetaJSON:    `{"shot_scale":"FULL_BODY","pose_pool":"WEAR_FULL"}`,
+			Enabled:     true,
+		},
+		{
+			AssetUID:    "pose:seat",
+			AssetKind:   model.JdVisualAssetKindPoseSingle,
+			Slot:        "DYNAMIC_SEATED",
+			ProductMode: "wearable",
+			MetaJSON:    `{"shot_scale":"SEATED_FULL","requires_seating":true,"pose_pool":"WEAR_FULL"}`,
+			Enabled:     true,
+		},
+		{
+			AssetUID:    "pose:still",
+			AssetKind:   model.JdVisualAssetKindPoseSingle,
+			ProductMode: "object",
+			BodyZone:    "object",
+			MetaJSON:    `{"pose_pool":"STILL_ITEM","pose_category":"still_layout"}`,
+			Enabled:     true,
+		},
+		{
+			AssetUID:    "pose:detail",
+			AssetKind:   model.JdVisualAssetKindPoseSingle,
+			Slot:        "HALF_BODY",
+			ProductMode: "wearable",
+			BodyZone:    "upper_body",
+			ShotScale:   "MACRO_DETAIL",
+			MetaJSON:    `{"pose_pool":"WEAR_UPPER","shot_scale":"MACRO_DETAIL","pose_category":"detail_closeup"}`,
+			Enabled:     true,
+		},
+		{
+			AssetUID:    "env:human",
+			AssetKind:   model.JdVisualAssetKindEnvSheet,
+			ProductMode: "wearable",
+			MetaJSON:    `{"scene_usage":"human","space_env":"indoor","carrier_type":"human_space","scene_group_id":"eg1","view_index":1}`,
+			Enabled:     true,
+		},
+		{
+			AssetUID:    "env:table",
+			AssetKind:   model.JdVisualAssetKindEnvSheet,
+			ProductMode: "object",
+			MetaJSON:    `{"scene_usage":"still","space_env":"outdoor","placement":"flatlay","scene_group_id":"eg2","view_index":1}`,
+			Enabled:     true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpsertJdVisualAssets 失败: %v", err)
+	}
+
+	seatedList, _, err := st.ListJdVisualAssets(model.JdVisualAssetFilter{
+		Kind:         model.JdVisualAssetKindPoseSingle,
+		PoseCategory: "human_seated",
+	})
+	if err != nil || len(seatedList) != 1 || seatedList[0].AssetUID != "pose:seat" {
+		t.Fatalf("PoseCategory=human_seated 筛选失败: items=%+v err=%v", seatedList, err)
+	}
+
+	stillList, _, err := st.ListJdVisualAssets(model.JdVisualAssetFilter{
+		Kind:         model.JdVisualAssetKindPoseSingle,
+		PoseCategory: "still_layout",
+	})
+	if err != nil || len(stillList) != 1 || stillList[0].AssetUID != "pose:still" {
+		t.Fatalf("PoseCategory=still_layout 筛选失败: items=%+v err=%v", stillList, err)
+	}
+
+	detailList, _, err := st.ListJdVisualAssets(model.JdVisualAssetFilter{
+		Kind:         model.JdVisualAssetKindPoseSingle,
+		PoseCategory: "detail_closeup",
+	})
+	if err != nil || len(detailList) != 1 || detailList[0].AssetUID != "pose:detail" {
+		t.Fatalf("PoseCategory=detail_closeup 筛选失败: items=%+v err=%v", detailList, err)
+	}
+
+	pagedPoses, totalPoses, _, _, err := st.ListJdVisualAssetsPaged(model.JdVisualAssetFilter{
+		Kind:     model.JdVisualAssetKindPoseSingle,
+		Page:     2,
+		PageSize: 2,
+	})
+	if err != nil || totalPoses != 4 || len(pagedPoses) != 2 {
+		t.Fatalf("ListJdVisualAssetsPaged 分页失败: total=%d len=%d err=%v", totalPoses, len(pagedPoses), err)
+	}
+
+	tableEnvs, _, err := st.ListJdVisualAssets(model.JdVisualAssetFilter{
+		Kind:        model.JdVisualAssetKindEnvSheet,
+		CarrierType: "tabletop",
+	})
+	if err != nil || len(tableEnvs) != 1 || tableEnvs[0].AssetUID != "env:table" {
+		t.Fatalf("CarrierType=tabletop 筛选失败: items=%+v err=%v", tableEnvs, err)
+	}
+
+	// 将 pose:full 改标为 human_seated，确认同步写入 pose_pool / requires_seating / shot_scale / slot
+	fullItem, _ := st.GetJdVisualAssetByUID("pose:full")
+	patchedPose, err := st.UpdateJdVisualAssetMetaTags(fullItem.ID, JdVisualAssetTagPatch{
+		PoseCategory: "human_seated",
+	})
+	if err != nil || patchedPose == nil || patchedPose.PoseCategory != "human_seated" || patchedPose.PosePool != "WEAR_FULL" || patchedPose.ShotScale != "SEATED_FULL" {
+		t.Fatalf("更新 PoseCategory 失败: %+v err=%v", patchedPose, err)
+	}
+	var poseMeta map[string]any
+	_ = json.Unmarshal([]byte(patchedPose.MetaJSON), &poseMeta)
+	if reqSeat, _ := poseMeta["requires_seating"].(bool); !reqSeat {
+		t.Fatalf("期望 requires_seating=true, meta=%+v", poseMeta)
+	}
+
+	// 将 env:human 整组改标为 floor_surface，确认同步 scene_usage=still 与 placement=floor_stand
+	updated, err := st.UpdateJdVisualSceneGroupMetaTags("eg1", JdVisualAssetTagPatch{
+		CarrierType: "floor_surface",
+	})
+	if err != nil || updated != 1 {
+		t.Fatalf("UpdateJdVisualSceneGroupMetaTags 失败: updated=%d err=%v", updated, err)
+	}
+	envAfter, _ := st.GetJdVisualAssetByUID("env:human")
+	if envAfter == nil || envAfter.CarrierType != "floor_surface" || envAfter.SceneUsage != "still" || envAfter.ProductMode != "object" {
+		t.Fatalf("期望 CarrierType=floor_surface 同步 sceneUsage=still & productMode=object, got %+v", envAfter)
+	}
+}

@@ -428,7 +428,7 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 		if wantImgModel == "" {
 			wantImgModel = strings.TrimSpace(resolvedVid.ImageModel)
 		}
-		imgModel := s.pickJdPostImageModel(wantImgModel)
+		imgModel := s.pickJdPostImageModelForProject("jd_video", wantImgModel)
 		if imgModel == "" {
 			imgModel = "gpt-image-2.6-sunburst"
 		}
@@ -439,8 +439,10 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 			Resolution:   "2K",
 			Quality:      "high",
 			Refs:         refs,
+			SiteID:       resolvedVid.ImageSiteID,
 			ScopeType:    "project",
 			ProjectKey:   "jd_video",
+			DisablePE:    true,
 			CreatedBy:    job.CreatorName,
 			OwnerSubject: ownerSubject,
 			ClientIP:     opts.ClientIP,
@@ -503,6 +505,7 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 				Duration:      15,
 				GenerateAudio: &genAudio,
 				Images:        []string{mvDataURI, kfDataURI},
+				SiteID:        resolvedVid.VideoSiteID,
 				ScopeType:     "project",
 				ProjectKey:    "jd_video",
 				DisablePE:     true, // 锁死关闭上游改写，保护时间轴与禁转背约束
@@ -961,6 +964,7 @@ func (s *Server) pickJdVideoModel(configured string) string {
 	}
 	catalog, _ := s.store.ListAiModels()
 	sites, _ := s.store.ListAiProviderSites(true)
+	rctx := aigateway.ResolveRouteContextForProject(s.store, "jd_video")
 	isReady := func(modelID string, requireExplicit bool) (string, bool) {
 		if strings.TrimSpace(modelID) == "" || len(sites) == 0 {
 			return "", false
@@ -972,7 +976,7 @@ func (s *Server) pickJdVideoModel(configured string) string {
 			aliases = meta.Aliases
 			prefs = meta.PreferredSiteIDs
 		}
-		matched := aigateway.MatchSitesForModelWithPrefs(sites, canonical, aliases, 0, prefs)
+		matched := aigateway.MatchSitesForModelWithContext(sites, canonical, aliases, 0, prefs, rctx)
 		if len(matched) == 0 {
 			return canonical, false
 		}
@@ -1006,9 +1010,10 @@ func (s *Server) pickJdVideoModel(configured string) string {
 }
 
 func (s *Server) pickJdVideoChatModel(configured string) string {
-	candidates := []string{strings.TrimSpace(configured), "gemini-4-argon", "glm-5.3-flash", "gpt-6.2-sol", "qwen3.8-max"}
+	candidates := []string{strings.TrimSpace(configured), "glm-5.3-flash", "gpt-6.2-sol", "qwen3.8-max", "gemini-4-argon"}
 	catalog, _ := s.store.ListAiModels()
 	sites, _ := s.store.ListAiProviderSites(true)
+	rctx := aigateway.ResolveRouteContextForProject(s.store, "jd_video")
 	for _, c := range candidates {
 		if c == "" {
 			continue
@@ -1020,11 +1025,11 @@ func (s *Server) pickJdVideoChatModel(configured string) string {
 			aliases = meta.Aliases
 			prefs = meta.PreferredSiteIDs
 		}
-		if len(aigateway.MatchSitesForModelWithPrefs(sites, canonical, aliases, 0, prefs)) > 0 {
+		if len(aigateway.MatchSitesForModelWithContext(sites, canonical, aliases, 0, prefs, rctx)) > 0 {
 			return canonical
 		}
 	}
-	return "gemini-4-argon"
+	return "glm-5.3-flash"
 }
 
 func (s *Server) generateAndHealJdVideoCopy(
@@ -1115,6 +1120,7 @@ func (s *Server) generateAndHealJdVideoCopy(
 	var lastReport *jdCopyLintReport
 	curPrompt := basePrompt
 
+	resolvedVid := s.resolveJdProjectAiConfig("jd_video")
 	for attempt := 0; attempt <= 2; attempt++ {
 		resp, err := aigateway.InvokeMultimodalChat(ctx, s.store, aigateway.ChatInvokeRequest{
 			Model:        copywritingModel,
@@ -1122,6 +1128,7 @@ func (s *Server) generateAndHealJdVideoCopy(
 			Prompt:       curPrompt,
 			Images:       visionImages,
 			MaxTokens:    4096,
+			SiteID:       resolvedVid.CopywritingSiteID,
 			ScopeType:    "project",
 			ProjectKey:   "jd_video",
 			DisablePE:    true,

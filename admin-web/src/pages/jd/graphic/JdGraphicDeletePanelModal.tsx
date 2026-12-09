@@ -1,10 +1,10 @@
 import { Flex, Input, Modal, Typography, theme } from 'antd';
 import React from 'react';
-import type { DeletePanelModalState } from './jdGraphicSplitHelpers';
 import {
   buildJdThumbImageUrl,
   JD_IMAGE_FALLBACK_DATA_URI,
 } from './JdSafeImage';
+import type { DeletePanelModalState } from './jdGraphicSplitHelpers';
 
 const { Text } = Typography;
 
@@ -27,7 +27,12 @@ export interface JdGraphicDeletePanelModalProps {
 
 export const JdGraphicDeletePanelModal: React.FC<
   JdGraphicDeletePanelModalProps
-> = ({ deletePanelModal, setDeletePanelModal, deletingMediaKey, onConfirm }) => {
+> = ({
+  deletePanelModal,
+  setDeletePanelModal,
+  deletingMediaKey,
+  onConfirm,
+}) => {
   const { token } = theme.useToken();
 
   return (
@@ -73,10 +78,7 @@ export const JdGraphicDeletePanelModal: React.FC<
               <Text strong style={{ fontSize: 13.5, color: token.colorText }}>
                 确认从本篇图文中移除这张图片？
               </Text>
-              <Text
-                type="secondary"
-                style={{ fontSize: 12, lineHeight: 1.55 }}
-              >
+              <Text type="secondary" style={{ fontSize: 12, lineHeight: 1.55 }}>
                 删除后保留其余成品图（最少需保留 3 张），操作不可恢复。
               </Text>
             </Flex>

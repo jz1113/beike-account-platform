@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"regexp"
 	"strings"
 )
@@ -144,14 +145,14 @@ func InferVendorByModel(modelID, hint string) string {
 	}
 }
 
-// ComflyPresetCatalog 返回平台严格收敛后的 37 款主力模型预置目录与官方参考定价。
+// ComflyPresetCatalog 返回平台全部 45 款主力模型预置目录，Comfly 在售模型按「1 算力 = 1.2 元人民币」精准折算采购成本。
 func ComflyPresetCatalog() []comflyPresetEntry {
 	chat := func(id, name, vendor, desc, badge string, inYuan, outYuan float64, inPts, outPts int64) comflyPresetEntry {
 		return comflyPresetEntry{
 			ModelID: id, Name: name, Vendor: vendor, Modality: "multimodal",
 			Description: desc, Badge: badge,
-			InMicros:  int64(inYuan * float64(relaydomain.MicrosPerYuan)),
-			OutMicros: int64(outYuan * float64(relaydomain.MicrosPerYuan)),
+			InMicros:  int64(math.Round(inYuan * float64(relaydomain.MicrosPerYuan))),
+			OutMicros: int64(math.Round(outYuan * float64(relaydomain.MicrosPerYuan))),
 			InPoints:  inPts, OutPoints: outPts,
 		}
 	}
@@ -159,54 +160,61 @@ func ComflyPresetCatalog() []comflyPresetEntry {
 		return comflyPresetEntry{
 			ModelID: id, Name: name, Vendor: vendor, Modality: modality,
 			Description: desc, Badge: badge,
-			UnitMicros: int64(costYuan * float64(relaydomain.MicrosPerYuan)),
+			UnitMicros: int64(math.Round(costYuan * float64(relaydomain.MicrosPerYuan))),
 			UnitPoints: pts,
 		}
 	}
 	return []comflyPresetEntry{
-		// ── 多模态对话（15）
-		chat("gpt-6.2-sol", "GPT-6.2 Sol", "openai", "OpenAI GPT-6.2 Sol 旗舰多模态推理", "旗舰主力", 2.5, 15.0, 38, 225),
-		chat("gpt-6.1-terra", "GPT-6.1 Terra", "openai", "OpenAI GPT-6.1 Terra 均衡推理多模态", "", 1.5, 9.0, 23, 135),
-		chat("gpt-6.1-sol", "GPT-6.1 Sol", "openai", "OpenAI GPT-6.1 Sol 高性能多模态", "", 2.0, 12.0, 30, 180),
-		chat("gemini-4-neon", "Gemini 4 Neon", "google", "Google Gemini 4 Neon 高速全模态", "多模态推理", 0.5, 3.0, 8, 45),
-		chat("gemini-4-hydrogen", "Gemini 4 Hydrogen", "google", "Google Gemini 4 Hydrogen 均衡深度思考", "", 1.0, 6.0, 15, 90),
-		chat("gemini-4-argon", "Gemini 4 Argon", "google", "Google Gemini 4 Argon 旗舰长上下文推理", "", 2.0, 12.0, 30, 180),
-		chat("claude-fable-5-2", "Claude Fable 5.2", "anthropic", "Anthropic Claude Fable 5.2 长程创作与编程旗舰", "创作编程", 6.0, 30.0, 90, 450),
-		chat("claude-haiku-5-5", "Claude Haiku 5.5", "anthropic", "Anthropic Claude Haiku 5.5 极速响应", "", 1.0, 5.0, 15, 75),
-		chat("grok-4.7", "Grok 4.7", "xai", "xAI Grok 4.7 多模态", "多模态", 2.0, 6.0, 30, 90),
-		chat("muse-wonder-1.0", "Muse Wonder 1.0", "meta", "Meta Muse Wonder 1.0 多模态", "", 1.0, 4.0, 15, 60),
-		chat("deepseek-v4.1-flash-1017", "DeepSeek V4.1 Flash", "deepseek", "DeepSeek V4.1 Flash (1017) 深度思考与高性价比推理", "高性价比", 1.0, 4.0, 15, 60),
-		chat("kimi-k3.1-pro", "Kimi K3.1 Pro", "moonshot", "月之暗面 Kimi K3.1 Pro 长上下文思考", "", 4.0, 20.0, 60, 300),
-		chat("qwen3.8-max", "Qwen 3.8 Max", "alibaba", "通义千问 3.8 Max 旗舰中文与视觉推理", "通义旗舰", 12.0, 36.0, 180, 540),
-		chat("glm-5.3-flash", "GLM-5.3-Flash", "zhipu", "智谱 AI GLM-5.3-Flash 高速多模态", "", 0.8, 3.0, 12, 45),
-		chat("glm-5.3", "GLM-5.3", "zhipu", "智谱 AI GLM-5.3 旗舰全能多模态", "", 3.0, 12.0, 45, 180),
+		// ── 多模态对话（15）：Comfly 报价(฿/K) × 1200 = ¥/1M tokens
+		chat("gpt-6.2-sol", "GPT-6.2 Sol", "openai", "OpenAI GPT-6.2 Sol 旗舰多模态推理", "旗舰主力", 2.40, 12.00, 38, 225),
+		chat("gpt-6.1-terra", "GPT-6.1 Terra", "openai", "OpenAI GPT-6.1 Terra 均衡推理多模态", "", 1.20, 6.00, 18, 90),
+		chat("gpt-6.1-sol", "GPT-6.1 Sol", "openai", "OpenAI GPT-6.1 Sol 高性能多模态", "", 2.40, 12.00, 36, 180),
+		chat("gemini-4-neon", "Gemini 4 Neon", "google", "Google Gemini 4 Neon 高速全模态（Comfly t3 组）", "多模态推理", 14.40, 72.00, 210, 1030),
+		chat("gemini-4-hydrogen", "Gemini 4 Hydrogen", "google", "Google Gemini 4 Hydrogen 均衡深度思考", "", 3.60, 18.00, 55, 260),
+		chat("gemini-4-argon", "Gemini 4 Argon", "google", "Google Gemini 4 Argon 旗舰长上下文推理", "", 9.60, 48.00, 140, 690),
+		chat("claude-fable-5-2", "Claude Fable 5.2", "anthropic", "Anthropic Claude Fable 5.2 长程创作与编程旗舰", "创作编程", 19.20, 96.00, 280, 1380),
+		chat("claude-haiku-5-5", "Claude Haiku 5.5", "anthropic", "Anthropic Claude Haiku 5.5 极速响应", "", 0.24, 1.20, 15, 75),
+		chat("grok-4.7", "Grok 4.7", "xai", "xAI Grok 4.7 多模态", "多模态", 2.40, 7.20, 36, 108),
+		chat("muse-wonder-1.0", "Muse Wonder 1.0", "meta", "Meta Muse Wonder 1.0 多模态", "", 33.60, 168.00, 485, 2420),
+		chat("deepseek-v4.1-flash-1017", "DeepSeek V4.1 Flash", "deepseek", "DeepSeek V4.1 Flash (1017) 深度思考与高性价比推理", "高性价比", 2.40, 9.60, 36, 140),
+		chat("kimi-k3.1-pro", "Kimi K3.1 Pro", "moonshot", "月之暗面 Kimi K3.1 Pro 长上下文思考", "", 15.60, 81.588, 225, 1170),
+		chat("qwen3.8-max", "Qwen 3.8 Max", "alibaba", "通义千问 3.8 Max 旗舰中文与视觉推理", "通义旗舰", 14.40, 43.20, 210, 620),
+		chat("glm-5.3-flash", "GLM-5.3-Flash", "zhipu", "智谱 AI GLM-5.3-Flash 高速多模态", "", 0.48, 1.68, 12, 45),
+		chat("glm-5.3", "GLM-5.3", "zhipu", "智谱 AI GLM-5.3 旗舰全能多模态", "", 9.60, 33.60, 140, 485),
 
-		// ── 图像生成（10）
-		unit("gpt-image-2.6-flare", "GPT-Image-2.6 Flare", "openai", "image", "OpenAI GPT-Image-2.6 Flare 高速商业生图与最多 16 图编辑", "2.6 旗舰", 0.10, 2),
+		// ── 图像生成（18）
+		unit("gpt-image-2.6-flare", "GPT-Image-2.6 Flare", "openai", "image", "OpenAI GPT-Image-2.6 Flare 高速商业生图与最多 16 图编辑", "2.6 旗舰", 0.12, 2),
 		unit("gpt-image-2.6-sunburst", "GPT-Image-2.6 Sunburst", "openai", "image", "OpenAI GPT-Image-2.6 Sunburst 高精度生图与编辑（≤4K）", "2.6 精绘", 0.12, 2),
-		unit("gpt-image-2.5-flare", "GPT-Image-2.5 Flare", "openai", "image", "OpenAI GPT-Image-2.5 Flare，支持 low~max 画质与多参考图编辑", "2.5 旗舰", 0.08, 2),
-		unit("gpt-image-2.5-sunburst", "GPT-Image-2.5 Sunburst", "openai", "image", "OpenAI GPT-Image-2.5 Sunburst，支持高精度生图与编辑", "2.5", 0.08, 2),
-		unit("gpt-image-2", "GPT-Image-2", "openai", "image", "OpenAI GPT-Image-2 标准商业生图与多图编辑模型", "", 0.06, 1),
-		unit("gemini-nano-banana-2.1", "Nano Banana 2.1", "google", "image", "Google Gemini Nano Banana 2.1 高效主力生图（1K/2K/4K）", "2.1 主力", 0.10, 2),
-		unit("minimax-h3-image", "MiniMax-H3-Image", "minimax", "image", "MiniMax H3 生图与多参考图编辑", "", 0.10, 2),
-		unit("seedream-v5.5", "Seedream 5.5", "bytedance", "image", "字节即梦 Seedream 5.5 旗舰生图与多图参考（含 PE 优化）", "即梦旗舰", 0.18, 3),
-		unit("doubao-seedream-5-0-flash-260915", "Seedream 5.0 Flash", "bytedance", "image", "火山方舟 Seedream 5.0 Flash 高速生图与编辑模型", "", 0.12, 2),
+		unit("gpt-image-2.5-flare", "GPT-Image-2.5 Flare", "openai", "image", "OpenAI GPT-Image-2.5 Flare，支持 low~max 画质与多参考图编辑", "2.5 旗舰", 0.18, 3),
+		unit("gpt-image-2.5-sunburst", "GPT-Image-2.5 Sunburst", "openai", "image", "OpenAI GPT-Image-2.5 Sunburst，支持高精度生图与编辑", "2.5", 0.18, 3),
+		unit("gpt-image-2", "GPT-Image-2", "openai", "image", "OpenAI GPT-Image-2 标准商业生图与多图编辑模型", "", 0.072, 2),
+		unit("gemini-nano-banana-3-4k", "Nano Banana 3 4K", "google", "image", "Google Gemini Nano Banana 3 4K 超清生图与智能修图", "3.0 4K", 0.36, 6),
+		unit("gemini-nano-banana-3-2k", "Nano Banana 3 2K", "google", "image", "Google Gemini Nano Banana 3 2K 高清生图与智能修图", "3.0 2K", 0.24, 4),
+		unit("gemini-nano-banana-3", "Nano Banana 3", "google", "image", "Google Gemini Nano Banana 3 新一代高精度生图（1K/2K/4K）", "3.0 新一代", 0.24, 4),
+		unit("gemini-nano-banana-2.1", "Nano Banana 2.1", "google", "image", "Google Gemini Nano Banana 2.1 高效主力生图（1K/2K/4K）", "2.1 主力", 0.24, 4),
+		unit("gemini-nano-banana-2.1-4k", "Nano Banana 2.1 4K", "google", "image", "Google Gemini Nano Banana 2.1 4K 超清固定档位通道", "", 0.24, 4),
+		unit("gemini-nano-banana-2.1-2k", "Nano Banana 2.1 2K", "google", "image", "Google Gemini Nano Banana 2.1 2K 高清固定档位通道", "", 0.24, 4),
+		unit("minimax-h3-image", "MiniMax-H3-Image", "minimax", "image", "MiniMax H3 生图与最多 16 张参考图编辑", "", 0.10, 2),
+		unit("moss-image-sft", "MOSS-Image-SFT", "openmoss", "image", "MOSS-Image-SFT 精确中英文渲染、JSON Layout 排版与多图指令编辑", "云卡精排", 0.05, 1),
+		unit("seedream-v5.5", "Seedream 5.5", "bytedance", "image", "字节即梦 Seedream 5.5 旗舰生图与多图参考（含 PE 优化）", "即梦旗舰", 0.190332, 3),
+		unit("doubao-seedream-5-0-flash-260915", "Seedream 5.0 Flash", "bytedance", "image", "火山方舟 Seedream 5.0 Flash 高速生图与编辑模型", "", 0.156744, 3),
 		unit("qwen-image-3", "Qwen Image 3", "alibaba", "image", "通义千问 Qwen Image 3 文生图与多参考图编辑", "", 0.15, 3),
-		unit("qwen-image-2.1-turbo", "Qwen-Image-2.1-Turbo", "alibaba", "image", "开源通义千问 Qwen-Image-2.1-Turbo 8步极速文生图与多图编辑（支持 RGBA 透明通道）", "自建极速", 0.05, 1),
+		unit("qwen-image-2.1-turbo", "Qwen-Image-2.1-Turbo", "alibaba", "image", "开源通义千问 Qwen-Image-2.1-Turbo 4步极速文生图与多图编辑", "云卡极速", 0.05, 1),
+		unit("flux.2-klein-4b", "FLUX.2-klein-4B", "bfl", "image", "Black Forest Labs FLUX.2-klein-4B 4步高速轻量化文生图与局部编辑", "云卡4步", 0.04, 1),
 
 		// ── 视频生成（12）
 		unit("gemini-omni-1.2-flash", "Gemini Omni 1.2 Flash", "google", "video", "全模态视频生成 · 文生/首尾帧/全能参考/编辑/延长", "", 0.60, 10),
-		unit("wan3.0-video", "Wan 3.0", "alibaba", "video", "通义万相 3.0 旗舰音画视频，支持 prompt_extend", "万相旗舰", 0.90, 14),
-		unit("wan3.0-video-prime", "Wan 3.0 Prime", "alibaba", "video", "通义万相 3.0 高速版，支持文生、图生与参考生视频", "", 1.10, 17),
+		unit("wan3.0-video", "Wan 3.0", "alibaba", "video", "通义万相 3.0 旗舰音画视频，支持 prompt_extend", "万相旗舰", 0.72, 14),
+		unit("wan3.0-video-prime", "Wan 3.0 Prime", "alibaba", "video", "通义万相 3.0 高速版，支持文生、图生与参考生视频", "", 1.08, 17),
 		unit("magi-2", "MAGI-2", "sandai", "video", "Sand AI MAGI-2 原生音画同步视频（4-30s 1080P，含 enhancePrompt）", "音画同步", 0.80, 12),
-		unit("kling-4.0", "Kling 4.0", "kuaishou", "video", "可灵 4.0 文生、图生、全能参考与视频编辑", "", 0.90, 14),
-		unit("minimax-h3-max", "MiniMax-H3-Max", "minimax", "video", "MiniMax H3 Max 高质感视频，支持 prompt_optimizer", "", 0.80, 12),
+		unit("kling-4.0", "Kling 4.0", "kuaishou", "video", "可灵 4.0 文生、图生、全能参考与视频编辑", "", 1.20, 18),
+		unit("minimax-h3-max", "MiniMax-H3-Max", "minimax", "video", "MiniMax H3 Max 高质感视频，支持 prompt_optimizer", "", 0.96, 15),
 		unit("doubao-seedance-2.5-flash", "Seedance 2.5 Flash", "bytedance", "video", "即梦 Seedance 2.5 Flash，支持首尾帧与多模态参考", "", 0.80, 12),
 		unit("doubao-seedance-2.5", "Seedance 2.5", "bytedance", "video", "即梦 Seedance 2.5 旗舰视频", "最强模型", 1.20, 18),
-		unit("doubao-seedance-2-0-260128", "Seedance 2.0", "bytedance", "video", "即梦 Seedance 2.0 标准全模态视频", "全模态", 1.00, 15),
-		unit("doubao-seedance-2-0-fast-260128", "Seedance 2.0 Fast", "bytedance", "video", "即梦 Seedance 2.0 Fast 高速全模态视频", "极速", 0.90, 14),
-		unit("doubao-seedance-2.0-mini", "Seedance 2.0 Mini", "bytedance", "video", "即梦 Seedance 2.0 Mini 高性价比全模态视频", "性价比", 0.50, 8),
-		unit("viduq4-preview", "Vidu Q4", "vidu", "video", "生数 Vidu Q4 首帧、首尾帧与多图参考生视频（含 is_rec 优化）", "新世代", 0.70, 11),
+		unit("doubao-seedance-2-0-260128", "Seedance 2.0", "bytedance", "video", "即梦 Seedance 2.0 标准全模态视频", "全模态", 1.20, 18),
+		unit("doubao-seedance-2-0-fast-260128", "Seedance 2.0 Fast", "bytedance", "video", "即梦 Seedance 2.0 Fast 高速全模态视频", "极速", 1.20, 18),
+		unit("doubao-seedance-2.0-mini", "Seedance 2.0 Mini", "bytedance", "video", "即梦 Seedance 2.0 Mini 高性价比全模态视频", "性价比", 1.20, 18),
+		unit("viduq4-preview", "Vidu Q4", "vidu", "video", "生数 Vidu Q4 首帧、首尾帧与多图参考生视频（含 is_rec 优化）", "新世代", 0.8439, 13),
 	}
 }
 
@@ -228,7 +236,9 @@ func legacyPlaceholderMatchSQL() string {
 	))`
 }
 
-// SeedComflyPresetsIfNeeded 仅在首次启用 Comfly 扩展目录时幂等写入（INSERT OR IGNORE），不覆盖已有配置且允许后台删除后不复活。
+const comflyPresetSeedVersion = 2
+
+// SeedComflyPresetsIfNeeded 仅在首次启用或版本号升级时幂等校准预置定价，允许后台删除后不复活。
 func SeedComflyPresetsIfNeeded(ctx context.Context, db *sql.DB) error {
 	if db == nil {
 		return nil
@@ -250,7 +260,7 @@ func SeedComflyPresetsIfNeeded(ctx context.Context, db *sql.DB) error {
 		// 测试内存库可能未调用过 schema 默认设置或未运行迁移时，安全忽略
 		return nil
 	}
-	if seeded != 0 {
+	if seeded >= comflyPresetSeedVersion {
 		return nil
 	}
 	tx, err := db.BeginTx(ctx, nil)
@@ -259,6 +269,7 @@ func SeedComflyPresetsIfNeeded(ctx context.Context, db *sql.DB) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	upgradeExisting := seeded > 0 && seeded < comflyPresetSeedVersion
 	for _, item := range ComflyPresetCatalog() {
 		billing := "unit"
 		unit := "image"
@@ -273,6 +284,10 @@ func SeedComflyPresetsIfNeeded(ctx context.Context, db *sql.DB) error {
 			billing = "unit"
 			unit = "request"
 		}
+		costIn := item.UnitMicros
+		if billing == "token" {
+			costIn = item.InMicros
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT OR IGNORE INTO "ModelPrice" (
 				"modelId", "name", "vendor", "modality", "billing", "unit", "officialCostCurrency",
@@ -281,13 +296,7 @@ func SeedComflyPresetsIfNeeded(ctx context.Context, db *sql.DB) error {
 			) VALUES (?, ?, ?, ?, ?, ?, 'CNY', ?, ?, ?, ?, ?, ?, ?, 0, 'comfly', 1, ?)
 		`,
 			item.ModelID, item.Name, item.Vendor, item.Modality, billing, unit,
-			func() int64 {
-				if billing == "token" {
-					return item.InMicros
-				}
-				return item.UnitMicros
-			}(),
-			item.OutMicros,
+			costIn, item.OutMicros,
 			item.UnitPoints*relaydomain.MicrosPerPoint,
 			item.InPoints*relaydomain.MicrosPerPoint,
 			item.OutPoints*relaydomain.MicrosPerPoint,
@@ -295,8 +304,31 @@ func SeedComflyPresetsIfNeeded(ctx context.Context, db *sql.DB) error {
 		); err != nil {
 			return err
 		}
+		if upgradeExisting {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE "ModelPrice"
+				SET "officialCostCurrency" = 'CNY',
+				    "officialCostMicros" = ?,
+				    "officialCostOutMicros" = ?,
+				    "priceMicros" = ?,
+				    "priceInMicros" = ?,
+				    "priceOutMicros" = ?,
+				    "updatedAt" = ?
+				WHERE LOWER("modelId") = LOWER(?)
+				  AND COALESCE("archived", 0) = 0
+				  AND COALESCE("source", 'system') IN ('system', 'comfly')
+			`,
+				costIn, item.OutMicros,
+				item.UnitPoints*relaydomain.MicrosPerPoint,
+				item.InPoints*relaydomain.MicrosPerPoint,
+				item.OutPoints*relaydomain.MicrosPerPoint,
+				ts, item.ModelID,
+			); err != nil {
+				return err
+			}
+		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE "PricingSetting" SET "comflySeeded" = 1 WHERE "id" = 1`); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE "PricingSetting" SET "comflySeeded" = ? WHERE "id" = 1`, comflyPresetSeedVersion); err != nil {
 		return err
 	}
 	return tx.Commit()

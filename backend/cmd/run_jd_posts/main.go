@@ -68,27 +68,28 @@ func main() {
 	previewID := flag.Int64("preview-id", 0, "仅打印指定 SKU ID 的 preview-prompt 编排结果 JSON，不消耗生图")
 	categoryLevel := flag.String("category-level", "cat_l3", "批量类目维度：cat_l2 | cat_l3 | all")
 	catL3Filter := flag.String("cat-l3", "", "仅处理指定三级类目的 SKU（如 冲锋衣裤）")
-	perLimit := flag.Int("per-category-limit", 12, "批量模式下每个类目挑选的 SKU 数量")
+	perLimit := flag.Int("per-category-limit", 0, "批量模式下每个类目挑选的 SKU 数量（0 表示不限）")
 	onlyMultiviewReady := flag.Bool("only-multiview-ready", true, "成片阶段仅挑选 16:9 多视图已就绪的 SKU")
 	autoBuildMultiview := flag.Bool("auto-build-multiview", false, "当多视图未就绪时是否自动补全 16:9 多视图")
 	mode := flag.String("mode", "grid", "成片生成模式：grid（默认，4K 2×2 四宫格净切） | single（4 镜头并发单图直出）")
 	envMode := flag.String("env-mode", "multi_angle", "空镜模式：multi_angle（默认，同景多视角 V1/V2/V3 轮换） | single（单张固定空镜）")
-	imageModel := flag.String("image-model", "gemini-nano-banana-2.1-2k", "绘图模型：gemini-nano-banana-2.1-2k | gpt-image-2 | gpt-image-2.6-sunburst | auto")
+	imageModel := flag.String("image-model", "gemini-nano-banana-2.1-4k", "绘图模型：gemini-nano-banana-2.1-4k | gemini-nano-banana-2.1-2k | gpt-image-2 | gpt-image-2.6-sunburst | auto")
 	vlmModel := flag.String("vlm-model", "glm-5.3-flash", "多模态分析/筛图模型")
 	strictSelfHost := flag.Bool("strict-selfhost", false, "若自建 MiniMax-H3 离线则直接报错，绝不穿透到商业网关计费")
 	slotIndex := flag.Int("slot", 0, "方向槽位：0(自动顺选1..5) | 1..5")
-	concurrency := flag.Int("concurrency", 20, "并发工作协程数")
-	imageConcurrency := flag.Int("image-concurrency", 24, "全局单镜头生图并发门控上限")
+	concurrency := flag.Int("concurrency", 50, "并发工作协程数")
+	imageConcurrency := flag.Int("image-concurrency", 50, "全局单镜头生图并发门控上限")
 	dryRun := flag.Bool("dry-run", false, "仅打印规划清单，不执行任何生图与文案调用")
 	actor := flag.String("actor", "批产调度", "操作人名称")
 
 	serveDistillBridge := flag.String("serve-distill-bridge", "", "若非空（如 127.0.0.1:16008），启动本地资产提炼网关桥接")
 	importAssetsDir := flag.String("import-assets-dir", "", "若非空，从该目录读取系统视觉资产包并入库 jd_visual_assets")
+	pruneMissingEnvs := flag.Bool("prune-missing-envs", false, "与 -import-assets-dir 联用，清理数据库中已从 场景索引.json 移除的 env_sheet 及对应孤儿火山 TOS / 本地缓存对象")
 	purgeAssets := flag.Bool("purge-assets", false, "导入前清空旧版 jd_visual_assets 记录与磁盘托管文件")
 	purgeContents := flag.Bool("purge-contents", false, "先在线备份数据库，再清空旧版 jd_contents 图文记录与本地成片目录")
 	purgeNonGrid := flag.Bool("purge-non-grid", false, "先备份数据库，再清理非四宫格（mode!=grid）旧版图文并清理 _staging")
 	forceRegenerate := flag.Bool("force-regenerate", false, "强制忽略 _staging 缓存重新生图")
-	fillAllSlots := flag.Bool("fill-all-slots", false, "扫描并补齐匹配 SKU 的所有缺失槽位（同 SKU 内严格串行）")
+	fillAllSlots := flag.Bool("fill-all-slots", true, "扫描并补齐匹配 SKU 的所有缺失与驳回槽位（同 SKU 内严格串行）")
 	runAiFilter := flag.Bool("run-ai-filter", false, "全池/配额 SKU 并发执行 AI 智能筛图分析")
 	forceReFilter := flag.Bool("force-refilter", false, "与 -run-ai-filter 联用，强制重跑 AI 筛图（含已有 rule/ai 记录）")
 	refilterAccessories := flag.Bool("refilter-accessories", false, "批量重筛小件配饰/鞋帽手套 SKU 的异色图")
@@ -222,6 +223,15 @@ func main() {
 		fmt.Printf("✅ 视觉资产入库完成: 新增=%d 更新=%d 跳过=%d | 库总计=%d (线稿=%d 空镜=%d 卡牌=%d) | 快照=%s | 耗时=%s\n",
 			imp, upd, skip, stats.Total, stats.PoseCount, stats.EnvCount, stats.CardCount,
 			st.JdVisualAssetsSnapshotPath(), time.Since(started).Round(time.Millisecond))
+		if *pruneMissingEnvs {
+			pStart := time.Now()
+			delDB, delCloud, delLocal, pErr := srv.PruneMissingJdEnvAssetsFromPackDir(ctx, strings.TrimSpace(*importAssetsDir))
+			if pErr != nil {
+				log.Fatalf("❌ 清理失效空镜记录与云端对象失败: %v", pErr)
+			}
+			fmt.Printf("🧹 已清理失效空镜: DB删除=%d | 云端TOS删除=%d | 本地缓存删除=%d | 耗时=%s\n",
+				delDB, delCloud, delLocal, time.Since(pStart).Round(time.Millisecond))
+		}
 	}
 
 	if *previewID > 0 {
@@ -362,22 +372,66 @@ func main() {
 		if sErr != nil || sku == nil {
 			log.Fatalf("未找到 SKU ID=%d: %v", *skuPoolID, sErr)
 		}
+		if *slotIndex > 0 || !*fillAllSlots {
+			if *dryRun {
+				fmt.Printf("DRY-RUN 单条命中: id=%d sku=%s catL3=%s title=%s\n", sku.ID, sku.SkuID, sku.CatL3, sku.SkuName)
+				return
+			}
+			started := time.Now()
+			res, status, gErr := srv.GenerateOneJdSkuPost(ctx, *sku, req, 2, 0, "", *actor, "127.0.0.1", false)
+			if gErr != nil {
+				log.Fatalf("❌ 单条生图成篇失败 (id=%d, status=%d, 耗时=%s): %v", sku.ID, status, time.Since(started).Round(time.Millisecond), gErr)
+			}
+			if skipped, _ := res["skipped"].(bool); skipped {
+				fmt.Printf("⏭️ 单条智能跳过 (未计费生图): id=%d sku=%s reason=%v multimodal=%v model=%v 耗时=%s\n",
+					sku.ID, sku.SkuID, res["skipReason"], res["multimodalUsed"], res["promptGenModel"], time.Since(started).Round(time.Millisecond))
+				return
+			}
+			fmt.Printf("✅ 单条成篇成功: id=%d sku=%s mode=%v bodyZone=%v route=%v orch=%v multimodal=%v model=%v primaryHex=%v 耗时=%s\n",
+				sku.ID, sku.SkuID, res["mode"], res["bodyZone"], res["assetRouteMode"], res["usedOrchestrator"], res["multimodalUsed"], res["imageModel"], res["primaryHex"], time.Since(started).Round(time.Millisecond))
+			return
+		}
+		detail, _ := st.GetJdSkuPoolWithItems(0, sku.ID, "")
+		maxSlot := store.ClampJdMaxCount(sku.MaxCount)
+		used := make(map[int]bool)
+		if detail != nil && detail.Item != nil {
+			for _, post := range detail.Item.Items {
+				if plannedDeleteSet[post.ID] || strings.EqualFold(strings.TrimSpace(post.AuditStatus), "rejected") {
+					continue
+				}
+				if post.SlotIndex >= 1 && post.SlotIndex <= 5 {
+					used[post.SlotIndex] = true
+				}
+			}
+		}
+		var missing []int
+		for sIdx := 1; sIdx <= maxSlot; sIdx++ {
+			if !used[sIdx] {
+				missing = append(missing, sIdx)
+			}
+		}
+		if len(missing) == 0 {
+			fmt.Printf("✔ 单条 SKU (id=%d sku=%s) 全部 %d 个槽位均已满额\n", sku.ID, sku.SkuID, maxSlot)
+			return
+		}
 		if *dryRun {
-			fmt.Printf("DRY-RUN 单条命中: id=%d sku=%s catL3=%s title=%s\n", sku.ID, sku.SkuID, sku.CatL3, sku.SkuName)
+			fmt.Printf("DRY-RUN 单条全槽位补齐: id=%d sku=%s max=%d missingSlots=%v %s\n", sku.ID, sku.SkuID, maxSlot, missing, sku.SkuName)
 			return
 		}
-		started := time.Now()
-		res, status, gErr := srv.GenerateOneJdSkuPost(ctx, *sku, req, 2, 0, "", *actor, "127.0.0.1", false)
-		if gErr != nil {
-			log.Fatalf("❌ 单条生图成篇失败 (id=%d, status=%d, 耗时=%s): %v", sku.ID, status, time.Since(started).Round(time.Millisecond), gErr)
+		for _, sIdx := range missing {
+			slotReq := req
+			slotReq.SlotIndex = sIdx
+			started := time.Now()
+			res, status, gErr := srv.GenerateOneJdSkuPost(ctx, *sku, slotReq, 2, 0, "", *actor, "127.0.0.1", false)
+			if gErr != nil {
+				log.Fatalf("❌ 单条槽位补齐失败 (id=%d slot=%d, status=%d, 耗时=%s): %v", sku.ID, sIdx, status, time.Since(started).Round(time.Millisecond), gErr)
+			}
+			if skipped, _ := res["skipped"].(bool); skipped {
+				fmt.Printf("⏭️ [id=%d slot=%d] SKIPPED: %v\n", sku.ID, sIdx, res["skipReason"])
+			} else {
+				fmt.Printf("✅ [id=%d slot=%d] 成篇成功 mode=%v model=%v 耗时=%s\n", sku.ID, sIdx, res["mode"], res["imageModel"], time.Since(started).Round(time.Millisecond))
+			}
 		}
-		if skipped, _ := res["skipped"].(bool); skipped {
-			fmt.Printf("⏭️ 单条智能跳过 (未计费生图): id=%d sku=%s reason=%v multimodal=%v model=%v 耗时=%s\n",
-				sku.ID, sku.SkuID, res["skipReason"], res["multimodalUsed"], res["promptGenModel"], time.Since(started).Round(time.Millisecond))
-			return
-		}
-		fmt.Printf("✅ 单条成篇成功: id=%d sku=%s mode=%v bodyZone=%v route=%v orch=%v multimodal=%v model=%v primaryHex=%v 耗时=%s\n",
-			sku.ID, sku.SkuID, res["mode"], res["bodyZone"], res["assetRouteMode"], res["usedOrchestrator"], res["multimodalUsed"], res["imageModel"], res["primaryHex"], time.Since(started).Round(time.Millisecond))
 		return
 	}
 
@@ -416,7 +470,7 @@ func main() {
 			maxSlot := store.ClampJdMaxCount(it.MaxCount)
 			used := make(map[int]bool, len(detail.Item.Items))
 			for _, post := range detail.Item.Items {
-				if plannedDeleteSet[post.ID] {
+				if plannedDeleteSet[post.ID] || strings.EqualFold(strings.TrimSpace(post.AuditStatus), "rejected") {
 					continue
 				}
 				if post.SlotIndex >= 1 && post.SlotIndex <= 5 {

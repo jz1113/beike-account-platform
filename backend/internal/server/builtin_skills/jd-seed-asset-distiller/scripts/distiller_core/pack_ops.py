@@ -275,12 +275,14 @@ def refresh_v4_manifest(out_dir: Path) -> dict[str, Any]:
             pose_general_pools[dname] = pose_general_pools.get(dname, 0) + 1
         elif pcat in V7_POSE_CAT_DIRS:
             top_zh = V7_POSE_CAT_DIRS[pcat][0]
-            c_key = eff_c3 or sub_rel.split("/")[-1]
+            c_key = eff_c3 or UNIVERSAL_SHAPE_BUCKET_DIR
             pose_category_pools[top_zh][c_key] = pose_category_pools[top_zh].get(c_key, 0) + 1
 
     v72_prefixes = (
-        "动作/人物全身/", "动作/人物坐姿/", "动作/人物半身/", "动作/下肢鞋履/",
-        "动作/手部特写/", "动作/静物构图/", "动作/地面构图/",
+        "动作/人物全身/", "动作/人物坐姿/", "动作/人物上半身/", "动作/人物下半身/", "动作/细节展示/",
+        "动作/人物半身/", "动作/下肢鞋履/",
+        "动作/手部特写/", "动作/静物平铺/", "动作/静物构图/", "动作/地面构图/",
+        "场景/人物空间/", "场景/桌面台面/", "场景/手持近景/", "场景/地面落地/",
         "场景/室内/", "场景/室外/",
     )
     has_v72_files = is_zh and any(str(x.get("file_path") or "").startswith(v72_prefixes) for x in (poses + envs))
@@ -454,28 +456,34 @@ def validate_dynamic_pack(out_dir: Path) -> dict[str, Any]:
                         if bad_s:
                             errors.append(f"{ZH_POSE_DIRNAME}/{d_v73}/ 禁止再建子目录: {bad_s[:5]}")
             elif img_dir_name == ZH_ENV_DIRNAME:
-                allowed_top = {"室内", "室外"}
-                allowed_sub = {"人物空间", "桌面台面", "手持近景", "地面落地"}
+                allowed_top = {"人物空间", "桌面台面", "手持近景", "地面落地"}
+                allowed_sub = {"室内", "室外"}
                 bad_top = [c.name for c in img_dir_p.iterdir() if c.is_dir() and not c.name.startswith(".") and c.name not in allowed_top]
                 if bad_top:
-                    errors.append(f"{ZH_ENV_DIRNAME}/ 存在非法一级目录（仅允许 室内/室外）: {bad_top[:5]}")
+                    errors.append(f"{ZH_ENV_DIRNAME}/ 存在非法一级目录（仅允许 人物空间/桌面台面/手持近景/地面落地）: {bad_top[:5]}")
                 for t_name in allowed_top:
                     tp = img_dir_p / t_name
                     if tp.is_dir():
                         bad_sub = [c.name for c in tp.iterdir() if c.is_dir() and not c.name.startswith(".") and c.name not in allowed_sub]
                         if bad_sub:
-                            errors.append(f"{ZH_ENV_DIRNAME}/{t_name}/ 存在非法子目录: {bad_sub[:5]}")
+                            errors.append(f"{ZH_ENV_DIRNAME}/{t_name}/ 存在非法子目录（仅允许 室内/室外）: {bad_sub[:5]}")
+                        for s_name in allowed_sub:
+                            sp = tp / s_name
+                            if sp.is_dir():
+                                deep_dirs = [c.name for c in sp.iterdir() if c.is_dir() and not c.name.startswith(".")]
+                                if deep_dirs:
+                                    errors.append(f"{ZH_ENV_DIRNAME}/{t_name}/{s_name}/ 禁止再建三级目录: {deep_dirs[:5]}")
             elif img_dir_name == ZH_POSE_DIRNAME:
-                allowed_pose_top = {"人物全身", "人物坐姿", "人物半身", "下肢鞋履", "手部特写", "静物构图", "地面构图"}
+                allowed_pose_top = {"人物全身", "人物坐姿", "人物上半身", "人物下半身", "细节展示", "静物平铺", "手部特写", "地面构图"}
                 bad_ptop = [c.name for c in img_dir_p.iterdir() if c.is_dir() and not c.name.startswith(".") and c.name not in allowed_pose_top]
                 if bad_ptop:
                     errors.append(f"{ZH_POSE_DIRNAME}/ 存在非法一级目录: {bad_ptop[:5]}")
-                for shared_d in ("人物全身", "人物坐姿", "人物半身", "下肢鞋履"):
-                    sp = img_dir_p / shared_d
+                for pose_d in allowed_pose_top:
+                    sp = img_dir_p / pose_d
                     if sp.is_dir():
                         bad_s = [c.name for c in sp.iterdir() if c.is_dir() and not c.name.startswith(".")]
                         if bad_s:
-                            errors.append(f"{ZH_POSE_DIRNAME}/{shared_d}/ 通用池禁止再建子目录: {bad_s[:5]}")
+                            errors.append(f"{ZH_POSE_DIRNAME}/{pose_d}/ 禁止再建嵌套子目录: {bad_s[:5]}")
     if is_v6_pack:
         v5_pose_env_banned_keys = {
             "relative_path", "seq", "total_views_in_group",
@@ -627,17 +635,8 @@ def validate_dynamic_pack(out_dir: Path) -> dict[str, Any]:
                 if bool(p.get("is_shape_archetype")) or c3_v7 == UNIVERSAL_SHAPE_BUCKET_DIR:
                     if c3_v7 and c3_v7 != UNIVERSAL_SHAPE_BUCKET_DIR:
                         errors.append(f"通用形态桶线稿 {pid} cat_l3 应为 {UNIVERSAL_SHAPE_BUCKET_DIR!r} 或空: {c3_v7!r}")
-                elif not c3_v7:
+                elif bool(p.get("strict_cat_only")) and not c3_v7:
                     errors.append(f"专品线稿 {pid} 必须保留非空 cat_l3 ({fp_v7})")
-            if (not is_v73_minimal) and ("/手部特写/" in fp_v7 or "/静物构图/" in fp_v7 or "/地面构图/" in fp_v7):
-                m_sub = re.search(r"/(?:手部特写|静物构图|地面构图)/([^/]+)/", fp_v7)
-                if m_sub and m_sub.group(1) == UNIVERSAL_SHAPE_BUCKET_DIR:
-                    if c3_v7 and c3_v7 != UNIVERSAL_SHAPE_BUCKET_DIR:
-                        errors.append(f"通用形态桶线稿 {pid} cat_l3 应为 {UNIVERSAL_SHAPE_BUCKET_DIR!r} 或空: {c3_v7!r}")
-                elif not c3_v7:
-                    errors.append(f"专品线稿 {pid} 必须保留非空 cat_l3 ({fp_v7})")
-                elif not m_sub or m_sub.group(1) != _cat_fs_name(c3_v7):
-                    errors.append(f"专品线稿 {pid} 目录名与 cat_l3={c3_v7!r} 不一致: {fp_v7}")
         if "实拍" in str(p.get("title") or "") or "实拍" in str(p.get("action_prompt_cn") or ""):
             errors.append(f"Pose {pid} 文案禁止包含“实拍”原图溯源词")
 
@@ -821,8 +820,8 @@ def validate_dynamic_pack(out_dir: Path) -> dict[str, Any]:
             errors.append(f"空镜组 {sgid} 视角编号不连续: {sorted(vs)}")
         elif sgid in sg_expected and len(vs) != sg_expected[sgid]:
             errors.append(f"空镜组 {sgid} 视角数 ({len(vs)}) 与整套预期 ({sg_expected[sgid]}) 不一致")
-        if "multi_angle" in sg_variants.get(sgid, set()) and len(vs) < 4:
-            errors.append(f"多视角空镜组 {sgid} 有效视角仅 {len(vs)} 张（要求 >= 4 张以供 4 镜头无放回抽样）")
+        if "multi_angle" in sg_variants.get(sgid, set()) and len(vs) < 3:
+            errors.append(f"多视角空镜组 {sgid} 有效视角仅 {len(vs)} 张（要求 >= 3 张，禁用 1/2 视角残组）")
         if len(sg_indoor_vals.get(sgid, set())) > 1:
             errors.append(f"空镜组 {sgid} 存在室内/户外混串: {sg_indoor_vals.get(sgid)}")
         if len(sg_ltags.get(sgid, set())) > 1:
@@ -1319,7 +1318,7 @@ def upgrade_pack_to_v5(out_dir: Path) -> dict[str, Any]:
         new_gid = f"env-{g_idx:03d}"
         is_flat_grp = bool(g_key[1])
         first_raw = items[0][2]
-        env_variant = "multi_angle" if total_v >= 4 else "single"
+        env_variant = "multi_angle" if total_v >= 3 else "single"
         group_seating = False if is_flat_grp else any(bool(r.get("has_seating")) for _, _, r in items)
 
         # 组级一致性：保证同组 is_indoor 与 lighting_tag 完全收敛一致（匹配 validate_dynamic_pack 门禁）
@@ -1925,6 +1924,10 @@ def _adopt_new_disk_pose_record(fp: Path, src_pack: Path, item_seq: int) -> dict
         slot, shot_scale, placement = "FULL_BODY", "LOW_ANGLE_SHOE", "wear_stand"
         title = "低机位站姿下肢鞋履步态"
         action_desc = "人物下肢自然迈步站立，前后脚轻微分立展现鞋身侧前廓形"
+    elif pcat == "detail_closeup":
+        slot, shot_scale, placement = "HALF_BODY", "MACRO_DETAIL", "wear_stand"
+        title = "服饰细节展示 · 领口门襟工艺特写"
+        action_desc = "近距特写呈现服装领口、门襟拉链、口袋车线或袖口面料工艺质感，结构走线清晰自然"
     elif pcat == "human_seated":
         slot, shot_scale, placement = "DYNAMIC_SEATED", "SEATED_FULL", "wear_seat"
         title = "自然松弛坐姿穿戴展示"
@@ -1950,7 +1953,7 @@ def _adopt_new_disk_pose_record(fp: Path, src_pack: Path, item_seq: int) -> dict
         "placement": placement,
         "camera_pitch": cam_pitch,
         "product_mode": pm,
-        "body_zone": ("object" if is_obj else ("footwear" if pcat == "footwear_legs" else "upper_body")),
+        "body_zone": ("object" if is_obj else ("footwear" if pcat == "footwear_legs" else ("full_body" if pcat in ("human_full", "human_seated") else "upper_body"))),
         "gender": ("none" if is_obj else "female"),
         "age_group": ("all" if is_obj else "young_adult"),
         "requires_seating": (pcat == "human_seated"),
@@ -1975,7 +1978,7 @@ def _adopt_new_disk_pose_record(fp: Path, src_pack: Path, item_seq: int) -> dict
     rec["scale_anchor_cn"] = infer_scale_anchor_cn(rec, product_mode=pm, pose_category=pcat, shot_scale=shot_scale, shape_archetype=str(rec.get("shape_archetype") or ""))
     rec.update(measure_pose_composition(rec, fp, product_mode=pm, shot_scale=shot_scale))
     if not is_obj:
-        rec["pose_family"] = "seated_chill" if pcat == "human_seated" else ("walk_stride" if pcat == "footwear_legs" else "stand_casual")
+        rec["pose_family"] = "touch_garment" if pcat == "detail_closeup" else ("seated_chill" if pcat == "human_seated" else ("walk_stride" if pcat == "footwear_legs" else "stand_casual"))
         rec["gaze_mode"] = "candid_away"
         rec["expression_vibe"] = "breezy_calm"
         rec["prop_tag"] = "none"
@@ -2041,7 +2044,7 @@ def _adopt_new_disk_env_records(orphan_envs: list[Path], src_pack: Path, valid_l
                 "scene_group_id": tmp_gid,
                 "view_index": v_idx,
                 "total_views": tot,
-                "env_variant": ("multi_angle" if tot >= 4 else "single"),
+                "env_variant": ("multi_angle" if tot >= 3 else "single"),
                 "title": title,
                 "lighting_tag": def_ltag,
                 "is_indoor": is_ind,
@@ -2080,16 +2083,38 @@ def _reorganize_and_sync_v7_core(
     purge_catless_still_poses: bool = True,
     drop_missing_files: bool = True,
     prefer_existing_subpath: bool = False,
+    layout_mode: str = "auto",
 ) -> dict[str, Any]:
     """
     核心重组与同步引擎：
       - 支持跨目录净化迁移（reorganize-pack）或 Finder 安全同步（sync-pack）；
+      - layout_mode 支持 auto|hierarchical|minimal：auto 探测到 动作 7 池 / 场景 8 池分层目录时严格保留分层不拍平；
       - 当 prefer_existing_subpath=True 且文件在 Finder 被拖拽到其他子目录时，按同名/同干名无损找回并依据新子目录重算分类标签；
       - 当 purge_unindexed=False 时（sync-pack 默认），自动纳管人工拖入动作/场景子目录的新图片而不误删；
       - 同步清理空镜残组与重算 view_index/total_views/env_variant，重刷 规则/*.json 与 规则/资产清单.json 并校验。
     """
+    mode_norm = str(layout_mode or "auto").strip().lower()
+    if mode_norm not in ("auto", "hierarchical", "minimal"):
+        raise ValueError(f"非法 layout_mode: {layout_mode!r}")
+
     src_out, src_pack, src_is_zh = _resolve_pack_layout(src_dir, for_write=False)
     s_info = _pack_paths(src_pack, is_zh=src_is_zh)
+    if mode_norm == "hierarchical":
+        use_hierarchical = True
+    elif mode_norm == "minimal":
+        use_hierarchical = False
+    else:
+        hier_pose_dirs = (
+            {dname for dname, _ in V7_POSE_SHARED_DIRS.values()}
+            | {dname for dname, _ in V7_POSE_CAT_DIRS.values()}
+            | {"人物半身", "下肢鞋履", "静物构图", "细节展示"}
+        )
+        has_hier_pose = s_info["pose_dir"].is_dir() and any((s_info["pose_dir"] / d).is_dir() for d in hier_pose_dirs)
+        has_hier_env = s_info["env_dir"].is_dir() and any(
+            (s_info["env_dir"] / d).is_dir() for d in ("人物空间", "桌面台面", "手持近景", "地面落地", "室内", "室外")
+        )
+        use_hierarchical = bool(has_hier_pose or has_hier_env)
+
     dst_resolved = dst_dir.expanduser().resolve()
     is_inplace = dst_resolved == src_out.resolve()
 
@@ -2110,7 +2135,7 @@ def _reorganize_and_sync_v7_core(
 
     dst_out, dst_pack, _ = _resolve_pack_layout(dst_resolved, for_write=True)
     d_info = _pack_paths(dst_pack, is_zh=True)
-    _ensure_v7_standard_dirs(dst_pack)
+    _ensure_v7_standard_dirs(dst_pack, legacy_8x7=use_hierarchical)
 
     pose_idx_p = _pick_existing_path(s_info["pose_index"], s_info["pose_index_legacy"])
     env_idx_p = _pick_existing_path(s_info["env_index"], s_info["env_index_legacy"])
@@ -2152,7 +2177,7 @@ def _reorganize_and_sync_v7_core(
         if was_relocated:
             for stale_k in ("pose_category", "strict_cat_only", "is_shape_archetype", "cat_l3", "cate3", "requires_seating", "placement", "pose_pool"):
                 item.pop(stale_k, None)
-        pcat, strict_cat, _, _, eff_c3 = _classify_v7_pose_category_and_dir(
+        pcat, strict_cat, h_sub_rel, h_pref, eff_c3 = _classify_v7_pose_category_and_dir(
             item,
             str(item.get("cat_l3") or item.get("cate3") or ""),
             prefer_existing_path=prefer_existing_subpath,
@@ -2165,7 +2190,7 @@ def _reorganize_and_sync_v7_core(
                 item["is_shape_archetype"] = True
                 item["shape_archetype"] = str(item.get("shape_archetype") or "bottle_jar_hero")
             item["product_mode"] = "object" if is_obj_new else "wearable"
-            item["body_zone"] = "object" if is_obj_new else ("footwear" if pcat == "footwear_legs" else "upper_body")
+            item["body_zone"] = "object" if is_obj_new else ("footwear" if pcat == "footwear_legs" else ("full_body" if pcat in ("human_full", "human_seated") else "upper_body"))
             item["gender"] = "none" if is_obj_new else (item.get("gender") if item.get("gender") in ("male", "female") else "female")
             item["age_group"] = "all" if is_obj_new else (item.get("age_group") if item.get("age_group") in ("young_adult", "middle_aged", "youth") else "young_adult")
             item["requires_seating"] = pcat == "human_seated"
@@ -2179,6 +2204,8 @@ def _reorganize_and_sync_v7_core(
         item["_v7_pose_cat"] = pcat
         item["_v7_strict_cat"] = False if eff_c3 == UNIVERSAL_SHAPE_BUCKET_DIR else strict_cat
         item["_v7_eff_c3"] = eff_c3
+        item["_v7_hier_sub"] = h_sub_rel
+        item["_v7_hier_pref"] = h_pref
         kept_poses.append(item)
 
     orphan_pose_files: list[Path] = []
@@ -2202,7 +2229,7 @@ def _reorganize_and_sync_v7_core(
             kept_poses.append(_adopt_new_disk_pose_record(op, src_pack, next_pose_seq))
             adopted_poses_cnt += 1
 
-    # 重写动作目录文件为 v7.3 极简双桶 (动作/{人物,静物}/) 并同卷零拷贝移动
+    # 重写动作目录文件（hierarchical 保留 7 池目录与前缀；minimal 走双桶 动作/{人物,静物}/）并同卷零拷贝移动
     pose_stage_dir = d_info["pose_dir"] / ".stage_pose"
     if is_inplace:
         pose_stage_dir.mkdir(parents=True, exist_ok=True)
@@ -2215,7 +2242,19 @@ def _reorganize_and_sync_v7_core(
             pcat = str(item.pop("_v7_pose_cat", "human_full"))
             strict_cat = bool(item.pop("_v7_strict_cat", False))
             eff_c3 = str(item.pop("_v7_eff_c3", ""))
-            sub_rel, pref = v73_pose_bucket_and_prefix(pcat, str(item.get("product_mode") or ""))
+            h_sub_rel = str(item.pop("_v7_hier_sub", "") or "")
+            h_pref = str(item.pop("_v7_hier_pref", "") or "")
+            if use_hierarchical:
+                if pcat in V7_POSE_SHARED_DIRS and not strict_cat:
+                    sub_rel, pref = V7_POSE_SHARED_DIRS[pcat]
+                elif pcat in V7_POSE_CAT_DIRS:
+                    sub_rel, pref = V7_POSE_CAT_DIRS[pcat]
+                elif h_sub_rel and h_pref and h_sub_rel not in (V73_POSE_HUMAN_DIR, V73_POSE_STILL_DIR):
+                    sub_rel, pref = h_sub_rel, h_pref
+                else:
+                    sub_rel, pref = V7_POSE_SHARED_DIRS["human_full"]
+            else:
+                sub_rel, pref = v73_pose_bucket_and_prefix(pcat, str(item.get("product_mode") or ""))
             sub_counter[sub_rel] += 1
             new_stem = f"{pref}{sub_counter[sub_rel]}"
             ext = sp_path.suffix.lower() if sp_path else ".jpg"
@@ -2235,14 +2274,20 @@ def _reorganize_and_sync_v7_core(
             for child in list(d_info["pose_dir"].iterdir()):
                 if child == pose_stage_dir or child.name.startswith("."):
                     continue
-                if child.is_dir() and child.name not in (V73_POSE_HUMAN_DIR, V73_POSE_STILL_DIR):
-                    shutil.rmtree(child, ignore_errors=True)
-                elif child.is_dir():
-                    for old_f in list(child.rglob("*")):
-                        if old_f.is_file() and not old_f.name.startswith("._"):
-                            old_f.unlink(missing_ok=True)
-                elif child.is_file() and not child.name.startswith("._"):
-                    child.unlink(missing_ok=True)
+                if use_hierarchical:
+                    if child.is_dir():
+                        shutil.rmtree(child, ignore_errors=True)
+                    elif child.is_file() and not child.name.startswith("._"):
+                        child.unlink(missing_ok=True)
+                else:
+                    if child.is_dir() and child.name not in (V73_POSE_HUMAN_DIR, V73_POSE_STILL_DIR):
+                        shutil.rmtree(child, ignore_errors=True)
+                    elif child.is_dir():
+                        for old_f in list(child.rglob("*")):
+                            if old_f.is_file() and not old_f.name.startswith("._"):
+                                old_f.unlink(missing_ok=True)
+                    elif child.is_file() and not child.name.startswith("._"):
+                        child.unlink(missing_ok=True)
 
         final_poses: list[dict[str, Any]] = []
         for g_idx, (item, stg, sub_rel, new_stem, ext, pcat, strict_cat, eff_c3) in enumerate(staged_poses, 1):
@@ -2261,10 +2306,11 @@ def _reorganize_and_sync_v7_core(
             pid = f"pose-{g_idx:03d}"
             item["id"] = pid
             item["asset_uid"] = f"pose:{pid}"
-            item["cat_l3"] = (UNIVERSAL_SHAPE_BUCKET_DIR if eff_c3 == UNIVERSAL_SHAPE_BUCKET_DIR else (eff_c3 if strict_cat else ""))
+            is_univ_shape = eff_c3 in ("通用形态桶", UNIVERSAL_SHAPE_BUCKET_DIR) or bool(item.get("is_shape_archetype"))
+            item["cat_l3"] = (UNIVERSAL_SHAPE_BUCKET_DIR if is_univ_shape else (eff_c3 if strict_cat else ""))
             item["pose_category"] = pcat
-            item["strict_cat_only"] = False if eff_c3 == UNIVERSAL_SHAPE_BUCKET_DIR else strict_cat
-            if eff_c3 == UNIVERSAL_SHAPE_BUCKET_DIR:
+            item["strict_cat_only"] = False if is_univ_shape else strict_cat
+            if is_univ_shape:
                 item["is_shape_archetype"] = True
             item["file_path"] = f"{ZH_POSE_DIRNAME}/{sub_rel}/{new_stem}{ext}"
             if pcat == "floor_layout":
@@ -2385,20 +2431,24 @@ def _reorganize_and_sync_v7_core(
         env_stage_dir.mkdir(parents=True, exist_ok=True)
     try:
         staged_envs: list[tuple[dict[str, Any], Path | None, str, str, str, str, str, str]] = []
+        env_leaf_seq: Counter[str] = Counter()
         for g_seq, old_gid in enumerate(sorted_gids, 1):
             g_items = env_groups_map[old_gid]
             g_items.sort(key=lambda x: (int(x.get("view_index") or 1), str(x.get("id") or "")))
             new_gid = f"env-{g_seq:03d}"
             tot_v = len(g_items)
-            eff_variant = "single" if tot_v < 4 else "multi_angle"
-            space_env_v7, carrier_v7, scene_usage_v7, _, _ = _classify_v7_env_carrier_and_dir(
+            eff_variant = "single" if tot_v < 3 else "multi_angle"
+            space_env_v7, carrier_v7, scene_usage_v7, leaf_rel, leaf_pref = _classify_v7_env_carrier_and_dir(
                 g_items[0], prefer_existing_path=prefer_existing_subpath,
             )
+            if use_hierarchical:
+                env_leaf_seq[leaf_rel] += 1
+                g_seq_leaf = env_leaf_seq[leaf_rel]
             for v_idx, item_e in enumerate(g_items, 1):
                 se_str = str(item_e.pop("_src_file", "") or "")
                 se_path = Path(se_str) if se_str and Path(se_str).is_file() else None
                 ext = se_path.suffix.lower() if se_path else ".jpg"
-                stem = f"场景{g_seq}-{v_idx}"
+                stem = f"{leaf_rel}/{leaf_pref}{g_seq_leaf}-{v_idx}" if use_hierarchical else f"场景{g_seq}-{v_idx}"
                 stg_e: Path | None = None
                 if se_path and se_path.is_file():
                     if is_inplace:
@@ -2474,7 +2524,7 @@ def _reorganize_and_sync_v7_core(
     v4_common.save_json_atomic(d_info["env_index"], final_envs)
 
     # 3. 刷新规则、清理非标准空目录、清单并执行强校验
-    _prune_nonstandard_v7_dirs(dst_pack)
+    _prune_nonstandard_v7_dirs(dst_pack, hierarchical=use_hierarchical)
     _ensure_lighting_rules_cover_envs(dst_pack, final_envs)
     for junk in list(dst_pack.rglob("._*")) + list(dst_pack.rglob(".DS_Store")):
         if junk.is_file():
@@ -2517,6 +2567,7 @@ def reorganize_pack_v7(
     purge_env_after_iso: str = "",
     purge_unindexed: bool = True,
     purge_catless_still_poses: bool = True,
+    layout_mode: str = "auto",
 ) -> dict[str, Any]:
     """将 v6.x 资产包净化并迁移重组为 v7.2 标准中文分层结构。"""
     cutoff_ts: float | None = None
@@ -2534,11 +2585,17 @@ def reorganize_pack_v7(
         purge_catless_still_poses=purge_catless_still_poses,
         drop_missing_files=True,
         prefer_existing_subpath=False,
+        layout_mode=layout_mode,
     )
 
 
-def sync_pack_from_disk(out_dir: Path, *, purge_unindexed: bool = False) -> dict[str, Any]:
-    """日常维护一键同步：安全追踪 Finder 跨目录拖拽与人工补图（仅在 purge_unindexed=True 时清理未索引图）。"""
+def sync_pack_from_disk(
+    out_dir: Path,
+    *,
+    purge_unindexed: bool = False,
+    layout_mode: str = "auto",
+) -> dict[str, Any]:
+    """日常维护一键同步：安全追踪 Finder 跨目录拖拽与人工补图（auto 自动保护分层目录不拍平）。"""
     return _reorganize_and_sync_v7_core(
         src_dir=out_dir,
         dst_dir=out_dir,
@@ -2547,6 +2604,7 @@ def sync_pack_from_disk(out_dir: Path, *, purge_unindexed: bool = False) -> dict
         purge_catless_still_poses=False,
         drop_missing_files=True,
         prefer_existing_subpath=True,
+        layout_mode=layout_mode,
     )
 
 
@@ -2554,6 +2612,7 @@ def merge_dynamic_packs(
     target_dir: Path,
     shard_dirs: list[Path],
     cleanup_shards: bool = False,
+    min_scene_views: int = 3,
 ) -> dict[str, Any]:
     """
     将多张云显卡独立产出的分片资产包无损顺延合并且幂等去重入主资产库：
@@ -2581,7 +2640,7 @@ def merge_dynamic_packs(
     else:
         has_v72_target_dirs = any(
             (t_info["pose_dir"] / d).is_dir()
-            for d in ("人物全身", "人物坐姿", "人物半身", "下肢鞋履", "手部特写", "静物构图", "地面构图")
+            for d in ("人物全身", "人物坐姿", "人物上半身", "人物下半身", "细节展示", "人物半身", "下肢鞋履", "手部特写", "静物平铺", "静物构图", "地面构图")
         )
         is_v73_target = not has_v72_target_dirs
         is_v7_target = True
@@ -2657,15 +2716,40 @@ def merge_dynamic_packs(
     for spack in resolved_shards:
         s_info = _pack_paths(spack, is_zh=True)
         s_pose_idx_p = _pick_existing_path(s_info["pose_index"], s_info["pose_index_legacy"])
-        if not s_pose_idx_p.is_file():
+        s_poses: list[dict[str, Any]] = []
+        s_pose_map: dict[str, Path] = {}
+        if s_pose_idx_p.is_file():
+            s_poses = json.loads(s_pose_idx_p.read_text(encoding="utf-8"))
+            s_pose_map = _build_sidecar_id_to_png_map(s_info["pose_dir"])
+        elif s_info["pose_dir"].is_dir():
+            # 兼容尚未执行 --step analyze 的在线分片：回退读取非隐藏侧车 .json 与同名成图
+            for jp in sorted(s_info["pose_dir"].rglob("*.json")):
+                if not jp.is_file() or jp.name.startswith("."):
+                    continue
+                img_cand = None
+                for ext in (".jpg", ".jpeg", ".png", ".webp"):
+                    cand = jp.with_suffix(ext)
+                    if cand.is_file() and not cand.name.startswith(".") and cand.stat().st_size > 0:
+                        img_cand = cand
+                        break
+                if img_cand is None:
+                    continue
+                try:
+                    s_rec = json.loads(jp.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                if isinstance(s_rec, dict):
+                    s_rec = dict(s_rec)
+                    s_rec["_direct_img_path"] = str(img_cand)
+                    s_poses.append(s_rec)
+        if not s_poses:
             continue
-        s_poses = json.loads(s_pose_idx_p.read_text(encoding="utf-8"))
-        s_pose_map = _build_sidecar_id_to_png_map(s_info["pose_dir"])
         for rec in s_poses:
             if not isinstance(rec, dict):
                 continue
-            src_png = _resolve_pack_item_png(spack, rec, s_pose_map)
-            if not src_png or not src_png.is_file():
+            direct_str = str(rec.get("_direct_img_path") or "").strip()
+            src_png = Path(direct_str) if direct_str else _resolve_pack_item_png(spack, rec, s_pose_map)
+            if not src_png or not src_png.is_file() or src_png.name.startswith("."):
                 continue
             fsha = _file_sha256(src_png)
             if fsha in seen_pose_shas:
@@ -2676,20 +2760,40 @@ def merge_dynamic_packs(
             new_pid = f"pose-{max_pose_id_num:03d}"
             src_ext = src_png.suffix.lower() if src_png.suffix.lower() in _PACK_IMAGE_EXTS else ".jpg"
             new_rec = dict(rec)
+            new_rec.pop("_direct_img_path", None)
             for dk in banned_drop_keys:
                 new_rec.pop(dk, None)
 
             if is_v7_target:
+                # 确定性清洗上游模板语义冲突，避免合并后触发门禁拦截
+                sc_norm = str(new_rec.get("shot_scale") or "").strip().upper()
+                pf_norm = str(new_rec.get("pose_family") or "").strip().lower()
+                pcat_norm = str(new_rec.get("pose_category") or "").strip().lower()
+                act_norm = f"{new_rec.get('title') or ''} {new_rec.get('action_prompt_cn') or ''}"
+                if sc_norm == "MACRO_DETAIL" and pcat_norm == "footwear_legs":
+                    new_rec["body_zone"] = "footwear"
+                    new_rec["shot_scale"] = "LOW_ANGLE_SHOE"
+                    new_rec["pose_pool"] = "WEAR_FOOT"
+                    new_rec["pose_family"] = "walk_stride"
+                elif sc_norm in ("MACRO_DETAIL", "HAND_DETAIL") and pf_norm in ("walk_stride", "step_climb", "lean_rest"):
+                    new_rec["pose_family"] = "touch_garment"
+                elif pf_norm == "lean_rest" and ("靠近" in act_norm) and not any(
+                    k in act_norm for k in ("靠墙", "靠栏", "倚靠", "倚栏", "扶栏", "护栏", "栏杆")
+                ):
+                    new_rec["pose_family"] = "stand_casual"
+
                 raw_c3 = str(rec.get("cat_l3") or rec.get("cate3") or "").strip()
                 if not raw_c3:
-                    m_sub_s = re.search(r"/(?:手部特写|静物构图|地面构图)/([^/]+)/", str(rec.get("file_path") or "").replace("\\", "/"))
+                    m_sub_s = re.search(r"/(?:手部特写|静物平铺|静物构图|地面构图)/([^/]+)/", str(rec.get("file_path") or "").replace("\\", "/"))
                     if m_sub_s:
                         raw_c3 = m_sub_s.group(1)
                 pcat, strict_cat_only, sub_dir_rel, pref_tok, eff_cat_l3 = _classify_v7_pose_category_and_dir(
-                    new_rec, raw_c3, prefer_existing_path=True
+                    new_rec, raw_c3, prefer_existing_path=is_v73_target
                 )
                 if is_v73_target:
                     sub_dir_rel, pref_tok = v73_pose_bucket_and_prefix(pcat, str(new_rec.get("product_mode") or ""))
+                elif pcat in V7_POSE_CAT_DIRS:
+                    sub_dir_rel, pref_tok = V7_POSE_CAT_DIRS[pcat]
                 is_shape_bkt = eff_cat_l3 == UNIVERSAL_SHAPE_BUCKET_DIR or bool(new_rec.get("is_shape_archetype"))
                 sub_seq_counter[sub_dir_rel] += 1
                 new_seq = sub_seq_counter[sub_dir_rel]
@@ -2803,9 +2907,12 @@ def merge_dynamic_packs(
         tuple(sh for _, sh in sorted(items)) for items in t_groups_shas.values() if items
     }
 
+    eff_min_scene_views = max(1, int(min_scene_views or 3))
     added_env_groups = 0
     added_envs = 0
     skipped_dup_env_groups = 0
+    skipped_incomplete_env_groups = 0
+    skipped_small_env_groups = 0
     for spack in resolved_shards:
         s_info = _pack_paths(spack, is_zh=True)
         s_env_idx_p = _pick_existing_path(s_info["env_index"], s_info["env_index_legacy"])
@@ -2827,9 +2934,17 @@ def merge_dynamic_packs(
             resolved_rows: list[tuple[dict[str, Any], Path, str]] = []
             for er in grp_items:
                 sp_img = _resolve_pack_item_png(spack, er, s_env_map)
-                if sp_img and sp_img.is_file():
+                if sp_img and sp_img.is_file() and not sp_img.name.startswith(".") and sp_img.stat().st_size > 0:
                     resolved_rows.append((er, sp_img, _file_sha256(sp_img)))
             if not resolved_rows:
+                continue
+            if len(resolved_rows) < len(grp_items):
+                # 严禁合入尚未拉齐的半组场景，留待下轮增量合入时整组写入
+                skipped_incomplete_env_groups += 1
+                continue
+            if len(resolved_rows) < eff_min_scene_views:
+                # 严禁合入 1/2 视角小残组，保持主资产库 100% 3/4 视角规范
+                skipped_small_env_groups += 1
                 continue
             grp_sig = tuple(sh for _, _, sh in resolved_rows)
             if grp_sig in seen_env_group_sigs:
@@ -2887,6 +3002,7 @@ def merge_dynamic_packs(
                 new_er["asset_uid"] = f"env:{new_eid}"
                 new_er["view_index"] = v_idx
                 new_er["total_views"] = total_v
+                new_er["env_variant"] = "multi_angle" if total_v >= 3 else "single"
                 new_er["cat_l3"] = ""
                 new_er["file_path"] = f"{rel_prefix}/{grp_stem}-{v_idx}{src_ext}"
                 new_er["asset_status"] = str(new_er.get("asset_status") or "active")
@@ -3140,6 +3256,9 @@ def merge_dynamic_packs(
             "poses": skipped_dup_poses,
             "env_groups": skipped_dup_env_groups,
         },
+        "skipped_incomplete_env_groups": skipped_incomplete_env_groups,
+        "skipped_small_env_groups": skipped_small_env_groups,
+        "min_scene_views": eff_min_scene_views,
         "cleaned_shards": cleaned_shards,
         "manifest": manifest,
         "validation": validation,

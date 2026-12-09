@@ -11,7 +11,11 @@ import {
   UploadOutlined,
   VideoCameraAddOutlined,
 } from '@ant-design/icons';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { history, useSearchParams } from '@umijs/max';
 import {
   Alert,
@@ -33,16 +37,23 @@ import {
   Typography,
   Upload,
 } from 'antd';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
 import type {
   JdContentItem,
   JdFilteredImageEntry,
   JdSkuPoolDetailResponse,
+  JdSkuPoolItem,
   JdVideoJobItem,
 } from '@/services/manage/types';
 import { partitionCollectedImages } from '../graphic/JdGraphicSplitView';
 import { JD_IMAGE_FALLBACK_DATA_URI } from '../graphic/JdSafeImage';
+import { pickNextSalvageSku } from '../graphic/JdSkuDetailStudio';
+import {
+  filterJdSalvageItemsBySource,
+  isJdManualSalvageSku,
+  normalizeJdSalvageSourceFilter,
+} from '../graphic/jdSalvageHelpers';
 import { buildCleanJdSpecRows } from '../graphic/jdSkuSpecCleaner';
 import JdVideoPreviewRemuxDrawer from './JdVideoPreviewRemuxDrawer';
 
@@ -55,11 +66,41 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
 
   const idParam = searchParams.get('id') || '';
   const assignDateParam = searchParams.get('assignDate') || '';
+  const scopeStartDate = searchParams.get('startDate') || '';
+  const scopeEndDate = searchParams.get('endDate') || '';
+  const scopeCatL1 = searchParams.get('catL1') || '';
+  const scopeCatL2 = searchParams.get('catL2') || '';
+  const scopeCatL3 = searchParams.get('catL3') || '';
+  const scopeKeyword = searchParams.get('keyword') || '';
+  const scopeSource = normalizeJdSalvageSourceFilter(
+    searchParams.get('source'),
+  );
   const fromSalvage = searchParams.get('from') === 'salvage';
+  const salvageBackRoute = useMemo(() => {
+    const qs = new URLSearchParams({ tab: 'salvage' });
+    if (scopeSource !== 'all') qs.set('source', scopeSource);
+    if (scopeStartDate) qs.set('startDate', scopeStartDate);
+    if (scopeEndDate) qs.set('endDate', scopeEndDate);
+    if (scopeCatL1 && scopeCatL1 !== 'ALL') qs.set('catL1', scopeCatL1);
+    if (scopeCatL2 && scopeCatL2 !== 'ALL') qs.set('catL2', scopeCatL2);
+    if (scopeCatL3 && scopeCatL3 !== 'ALL') qs.set('catL3', scopeCatL3);
+    if (scopeKeyword) qs.set('keyword', scopeKeyword);
+    return `/jd/video?${qs.toString()}`;
+  }, [
+    scopeSource,
+    scopeStartDate,
+    scopeEndDate,
+    scopeCatL1,
+    scopeCatL2,
+    scopeCatL3,
+    scopeKeyword,
+  ]);
+  const [advancingSalvage, setAdvancingSalvage] = useState(false);
 
   const [filtering, setFiltering] = useState(false);
   const [savingFilter, setSavingFilter] = useState(false);
   const [genMvLoading, setGenMvLoading] = useState(false);
+  const [acceptMvLoading, setAcceptMvLoading] = useState(false);
   const [collecting, setCollecting] = useState(false);
   const [genVideoSlot, setGenVideoSlot] = useState<number>(0);
   const [resumingJobId, setResumingJobId] = useState<number>(0);
@@ -99,17 +140,56 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
     enabled: Boolean(detail?.item?.id),
     refetchInterval: (q) => {
       const list = q.state.data || [];
-      return list.some(
-        (j) => j.status !== 'SUCCEEDED' && j.status !== 'FAILED',
-      )
+      return list.some((j) => j.status !== 'SUCCEEDED' && j.status !== 'FAILED')
         ? 3000
         : 12000;
     },
   });
 
   const sku = detail?.item;
+  const isSalvageContext = Boolean(fromSalvage || isJdManualSalvageSku(sku));
+  const salvageListParams = useMemo(
+    () => ({
+      progress: 'manual_salvage',
+      assignDate: assignDateParam || undefined,
+      startDate: scopeStartDate || undefined,
+      endDate: scopeEndDate || undefined,
+      catL1: scopeCatL1 && scopeCatL1 !== 'ALL' ? scopeCatL1 : undefined,
+      catL2: scopeCatL2 && scopeCatL2 !== 'ALL' ? scopeCatL2 : undefined,
+      catL3: scopeCatL3 && scopeCatL3 !== 'ALL' ? scopeCatL3 : undefined,
+      keyword: scopeKeyword || undefined,
+    }),
+    [
+      assignDateParam,
+      scopeStartDate,
+      scopeEndDate,
+      scopeCatL1,
+      scopeCatL2,
+      scopeCatL3,
+      scopeKeyword,
+    ],
+  );
+  const { data: salvageQueueData } = useQuery({
+    queryKey: ['jd-video-salvage-queue', salvageListParams],
+    queryFn: () => jdApi.listJdVideoSkus(salvageListParams),
+    enabled: isSalvageContext,
+    placeholderData: keepPreviousData,
+  });
+  const salvageItems = useMemo(
+    () =>
+      filterJdSalvageItemsBySource(
+        salvageQueueData?.items || [],
+        scopeSource,
+      ),
+    [salvageQueueData?.items, scopeSource],
+  );
+  const salvageCurrentIdx = salvageItems.findIndex((it) => it.id === sku?.id);
   const personas = voicePoolRes?.personas || [];
   const lastInitSkuIdRef = useRef<number>(0);
+
+  useEffect(() => {
+    setAdvancingSalvage(false);
+  }, [idParam]);
 
   useEffect(() => {
     if (!sku) {
@@ -135,7 +215,61 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['jd-video-skus'] }),
       queryClient.invalidateQueries({ queryKey: ['jd-video-production-skus'] }),
       queryClient.invalidateQueries({ queryKey: ['jd-video-salvage-skus'] }),
+      queryClient.invalidateQueries({ queryKey: ['jd-video-salvage-queue'] }),
     ]);
+  };
+
+  const advanceAfterSalvageResolved = async (
+    action: 'salvaged' | 'multiview_accepted',
+    resolvedSkuId: number,
+  ) => {
+    const prevItems = salvageItems;
+    setAdvancingSalvage(true);
+    let freshItems: JdSkuPoolItem[] = [];
+    try {
+      const freshPool = await jdApi.listJdVideoSkus(salvageListParams);
+      queryClient.setQueryData(
+        ['jd-video-salvage-queue', salvageListParams],
+        freshPool,
+      );
+      freshItems = filterJdSalvageItemsBySource(
+        freshPool?.items || [],
+        scopeSource,
+      );
+    } catch {
+      freshItems = prevItems.filter((it) => it.id !== resolvedSkuId);
+      queryClient.setQueryData(
+        ['jd-video-salvage-queue', salvageListParams],
+        (old: typeof salvageQueueData) =>
+          old ? { ...old, items: freshItems } : old,
+      );
+    }
+
+    void Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['jd-video-salvage-skus'] }),
+      queryClient.invalidateQueries({ queryKey: ['jd-video-skus'] }),
+      queryClient.invalidateQueries({ queryKey: ['jd-video-production-skus'] }),
+      queryClient.invalidateQueries({ queryKey: ['jd-summary', 'video'] }),
+    ]);
+
+    const nextSku = pickNextSalvageSku(prevItems, freshItems, resolvedSkuId);
+    if (nextSku) {
+      message.success(
+        action === 'multiview_accepted'
+          ? '已采用多视图并返回视频制作池，已自动切换下一条'
+          : '已保存选图并放行进入视频制作池，已自动切换下一条',
+      );
+      navigateSku(nextSku.id);
+      return;
+    }
+
+    setAdvancingSalvage(false);
+    message.success(
+      action === 'multiview_accepted'
+        ? '已采用多视图并返回视频制作池，当前待回捞视频商品已全部处理完毕'
+        : '已保存选图并放行进入视频制作池，当前待回捞视频商品已全部处理完毕',
+    );
+    history.replace(salvageBackRoute);
   };
 
   if (isLoading && !sku) {
@@ -198,8 +332,12 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
         status: selectedKeptUrls.has(u) ? 'kept' : 'rejected',
       }));
       await jdApi.updateJdVideoSkuImageFilter(sku.id, { entries });
-      message.success('已保存选图并放行进入视频制作池');
-      await refreshDetail();
+      if (isSalvageContext) {
+        await advanceAfterSalvageResolved('salvaged', sku.id);
+      } else {
+        message.success('已保存选图并放行进入视频制作池');
+        await refreshDetail();
+      }
     } catch (err) {
       message.error(err instanceof Error ? err.message : '保存选图失败');
     } finally {
@@ -235,6 +373,29 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
     }
   };
 
+  const handleAcceptMultiview = async () => {
+    if (acceptMvLoading) return;
+    setAcceptMvLoading(true);
+    try {
+      await jdApi.acceptJdVideoSkuMultiview(sku.id);
+      if (isSalvageContext) {
+        await advanceAfterSalvageResolved('multiview_accepted', sku.id);
+      } else {
+        message.success('已采用该多视图并放行返回视频制作池');
+        await Promise.all([
+          refreshDetail(),
+          queryClient.invalidateQueries({ queryKey: ['jd-summary', 'video'] }),
+        ]);
+      }
+    } catch (err) {
+      message.error(
+        err instanceof Error ? err.message : '采用多视图返回视频制作池失败',
+      );
+    } finally {
+      setAcceptMvLoading(false);
+    }
+  };
+
   const handleGenerateSlotVideo = async (slotIndex: number) => {
     setGenVideoSlot(slotIndex);
     try {
@@ -261,8 +422,7 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
     try {
       const resumed = await jdApi.generateJdSkuVideo(sku.id, {
         slotIndex: job.slotIndex || 1,
-        audioMode:
-          job.audioMode === 'ambient_bgm' ? 'ambient_bgm' : audioMode,
+        audioMode: job.audioMode === 'ambient_bgm' ? 'ambient_bgm' : audioMode,
         voicePoolId: job.voicePoolId || voicePoolId || undefined,
         autoMultiview,
         resumeJobId: job.id,
@@ -299,7 +459,9 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
               icon={<ArrowLeftOutlined />}
               onClick={() =>
                 history.push(
-                  fromSalvage ? '/jd/video?tab=salvage' : '/jd/video?tab=production',
+                  fromSalvage
+                    ? salvageBackRoute
+                    : '/jd/video?tab=production',
                 )
               }
             >
@@ -313,25 +475,67 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
             {sku.catL3 && <Tag color="geekblue">{sku.catL3}</Tag>}
           </Space>
           <Space size={8}>
-            <Text type="secondary" style={{ fontSize: 12.5 }}>
-              {detail?.position} / {detail?.total}
-            </Text>
-            <Button
-              size="small"
-              icon={<LeftOutlined />}
-              disabled={!detail?.prevId}
-              onClick={() => navigateSku(detail?.prevId ?? 0)}
-            >
-              上一款
-            </Button>
-            <Button
-              size="small"
-              icon={<RightOutlined />}
-              disabled={!detail?.nextId}
-              onClick={() => navigateSku(detail?.nextId ?? 0)}
-            >
-              下一款
-            </Button>
+            {isSalvageContext && salvageItems.length > 0 ? (
+              <>
+                <Text type="secondary" style={{ fontSize: 12.5 }}>
+                  {salvageCurrentIdx >= 0
+                    ? `待回捞 ${salvageCurrentIdx + 1} / ${salvageItems.length}`
+                    : `待回捞 ${salvageItems.length} 条`}
+                </Text>
+                <Button
+                  size="small"
+                  icon={<LeftOutlined />}
+                  disabled={advancingSalvage || salvageCurrentIdx <= 0}
+                  onClick={() => {
+                    const target = salvageItems[salvageCurrentIdx - 1];
+                    if (target) navigateSku(target.id);
+                  }}
+                >
+                  上一款
+                </Button>
+                <Button
+                  size="small"
+                  icon={<RightOutlined />}
+                  disabled={
+                    advancingSalvage ||
+                    (salvageCurrentIdx >= 0
+                      ? salvageCurrentIdx >= salvageItems.length - 1
+                      : salvageItems.length === 0)
+                  }
+                  onClick={() => {
+                    const target =
+                      salvageCurrentIdx >= 0
+                        ? salvageItems[salvageCurrentIdx + 1]
+                        : salvageItems[0];
+                    if (target) navigateSku(target.id);
+                  }}
+                >
+                  下一款
+                </Button>
+              </>
+            ) : (
+              <>
+                <Text type="secondary" style={{ fontSize: 12.5 }}>
+                  {detail?.position} / {detail?.total}
+                </Text>
+                <Button
+                  size="small"
+                  icon={<LeftOutlined />}
+                  disabled={!detail?.prevId}
+                  onClick={() => navigateSku(detail?.prevId ?? 0)}
+                >
+                  上一款
+                </Button>
+                <Button
+                  size="small"
+                  icon={<RightOutlined />}
+                  disabled={!detail?.nextId}
+                  onClick={() => navigateSku(detail?.nextId ?? 0)}
+                >
+                  下一款
+                </Button>
+              </>
+            )}
             <Button
               size="small"
               icon={<ReloadOutlined />}
@@ -467,21 +671,49 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
               style={{ borderRadius: 12 }}
               title="16:9 无字多视图净锚点（MAGI-2 @图1）"
               extra={
-                <Button
-                  size="small"
-                  type="primary"
-                  icon={<PictureOutlined />}
-                  loading={genMvLoading}
-                  onClick={() => void handleGenerateMultiview()}
-                >
-                  {sku.multiview?.status === 'ready'
-                    ? '重新生成 16:9 多视图'
-                    : '生成 16:9 多视图'}
-                </Button>
+                <Space size={8}>
+                  {sku.multiview?.status === 'failed' && sku.multiview?.url && (
+                    <Button
+                      size="small"
+                      color="green"
+                      variant="solid"
+                      icon={<CheckOutlined />}
+                      loading={acceptMvLoading}
+                      onClick={() => void handleAcceptMultiview()}
+                    >
+                      能用 · 返回制作池
+                    </Button>
+                  )}
+                  <Button
+                    size="small"
+                    type={
+                      sku.multiview?.status === 'failed' && sku.multiview?.url
+                        ? 'default'
+                        : 'primary'
+                    }
+                    icon={<PictureOutlined />}
+                    loading={genMvLoading}
+                    onClick={() => void handleGenerateMultiview()}
+                  >
+                    {sku.multiview?.status === 'ready'
+                      ? '重新生成 16:9 多视图'
+                      : sku.multiview?.status === 'failed'
+                        ? '重新生成多视图'
+                        : '生成 16:9 多视图'}
+                  </Button>
+                </Space>
               }
             >
               {sku.multiview?.url ? (
                 <Flex vertical gap={8}>
+                  {sku.multiview.status === 'failed' && (
+                    <Alert
+                      type="error"
+                      showIcon
+                      title="多视图生成/质检失败（已保留候选成图，可直接核准采用或重新生成）"
+                      description={sku.multiview.error || undefined}
+                    />
+                  )}
                   <Image
                     src={buildJdImageUrl(sku.multiview.url)}
                     alt=""
@@ -491,10 +723,17 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
                       maxHeight: 280,
                       objectFit: 'contain',
                       borderRadius: 8,
-                      border: '1px solid #e2e8f0',
+                      border: `1px solid ${
+                        sku.multiview.status === 'failed'
+                          ? '#fca5a5'
+                          : '#e2e8f0'
+                      }`,
                     }}
                   />
                   <Space size={6} wrap>
+                    {sku.multiview.status === 'failed' && (
+                      <Tag color="red">生成失败 · 候选预览</Tag>
+                    )}
                     <Tag color={sku.multiview.hasBack ? 'green' : 'orange'}>
                       {sku.multiview.hasBack
                         ? '含背面实证（允许转身）'
@@ -507,6 +746,13 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
                     )}
                   </Space>
                 </Flex>
+              ) : sku.multiview?.status === 'failed' ? (
+                <Alert
+                  type="error"
+                  showIcon
+                  title="多视图生成失败（未产出候选预览图）"
+                  description={sku.multiview.error || '请点击右上角重新生成多视图'}
+                />
               ) : (
                 <Empty description="尚未生成 16:9 无字多视图，可点击右上角生成，或在右侧开启自动补齐" />
               )}
@@ -520,7 +766,9 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
                 title="商详核心规格参数（防参数幻觉事实锚点）"
                 extra={
                   <a
-                    href={sku.productUrl || `https://item.jd.com/${sku.skuId}.html`}
+                    href={
+                      sku.productUrl || `https://item.jd.com/${sku.skuId}.html`
+                    }
                     target="_blank"
                     rel="noreferrer"
                   >

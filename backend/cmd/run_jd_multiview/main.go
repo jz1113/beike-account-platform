@@ -22,7 +22,7 @@ func main() {
 	categoryLevel := flag.String("category-level", "cat_l3", "批量模式类目维度：cat_l2 | cat_l3 | all")
 	perLimit := flag.Int("per-category-limit", 10, "批量模式每类目限额")
 	onlyFiltered := flag.Bool("only-filtered", true, "仅挑选已完成 AI 筛图或人工核验的商品")
-	concurrency := flag.Int("concurrency", 12, "批量模式并发度")
+	concurrency := flag.Int("concurrency", 50, "批量模式并发度")
 	labelMode := flag.String("label-mode", "none", "标签模式：none | zh")
 	actor := flag.String("actor", "运维调度", "操作人名称")
 	flag.Parse()

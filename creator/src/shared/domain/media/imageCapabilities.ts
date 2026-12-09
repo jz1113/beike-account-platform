@@ -92,7 +92,15 @@ function isSelfHostImageRoute(protocol?: string, baseUrl?: string): boolean {
 }
 
 function isSelfHostQwenImage21(model: string): boolean {
-  return /^qwen-image-2[.-]1(?:-turbo)?$/i.test(model.trim());
+  return /^(?:qwen-image-2[.-]1(?:-turbo)?|qwen21)$/i.test(model.trim());
+}
+
+function isSelfHostMossImage(model: string): boolean {
+  return /^(?:moss-image-sft|moss-image|moss)$/i.test(model.trim());
+}
+
+function isSelfHostFluxKlein(model: string): boolean {
+  return /^(?:flux\.?2-klein-4b|flux-klein-4b)$/i.test(model.trim());
 }
 
 export function imageModelSupportsChannel(model: string, baseUrl?: string, protocol?: string): boolean {
@@ -110,17 +118,54 @@ export function imageModelSupportsChannel(model: string, baseUrl?: string, proto
     const standard = !/-highspeed$/i.test(model.trim());
     return (official && (isMiniMaxOfficialBase(baseUrl) || moark || (standard && (isMetasoBase(baseUrl) || soon)))) || (fal && standard);
   }
+  if (isSelfHostMossImage(model) || isSelfHostFluxKlein(model)) {
+    return isSelfHostImageRoute(kind, baseUrl) || !baseUrl?.trim();
+  }
   if (isSelfHostQwenImage21(model) && isSelfHostImageRoute(kind, baseUrl)) return true;
   if (isNativeDashscopeImageModel(model)) return kind === 'dashscope' || isDashScopeBase(baseUrl);
   return true;
 }
 
+const CLOUD_SELFHOST_PRESETS: Record<'low' | 'medium' | 'high', Record<string, string>> = {
+  low: {
+    '3:4': '960x1280', '4:3': '1280x960', '16:9': '1536x864', '9:16': '864x1536',
+    '1:1': '1024x1024', '3:2': '1536x1024', '2:3': '1024x1536', '21:9': '1536x656', '9:21': '656x1536',
+  },
+  medium: {
+    '3:4': '1536x2048', '4:3': '2048x1536', '16:9': '2048x1152', '9:16': '1152x2048',
+    '1:1': '2048x2048', '3:2': '2304x1536', '2:3': '1536x2304', '21:9': '2560x1088', '9:21': '1088x2560',
+  },
+  high: {
+    '3:4': '2400x3200', '4:3': '3200x2400', '16:9': '3840x2160', '9:16': '2160x3840',
+    '1:1': '2880x2880', '3:2': '3456x2304', '2:3': '2304x3456', '21:9': '3840x1648', '9:21': '1648x3840',
+  },
+};
+
 export function resolveProviderImageSize(model: string, ratio: string, tier: string): string | undefined {
   const id = model.toLowerCase();
   const isQwen = isFalQwenImage3(id);
   const isH3 = isH3Image(id);
+  const isSelfHost = isH3 || isSelfHostMossImage(id) || isSelfHostFluxKlein(id) || isSelfHostQwenImage21(id);
   const isGatewayPro = id === 'seedream-v5-pro';
-  if (!isQwen && !isH3 && !isGatewayPro && !/^doubao-seedream-(?:4-[05]|5-0)-/.test(id)) return;
+  if (!isQwen && !isSelfHost && !isGatewayPro && !/^doubao-seedream-(?:4-[05]|5-0)-/.test(id)) return;
+  if (isSelfHost) {
+    const tierKey: 'low' | 'medium' | 'high' = tier === 'low' || tier === 'medium' || tier === 'high' ? tier : 'medium';
+    const normRatio = ratio === 'smart' || ratio === 'auto' || !/^\d+:\d+$/.test(ratio) ? '1:1' : ratio;
+    const preset = CLOUD_SELFHOST_PRESETS[tierKey][normRatio];
+    if (preset) return preset;
+    const [rw, rh] = normRatio.split(':').map(Number);
+    if (rw <= 0 || rh <= 0) return CLOUD_SELFHOST_PRESETS[tierKey]['1:1'];
+    const align = isH3 ? 32 : 16;
+    const targetPixels = tierKey === 'high' ? 7_680_000 : tierKey === 'low' ? 1_228_800 : 3_145_728;
+    const scale = Math.min(Math.sqrt(targetPixels / (rw * rh)), 3840 / Math.max(rw, rh));
+    let outW = Math.max(align, Math.floor((rw * scale) / align) * align);
+    let outH = Math.max(align, Math.floor((rh * scale) / align) * align);
+    while (outW * outH > 8_294_400 && (outW > align || outH > align)) {
+      if (outW >= outH && outW > align) outW -= align;
+      else if (outH > align) outH -= align;
+    }
+    return `${outW}x${outH}`;
+  }
   const liteOr45 = /seedream-(?:5-0-(?:lite-)?260128|4-5-)/.test(id);
   const smallMaximum = isQwen || /seedream-5-0-(?:pro|flash)-/.test(id);
   const [w, h] = (/^\d+:\d+$/.test(ratio) ? ratio : '3:4').split(':').map(Number);
@@ -161,9 +206,12 @@ export function isNativeDashscopeImageModel(model = ''): boolean {
 function baseImageCapabilities(model = '', protocol?: string, baseUrl?: string): ImageCapability {
   const id = model.toLowerCase();
   if (isFalQwenImage3(id)) return { resolutions: ['1K', '2K'], strength: 'none', sendsQuality: false, aspectRatios: SEEDREAM_GATEWAY_PRO_RATIOS, maxReferenceImages: 3 };
-  if (isH3Image(id)) return { resolutions: ['1K', '2K'], strength: 'none', sendsQuality: false, aspectRatios: SEEDREAM_RATIOS, maxReferenceImages: 16 };
-  if (isSelfHostQwenImage21(id) && isSelfHostImageRoute(protocol, baseUrl)) {
-    return { resolutions: ['1K', '2K'], strength: 'none', sendsQuality: false, aspectRatios: SEEDREAM_RATIOS, maxReferenceImages: 16 };
+  if (isH3Image(id)) {
+    const resolutions: ImageCapabilityResolution[] = (!baseUrl || isSelfHostImageRoute(protocol, baseUrl)) ? ALL_RESOLUTIONS : ['1K', '2K'];
+    return { resolutions, strength: 'none', sendsQuality: false, aspectRatios: SEEDREAM_RATIOS, maxReferenceImages: 16 };
+  }
+  if ((isSelfHostQwenImage21(id) && isSelfHostImageRoute(protocol, baseUrl)) || isSelfHostMossImage(id) || isSelfHostFluxKlein(id)) {
+    return { resolutions: ALL_RESOLUTIONS, strength: 'none', sendsQuality: false, aspectRatios: SEEDREAM_RATIOS, maxReferenceImages: 4 };
   }
   if (/seedream-(?:5-0-(?:lite-)?260128|4-5-)/.test(id)) return { resolutions: ['2K', '4K'], strength: 'none', sendsQuality: false, aspectRatios: SEEDREAM_RATIOS, maxReferenceImages: 14 };
   if (/^(?:seedream-v5[.]5|doubao-seedream-5-5(?:-261028)?)$/.test(id) || /seedream-5-0-(?:pro|flash)-/.test(id)) return { resolutions: ['1K', '2K'], strength: 'none', sendsQuality: false, aspectRatios: SEEDREAM_RATIOS, maxReferenceImages: 10 };
@@ -232,7 +280,8 @@ export function imageCapabilities(model = '', protocol?: string, baseUrl?: strin
     capability.supportsLora = true;
     capability.supportsCustomSize = true;
   }
-  if (isSelfHostQwenImage21(id) && isSelfHostImageRoute(protocol, baseUrl)) {
+  if (isSelfHostMossImage(id) || isSelfHostFluxKlein(id) || (isSelfHostQwenImage21(id) && isSelfHostImageRoute(protocol, baseUrl))) {
+    capability.supportsLora = true;
     capability.supportsCustomSize = true;
   }
   if (id.includes('qwen-image') && capability.maxReferenceImages === undefined) capability.maxReferenceImages = id === 'qwen-image-edit' ? 1 : /qwen-image-2[.-]1/.test(id) ? 10 : 3;

@@ -181,6 +181,8 @@ func vendorLabel(vendor string) string {
 		return "Zhipu"
 	case "xiaomi":
 		return "Xiaomi"
+	case "openmoss":
+		return "OpenMOSS"
 	default:
 		return vendor
 	}

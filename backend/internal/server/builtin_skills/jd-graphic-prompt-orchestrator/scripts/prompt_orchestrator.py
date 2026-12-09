@@ -10,7 +10,7 @@
     先锁定 middle_aged / youth / young_adult 与 男/女 性别，先选 persona_card，
     再仅从兼容 gender & body_zone 的线稿池抽取 4 个镜头线稿（严禁线稿性别反向覆盖商品）
   - 部位专属 4 镜头构图策略与部位自适应色卡解析 (zone_overrides[body_zone])
-  - 穿戴单镜头实景定妆链：Stage A 3 无真人参考图直出实景虚拟素人 (<Picture 1> 多视图, <Picture 2> #121212 粗黑重排线稿, <Picture 3> 纯净空镜)，
+  - 穿戴单镜头实景定妆链：Stage A 3 无真人参考图直出实景虚拟素人 (<Picture 1> 多视图, <Picture 2> #121212 抗锯齿高清重排线稿, <Picture 3> 纯净空镜)，
     Stage B 由后端从首镜裁切头肩特写作为 <Picture 2> 锁脸并发其余 3 镜（彻底废除 1×4 白底棚拍设定板）；
     无头微距动态降参 (include_persona_ref=false)、器物 2 参路由 (<Picture 1>, <Picture 2>)
   - 100% 兼容系统裸 /usr/bin/python3（零第三方依赖），同时向下兼容 v2.2 / v3.x 历史资产快照字段
@@ -69,7 +69,14 @@ DEFAULT_ASSETS_PATH = SKILL_ROOT / "resources" / "default_assets.json"
 VERSION = "4.2.0"
 TARGET_W, TARGET_H = 1440, 1920
 
-VALID_BODY_ZONES = ("headwear", "handwear", "upper_body", "lower_body", "footwear", "object")
+VALID_BODY_ZONES = ("headwear", "handwear", "upper_body", "lower_body", "footwear", "bag", "object")
+
+BAG_KEYWORDS = (
+    "双肩包", "登山包", "斜挎包", "单肩包", "胸包", "腰包", "手提包", "帆布包",
+    "通勤包", "书包", "妈咪包", "饺子包", "腋下包", "手机包", "折叠包", "运动包",
+    "背包", "挎包", "旅行包", "健身包", "托特包",
+)
+BAG_FALSE_POSITIVE_TOKENS = ("包边", "包邮", "包装", "包臀", "面包", "包脚", "包头", "包芯", "包裹")
 
 OBJECT_KEYWORDS = (
     "户外照明", "头灯", "露营灯", "手电", "营地灯", "照明", "探照灯", "强光灯",
@@ -120,7 +127,7 @@ FOOTWEAR_KEYWORDS = (
 
 WEARABLE_KEYWORDS = (
     "户外配饰", "配饰", *HEADWEAR_KEYWORDS, *HANDWEAR_KEYWORDS,
-    *UPPER_BODY_KEYWORDS, *LOWER_BODY_KEYWORDS, *FOOTWEAR_KEYWORDS, "袜", "护膝", "发带", "眼镜", "墨镜",
+    *UPPER_BODY_KEYWORDS, *LOWER_BODY_KEYWORDS, *FOOTWEAR_KEYWORDS, *BAG_KEYWORDS, "袜", "护膝", "发带", "眼镜", "墨镜",
 )
 
 # 11 大类目显式形态表（优先按精准类目裁定，防止长商品名关键词串扰）
@@ -156,6 +163,11 @@ EXPLICIT_CATEGORY_MODE: dict[str, str] = {
     "板鞋/休闲鞋": "wearable",
     "运动板鞋": "wearable",
     "其它运动休闲鞋": "wearable",
+    "运动包": "wearable",
+    "户外背包": "wearable",
+    "箱包": "wearable",
+    "双肩包": "wearable",
+    "单肩/斜挎包": "wearable",
 }
 
 WEARABLE_ONLY_CATEGORIES: set[str] = {
@@ -172,6 +184,10 @@ WEARABLE_ONLY_CATEGORIES: set[str] = {
     "夹克/风衣",
     "板鞋/休闲鞋",
     "户外配饰",
+    "运动包",
+    "户外背包",
+    "双肩包",
+    "单肩/斜挎包",
 }
 
 
@@ -408,6 +424,13 @@ EXPLICIT_CATEGORY_ZONE: dict[str, str] = {
     "板鞋/休闲鞋": "footwear",
     "运动板鞋": "footwear",
     "其它运动休闲鞋": "footwear",
+    "时尚女鞋": "footwear",
+    "流行男鞋": "footwear",
+    "运动包": "bag",
+    "户外背包": "bag",
+    "箱包": "bag",
+    "双肩包": "bag",
+    "单肩/斜挎包": "bag",
 }
 
 BODY_ZONE_LABELS_CN: dict[str, str] = {
@@ -415,8 +438,9 @@ BODY_ZONE_LABELS_CN: dict[str, str] = {
     "handwear": "手部穿戴",
     "upper_body": "上装外套",
     "lower_body": "裤装下装",
-    "footwear": "运动鞋靴",
-    "object": "户外器物",
+    "footwear": "鞋履靴款",
+    "bag": "箱包背包",
+    "object": "静物器物",
 }
 
 ORTHOGONAL_DIRECTIONS: list[dict[str, str]] = [
@@ -515,50 +539,50 @@ BODY_ZONE_SHOT_PLANS: dict[str, list[dict[str, Any]]] = {
         {
             "shot_index": 1,
             "shot": "P1",
-            "shot_scale": "CHEST_HALF",
-            "shot_label": "胸上半身抬手展示手套",
-            "pose_slot": "HALF_BODY",
-            "preferred_scales": ["CHEST_HALF", "THREE_QUARTER"],
+            "shot_scale": "FULL_BODY",
+            "shot_label": "全身穿搭自然露手套",
+            "pose_slot": "FULL_BODY",
+            "preferred_scales": ["FULL_BODY", "THREE_QUARTER"],
             "include_persona_ref": True,
             "view_ref": "上半区手套正反主视图",
-            "desc": "胸上半身正面微斜侧实拍，双手自然抬至胸前舒适高度展示佩戴后的手套版型、五指剪裁灵活性与腕口收口贴合度；双手必须完整出镜，严禁插兜、严禁拍鞋",
-            "forbidden": "严禁双手插兜遮挡手套，严禁拍摄鞋子",
+            "desc": "全身自然行走抓拍，双臂舒展微抬清晰露出佩戴后的手套整体搭配效果与腕口利落衔接；双手自然显露严禁插兜",
+            "forbidden": "严禁双手插兜遮挡手套",
         },
         {
             "shot_index": 2,
             "shot": "P2",
-            "shot_scale": "HAND_DETAIL",
-            "shot_label": "握登山杖/骑行把实测",
-            "pose_slot": "DETAIL_POV",
-            "preferred_scales": ["HAND_DETAIL", "MACRO_DETAIL"],
-            "include_persona_ref": False,
-            "view_ref": "上半区手背与掌心视图",
-            "desc": "无头手部实测近景特写，佩戴商品手套真实抓握无标户外登山杖手柄或骑行车把，直观检验虎口耐磨贴合度与防滑抓握力；严禁插兜、严禁拍鞋",
-            "forbidden": "严禁手插兜，严禁出现多余人脸或鞋子",
+            "shot_scale": "THREE_QUARTER",
+            "shot_label": "七分身抬手整理腕口互动",
+            "pose_slot": "HALF_BODY",
+            "preferred_scales": ["THREE_QUARTER", "FULL_BODY", "CHEST_HALF"],
+            "include_persona_ref": True,
+            "view_ref": "上半区正视图与侧视图",
+            "desc": "七分身侧向穿戴实景互动（轻触随身栏杆、整理腕口收口或舒展指背），外套袖口利落露出手套全貌；严禁插兜",
+            "forbidden": "严禁双手插兜，严禁拍摄鞋履",
         },
         {
             "shot_index": 3,
             "shot": "P3",
-            "shot_scale": "HAND_DETAIL",
-            "shot_label": "掌心展示/整理防风扣实拍",
-            "pose_slot": "FULL_BODY",
-            "preferred_scales": ["THREE_QUARTER", "HAND_DETAIL", "CHEST_HALF", "SEATED_FULL"],
+            "shot_scale": "CHEST_HALF",
+            "shot_label": "胸上半身双掌灵活展示",
+            "pose_slot": "HALF_BODY",
+            "preferred_scales": ["CHEST_HALF", "THREE_QUARTER"],
             "include_persona_ref": True,
-            "view_ref": "上半区正视图与侧视图",
-            "desc": "户外徒步穿戴实景切换动作（与镜头1/2角度明显区隔：整理腕口防风卡扣、拉动拉链或展开掌心朝前展示防风防滑面），配搭低饱和户外外套袖口利落露出手套；严禁插兜、严禁拍鞋",
-            "forbidden": "严禁重复镜头1胸前双抬手姿态，严禁双手插兜，严禁拍摄鞋履",
+            "view_ref": "上半区手背与掌心视图",
+            "desc": "胸上半身正面微斜侧近景实拍，双手自然抬至胸前展示手套五指剪裁灵活性、掌面结构与腕口贴合度；双手完整出镜严禁插兜",
+            "forbidden": "严禁双手插兜遮挡手套，严禁拍鞋",
         },
         {
             "shot_index": 4,
             "shot": "P4",
-            "shot_scale": "MACRO_DETAIL",
-            "shot_label": "指尖触屏/掌心防滑微距",
+            "shot_scale": "HAND_DETAIL",
+            "shot_label": "手部近景抓握与掌心防滑特写",
             "pose_slot": "DETAIL_POV",
-            "preferred_scales": ["MACRO_DETAIL", "HAND_DETAIL"],
+            "preferred_scales": ["HAND_DETAIL", "MACRO_DETAIL"],
             "include_persona_ref": False,
             "view_ref": "下半区掌心防滑纹与面料微距框",
-            "desc": "纯手部超近景微距特写，拇指食指灵巧捏合或微屈手掌清晰展示掌心防滑硅胶压纹、指腹触屏导电布片、腕口防风罗纹与内里锁温抓绒质感；严禁出现人脸与鞋子",
-            "forbidden": "纯局部微距严禁画人脸，严禁拍鞋",
+            "desc": "纯手部超近景特写，自然抓握或灵巧捏合清晰展示掌心防滑压纹、指腹触屏布片、压线做工与腕口罗纹细节；严禁出现人脸与鞋子",
+            "forbidden": "纯局部特写严禁画人脸，严禁拍鞋",
         },
     ],
     "upper_body": [
@@ -571,7 +595,7 @@ BODY_ZONE_SHOT_PLANS: dict[str, list[dict[str, Any]]] = {
             "preferred_scales": ["FULL_BODY", "THREE_QUARTER"],
             "include_persona_ref": True,
             "view_ref": "上半区左侧0°正视图",
-            "desc": "全身自然站走抓拍（从头顶至徒步鞋完整入画），露出户外长裤与徒步鞋，人物占画幅约 22%~28%、头顶留白约 30%，26mm f/4.0 三分构图展现上衣版型与环境空间纵深",
+            "desc": "全身自然站走抓拍（从头顶至鞋底完整入画），搭配素净协调的日常下装与鞋履，26mm f/4.0 三分构图自然展现上衣版型与环境空间纵深",
             "forbidden": "严禁特写单拍鞋子而截断上衣",
         },
         {
@@ -607,7 +631,7 @@ BODY_ZONE_SHOT_PLANS: dict[str, list[dict[str, Any]]] = {
             "preferred_scales": ["MACRO_DETAIL", "HAND_DETAIL"],
             "include_persona_ref": False,
             "view_ref": "下半区门襟五金与面料纹理框",
-            "desc": "无头局部近景微距实拍，手指轻触或拉动门襟防水拉链、袖口魔术贴调节袢、压胶接缝或充绒面料质感细节；严禁拍鞋与多余人脸",
+            "desc": "近景局部微距实拍（自然裁切至锁骨下方与手部区域），手指轻触或拉动门襟工艺细节、袖口调节袢或面料肌理；严禁拍鞋与多余人脸",
             "forbidden": "纯局部微距严禁画人脸，严禁拍鞋",
         },
     ],
@@ -616,48 +640,48 @@ BODY_ZONE_SHOT_PLANS: dict[str, list[dict[str, Any]]] = {
             "shot_index": 1,
             "shot": "P1",
             "shot_scale": "FULL_BODY",
-            "shot_label": "全身正面腿型展示",
+            "shot_label": "全身迈步腿型穿搭",
             "pose_slot": "FULL_BODY",
             "preferred_scales": ["FULL_BODY", "THREE_QUARTER"],
             "include_persona_ref": True,
             "view_ref": "上半区左侧0°正面裤型主视图",
-            "desc": "正面全身平视或微仰5°抓拍，短款素色上装完整露出腰线，清晰展示裤管直筒/微阔垂坠线条、臀胯余量与裤脚齐踝比例",
+            "desc": "正面或微侧全身自然行走抓拍，搭配合身日常素色上衣自然露出裤腰，清晰展示裤管垂坠线条、臀胯余量与鞋裤整体比例",
             "forbidden": "上衣不可过长遮盖裤腰与臀线",
         },
         {
             "shot_index": 2,
             "shot": "P2",
             "shot_scale": "THREE_QUARTER",
-            "shot_label": "迈步侧斜裤型动态",
-            "pose_slot": "HALF_BODY",
-            "preferred_scales": ["THREE_QUARTER", "FULL_BODY", "SEATED_FULL"],
+            "shot_label": "坐姿/倚靠七分垂坠裤型",
+            "pose_slot": "DYNAMIC_SEATED",
+            "preferred_scales": ["THREE_QUARTER", "SEATED_FULL", "FULL_BODY"],
             "include_persona_ref": True,
             "view_ref": "上半区侧视图与45°前斜侧视图",
-            "desc": "自然迈步瞬间45°前斜侧抓拍，聚焦腰臀至裤脚动态摆幅，真实展现膝部立体裁剪活动量、侧袋结构与行进间垂顺质感",
+            "desc": "实景台阶坐姿屈膝或侧身倚靠七分身抓拍，聚焦腰臀至小腿动态垂坠与膝部立体裁剪活动余量，明显区隔于站立行走",
             "forbidden": "严禁上衣遮挡腰部裤型主视觉",
         },
         {
             "shot_index": 3,
             "shot": "P3",
-            "shot_scale": "SEATED_FULL",
-            "shot_label": "台阶坐姿屈膝版型",
-            "pose_slot": "DYNAMIC_SEATED",
-            "preferred_scales": ["SEATED_FULL", "FULL_BODY"],
+            "shot_scale": "CHEST_HALF",
+            "shot_label": "腰胯插袋与上身衔接中近景",
+            "pose_slot": "HALF_BODY",
+            "preferred_scales": ["CHEST_HALF", "THREE_QUARTER", "FULL_BODY"],
             "include_persona_ref": True,
-            "view_ref": "上半区正视图与前斜侧视图",
-            "desc": "城市石阶或长椅自然坐姿屈膝斜伸腿，真实检验裤腰弹力贴合、膝部屈伸不紧绷以及坐下后裤脚自然垂落堆叠态",
-            "forbidden": "坐姿不可截断小腿与裤脚",
+            "view_ref": "上半区裤腰与前幅版型视图",
+            "desc": "腰胯至大腿中上段中近景抓拍（上身自然入画、核心聚焦裤腰头与口袋垂坠），单手自然插袋或轻理腰头，清晰呈现裤腰走线、上衣下装衔接比例与面料垂感；绝不只拍脸不露裤腰",
+            "forbidden": "严禁只拍上半张脸而截掉裤腰与裤身",
         },
         {
             "shot_index": 4,
             "shot": "P4",
             "shot_scale": "MACRO_DETAIL",
-            "shot_label": "腰头抽绳/束脚加绒微距",
+            "shot_label": "裤身面料/门襟缝线微距",
             "pose_slot": "DETAIL_POV",
             "preferred_scales": ["MACRO_DETAIL", "HAND_DETAIL"],
             "include_persona_ref": False,
             "view_ref": "下半区腰头抽绳与面料微距框",
-            "desc": "无头局部近景微距实拍，手部轻拉裤腰松紧抽绳、轻抚侧袋拉链走线或翻展束脚口加绒内里与防风外层编织肌理；严禁出现多余人脸",
+            "desc": "3x 极近局部微距实拍（自然裁切聚焦腰头/口袋/裤身局部与手部区域），手指轻触裤腰抽绳、门襟走线或展现面料织纹肌理；严禁出现多余人脸",
             "forbidden": "纯局部微距严禁画人脸",
         },
     ],
@@ -665,50 +689,100 @@ BODY_ZONE_SHOT_PLANS: dict[str, list[dict[str, Any]]] = {
         {
             "shot_index": 1,
             "shot": "P1",
-            "shot_scale": "LOW_ANGLE_SHOE",
-            "shot_label": "低机位双脚迈步特写",
-            "pose_slot": "DETAIL_POV",
-            "preferred_scales": ["LOW_ANGLE_SHOE", "FULL_BODY"],
-            "include_persona_ref": False,
-            "view_ref": "上半区左侧0°正视图与45°斜侧鞋型图",
-            "desc": "低机位贴地平拍或30°俯斜拍双脚迈步上脚特写（无头局部，聚焦小腿下段至地面），一前一后自然踩踏路面完整露出一整双鞋的鞋头弧度、鞋带系统、侧帮流线与中底厚度；严禁截断鞋底或只拍上半身",
-            "forbidden": "严禁截断双脚或鞋底，严禁只拍上半身",
-        },
-        {
-            "shot_index": 2,
-            "shot": "P2",
             "shot_scale": "FULL_BODY",
-            "shot_label": "全身露鞋比例穿搭",
+            "shot_label": "远景全身动态街拍露鞋",
             "pose_slot": "FULL_BODY",
             "preferred_scales": ["FULL_BODY"],
             "include_persona_ref": True,
             "view_ref": "上半区正视图与45°前斜侧视图",
-            "desc": "完整全身构图实拍（从头顶至鞋底100%完整保留，底部留出8%~12%地面空间），以利落九分/直筒裤配低饱和素色上装完整露出双脚鞋履，直观体现上脚显比例效果；严禁截断双脚",
+            "desc": "远景全身动态行走/街拍构图（从头顶至鞋底100%完整保留，底部留出8%~12%地面空间），自然协调的日常私服完整露出双脚鞋履，直观体现上脚比例与轻快动态",
             "forbidden": "严禁裁切脚踝以下鞋子，严禁过长裤脚遮盖鞋面",
+        },
+        {
+            "shot_index": 2,
+            "shot": "P2",
+            "shot_scale": "THREE_QUARTER",
+            "shot_label": "坐姿/倚靠中景穿搭露鞋互动",
+            "pose_slot": "DYNAMIC_SEATED",
+            "preferred_scales": ["SEATED_FULL", "THREE_QUARTER", "FULL_BODY"],
+            "include_persona_ref": True,
+            "view_ref": "上半区正侧鞋型与鞋底结构图",
+            "desc": "实景台阶坐姿斜伸腿或侧身倚靠栏杆/墙面的中景斜侧交互构图（画面向下完整带出整双鞋履与腿部下装穿搭互动，明确区分于站桩行走），展露鞋侧曲线、跟型与松弛上脚状态",
+            "forbidden": "严禁截断双脚，严禁拍成不露鞋半身或站桩重复",
         },
         {
             "shot_index": 3,
             "shot": "P3",
-            "shot_scale": "SEATED_FULL",
-            "shot_label": "台阶坐姿侧展鞋底",
-            "pose_slot": "DYNAMIC_SEATED",
-            "preferred_scales": ["SEATED_FULL", "LOW_ANGLE_SHOE", "FULL_BODY"],
-            "include_persona_ref": True,
-            "view_ref": "上半区正侧鞋型与鞋底结构图",
-            "desc": "户外石阶或木台自然坐姿，一脚稳踩台阶、另一脚微抬或斜侧前伸踩于下一级台阶，清晰展露鞋侧流线、后跟TPU稳定支撑与大底侧面厚度；严禁截断双脚",
-            "forbidden": "严禁截断双脚，严禁上半身半截图",
+            "shot_scale": "LOW_ANGLE_SHOE",
+            "shot_label": "低机位动态前跨拍鞋型轮廓",
+            "pose_slot": "DETAIL_POV",
+            "preferred_scales": ["LOW_ANGLE_SHOE", "FULL_BODY"],
+            "include_persona_ref": False,
+            "view_ref": "上半区左侧0°正视图与45°斜侧鞋型图",
+            "desc": "0.7x 低机位贴地平拍或侧身微仰抓拍单脚前跨/侧步动态瞬间（聚焦小腿下段至地面），一前一后错落迈步完整露出一整双鞋的鞋头弧度、侧帮流线与鞋底侧面轮廓；严禁双脚并排僵硬立正",
+            "forbidden": "严禁截断双脚或鞋底，严禁双脚并排僵硬立正",
         },
         {
             "shot_index": 4,
             "shot": "P4",
             "shot_scale": "MACRO_DETAIL",
-            "shot_label": "鞋面网布/大底齿纹微距",
+            "shot_label": "单只鞋面材质/扣饰/鞋底极近微距",
             "pose_slot": "DETAIL_POV",
-            "preferred_scales": ["MACRO_DETAIL", "LOW_ANGLE_SHOE"],
+            "preferred_scales": ["MACRO_DETAIL"],
             "include_persona_ref": False,
             "view_ref": "下半区鞋面材质与鞋底纹路微距框",
-            "desc": "贴地近景微距聚焦单只或错落双只鞋履，高清呈现鞋面透气工程网布/压胶支撑条、中底缓震颗粒纹理与外底防滑抓地齿纹；严禁出现多余人脸",
-            "forbidden": "纯局部微距严禁画人脸，严禁截断鞋身",
+            "desc": "3x 斜45°极近微距紧构图贴近单只鞋身局部（浅景深虚化背景），高清特写鞋面材质肌理、鞋扣/毛绒/走线工艺与鞋底防滑纹路细节，绝不拍成双脚并排远景重复低机位格",
+            "forbidden": "纯鞋履局部微距严禁画人脸，严禁拍成双脚并排立正重复低机位格",
+        },
+    ],
+    "bag": [
+        {
+            "shot_index": 1,
+            "shot": "P1",
+            "shot_scale": "FULL_BODY",
+            "shot_label": "全身自然背负穿搭封面",
+            "pose_slot": "FULL_BODY",
+            "preferred_scales": ["FULL_BODY", "THREE_QUARTER"],
+            "include_persona_ref": True,
+            "view_ref": "上半区正面及前斜侧包型主视图",
+            "desc": "全身或七分身自然抓拍，模特自然背负或手提 @图1 主品包具，搭配素净无标日常私服，清晰呈现包身比例、配色与上身效果",
+            "forbidden": "严禁将主品配色或Logo印到衣服上，严禁遮挡包体正面",
+        },
+        {
+            "shot_index": 2,
+            "shot": "P2",
+            "shot_scale": "THREE_QUARTER",
+            "shot_label": "侧身随行背负互动",
+            "pose_slot": "HALF_BODY",
+            "preferred_scales": ["THREE_QUARTER", "CHEST_HALF", "FULL_BODY"],
+            "include_persona_ref": True,
+            "view_ref": "上半区45°前斜侧包型视图",
+            "desc": "迈步或转身瞬间三分构图抓拍，单手轻扶肩带或拎起包柄，真实展现肩带宽度、包身廓形与随身立体感",
+            "forbidden": "严禁陪衬衣服出现多余商标或印花",
+        },
+        {
+            "shot_index": 3,
+            "shot": "P3",
+            "shot_scale": "CHEST_HALF",
+            "shot_label": "中近景随手取物/肩背特写",
+            "pose_slot": "HALF_BODY",
+            "preferred_scales": ["CHEST_HALF", "SEATED_FULL", "THREE_QUARTER"],
+            "include_persona_ref": True,
+            "view_ref": "上半区包体正面与肩带视图",
+            "desc": "胸腰半身或随手坐姿近景抓拍，展现包身开口、肩带调节扣或侧袋收纳感，包体与固有字母清晰可读",
+            "forbidden": "严禁把包体文字糊成乱码",
+        },
+        {
+            "shot_index": 4,
+            "shot": "P4",
+            "shot_scale": "MACRO_DETAIL",
+            "shot_label": "包面织物五金与肩带微距",
+            "pose_slot": "DETAIL_POV",
+            "preferred_scales": ["MACRO_DETAIL", "HAND_DETAIL"],
+            "include_persona_ref": False,
+            "view_ref": "下半区包面材质、拉链五金与织带微距框",
+            "desc": "近景局部微距实拍（自然聚焦包身局部与手部区域）：手部轻拉包体拉链或轻抚包面材质肌理，清晰呈现织物纹路、五金件、缝线与包面固有标识细节",
+            "forbidden": "纯包体局部细节严禁画人脸，严禁拍成卫衣领口",
         },
     ],
     "object": [
@@ -791,7 +865,7 @@ _UPPER_BODY_RHYTHM_SPECS: list[list[dict[str, Any]]] = [
             "preferred_scales": ["FULL_BODY", "SEATED_FULL", "THREE_QUARTER"],
             "include_persona_ref": True,
             "view_ref": "上半区正视图与前斜侧视图",
-            "desc": "与镜头1错开机位俯仰角或行进方向的大步动态全身抓拍，展现衣摆随步幅的动态垂坠感",
+            "desc": "全身实景穿搭抓拍，人物左右朝向、步态重心与四肢落位严格贴合该镜参考线稿，展现衣摆自然垂坠感",
             "forbidden": "严禁与镜头1采用完全相同的正面静态站姿",
         },
         {
@@ -830,7 +904,7 @@ _UPPER_BODY_RHYTHM_SPECS: list[list[dict[str, Any]]] = [
             "preferred_scales": ["FULL_BODY", "SEATED_FULL"],
             "include_persona_ref": True,
             "view_ref": "上半区正视图与45°前斜侧视图",
-            "desc": "完整全身穿搭比例实拍，从头顶至徒步鞋完整入画，展现上衣配搭长裤与鞋履的整体显瘦显高比例",
+            "desc": "完整全身穿搭比例实拍，从头顶至鞋履完整入画，展现上衣配搭下装与鞋履的整体显瘦显高比例",
             "forbidden": "严禁截断双脚或头顶贴边",
         },
         BODY_ZONE_SHOT_PLANS["upper_body"][1],
@@ -849,7 +923,7 @@ _UPPER_BODY_RHYTHM_SPECS: list[list[dict[str, Any]]] = [
             "preferred_scales": ["FULL_BODY", "SEATED_FULL", "THREE_QUARTER"],
             "include_persona_ref": True,
             "view_ref": "上半区正视图与前斜侧视图",
-            "desc": "与镜头1拉开仰俯视角差的全身抓拍（微仰或侧面互动），呈现户外松弛舒展的上身状态",
+            "desc": "全身实景自然抓拍，躯干朝向与四肢手部姿态严格贴合该镜参考线稿，呈现松弛舒展的上身状态",
             "forbidden": "严禁与镜头1完全同角度站立",
         },
         {
@@ -880,7 +954,7 @@ _LOWER_BODY_RHYTHM_SPECS: list[list[dict[str, Any]]] = [
             "preferred_scales": ["FULL_BODY", "THREE_QUARTER"],
             "include_persona_ref": True,
             "view_ref": "上半区侧视图与45°前斜侧视图",
-            "desc": "自然迈步45°前斜侧全身抓拍，展现裤腿行进间垂坠摆幅与裤脚堆叠比例",
+            "desc": "全身实景腿型穿搭抓拍，人物朝向与双腿步态严格贴合该镜参考线稿，展现裤腿自然垂坠比例",
             "forbidden": "严禁上衣遮挡裤腰主视觉",
         },
         {
@@ -907,7 +981,7 @@ _LOWER_BODY_RHYTHM_SPECS: list[list[dict[str, Any]]] = [
             "preferred_scales": ["THREE_QUARTER", "FULL_BODY"],
             "include_persona_ref": True,
             "view_ref": "上半区左侧0°正面裤型主视图",
-            "desc": "七分身聚焦裤腰至脚踝上方版型主视觉，短款素色上装完整露腰线",
+            "desc": "七分身聚焦裤腰至脚踝上方版型主视觉，搭配合身日常素色上衣自然露腰线",
             "forbidden": "严禁上衣遮挡裤腰",
         },
         BODY_ZONE_SHOT_PLANS["lower_body"][0],
@@ -928,34 +1002,299 @@ _LOWER_BODY_RHYTHM_SPECS: list[list[dict[str, Any]]] = [
 ]
 
 
+def _build_dynamic_shot_candidates(body_zone: str, env_has_seating: bool) -> list[dict[str, Any]]:
+    """构造按部位分类的 4 选 4 严苛零重复景别池（3 个互异出镜格 + 1 个极近微距格），由调用方按 seed 随机打乱顺序。"""
+    bz = str(body_zone or "upper_body").strip().lower()
+    if bz == "object":
+        return list(BODY_ZONE_SHOT_PLANS["object"])
+    if bz == "footwear":
+        return [
+            {
+                "shot_scale": "FULL_BODY",
+                "shot_label": "远景全身动态街拍露鞋",
+                "pose_slot": "FULL_BODY",
+                "preferred_scales": ["FULL_BODY"],
+                "include_persona_ref": True,
+                "view_ref": "上半区正视图与45°前斜侧视图",
+                "desc": "远景全身动态街拍/行走构图（头顶至鞋底100%完整入画，底部留足地面空间），自然协调的日常私服露出完整双脚鞋履，直观体现上脚身形比例与轻快步态",
+                "forbidden": "严禁裁切脚踝以下鞋子，严禁裤脚/裙摆遮盖鞋面",
+            },
+            {
+                "shot_scale": "THREE_QUARTER",
+                "shot_label": "坐姿台阶中景穿搭露鞋互动" if env_has_seating else "侧倚墙柱中景交互露鞋",
+                "pose_slot": "DYNAMIC_SEATED" if env_has_seating else "FULL_BODY",
+                "preferred_scales": ["SEATED_FULL", "THREE_QUARTER", "FULL_BODY"] if env_has_seating else ["THREE_QUARTER", "FULL_BODY"],
+                "include_persona_ref": True,
+                "view_ref": "上半区正侧鞋型与鞋底结构图",
+                "desc": (
+                    "实景台阶坐姿一脚稳踩、另一脚斜侧前伸的中景交互构图（画面向下完整带出整双鞋履与腿部下装穿搭互动，彻底区别于站桩行走）"
+                    if env_has_seating
+                    else "侧身轻倚墙面/廊柱且一脚自然微前点地或错步交互的中景斜侧构图（画面向下完整带出整双鞋履与下装互动，彻底区别于远景站桩行走）"
+                ),
+                "forbidden": "严禁截断双脚，严禁拍成不露鞋半身或站桩重复",
+            },
+            {
+                "shot_scale": "LOW_ANGLE_SHOE",
+                "shot_label": "低机位动态前跨拍鞋型轮廓",
+                "pose_slot": "DETAIL_POV",
+                "preferred_scales": ["LOW_ANGLE_SHOE", "FULL_BODY"],
+                "include_persona_ref": False,
+                "view_ref": "上半区正视图与45°斜侧鞋型图",
+                "desc": "0.7x 低机位贴地平拍或侧身微仰抓拍单脚前跨/侧步动态瞬间（聚焦小腿下段至地面），一前一后错落迈步完整露出一整双鞋的鞋头弧度、侧帮流线与鞋底轮廓；严禁双脚并排立正",
+                "forbidden": "严禁截断双脚或鞋底，严禁双脚并排僵硬立正",
+            },
+            {
+                "shot_scale": "MACRO_DETAIL",
+                "shot_label": "单只鞋面材质/扣饰/鞋底极近微距",
+                "pose_slot": "DETAIL_POV",
+                "preferred_scales": ["MACRO_DETAIL"],
+                "include_persona_ref": False,
+                "view_ref": "下半区鞋面材质与鞋底纹路微距框",
+                "desc": "3x 斜45°极近微距贴近单只鞋面材质、鞋扣/毛绒/走线与鞋底纹路局部工艺（浅景深虚化背景），绝不拍成双脚并排立正重复低机位格",
+                "forbidden": "纯鞋履局部微距严禁画人脸，严禁拍成双脚并排立正重复低机位格",
+            },
+        ]
+    if bz == "bag":
+        return [
+            {
+                "shot_scale": "FULL_BODY",
+                "shot_label": "全身自然背负穿搭抓拍",
+                "pose_slot": "FULL_BODY",
+                "preferred_scales": ["FULL_BODY", "THREE_QUARTER"],
+                "include_persona_ref": True,
+                "view_ref": "上半区正面及前斜侧包型主视图",
+                "desc": "全身自然行走或驻足抓拍，素人自然背负或手提 @图1 主品包具，完整呈现包型比例、背负落位与真实日常状态",
+                "forbidden": "严禁把主品配色或Logo印染到衣服上，严禁遮挡包体",
+            },
+            {
+                "shot_scale": "THREE_QUARTER",
+                "shot_label": "坐姿随身置包中景" if env_has_seating else "七分身侧向随行背包",
+                "pose_slot": "DYNAMIC_SEATED" if env_has_seating else "HALF_BODY",
+                "preferred_scales": ["SEATED_FULL", "THREE_QUARTER", "FULL_BODY"] if env_has_seating else ["THREE_QUARTER", "FULL_BODY", "CHEST_HALF"],
+                "include_persona_ref": True,
+                "view_ref": "上半区45°前斜侧包型视图",
+                "desc": (
+                    "实景台阶或木椅旁松弛落座中景，包具自然置于身侧或轻搭膝旁展现立挺轮廓与通勤容积"
+                    if env_has_seating
+                    else "三分之四身微侧随手抓拍，展现包体侧面厚度、肩带顺滑贴合度与行走间松弛氛围"
+                ),
+                "forbidden": "严禁衣服胸口出现主品文字或Logo，严禁包体消失",
+            },
+            {
+                "shot_scale": "CHEST_HALF",
+                "shot_label": "半身轻扶肩带/拎包互动",
+                "pose_slot": "HALF_BODY",
+                "preferred_scales": ["CHEST_HALF", "THREE_QUARTER"],
+                "include_persona_ref": True,
+                "view_ref": "上半区包体正面与肩带视图",
+                "desc": "胸腰半身近景抓拍，单手自然轻扶肩带或手拎包柄，清晰展示包体正面轮廓、拉链袋口与固有字母标",
+                "forbidden": "严禁把包体固有字母糊成乱码",
+            },
+            {
+                "shot_scale": "MACRO_DETAIL",
+                "shot_label": "包面面料织纹与五金Logo微距",
+                "pose_slot": "DETAIL_POV",
+                "preferred_scales": ["MACRO_DETAIL", "HAND_DETAIL"],
+                "include_persona_ref": False,
+                "view_ref": "下半区包面材质与工艺微距框",
+                "desc": "3x 贴近包身局部微距实拍：手指轻触包面织物/皮质肌理、拉链五金、缝线走线与包体固有标识细节",
+                "forbidden": "纯局部特写严禁画人脸，严禁拍成卫衣领口",
+            },
+        ]
+    if bz == "lower_body":
+        return [
+            {
+                "shot_scale": "FULL_BODY",
+                "shot_label": "全身迈步动态腿型抓拍",
+                "pose_slot": "FULL_BODY",
+                "preferred_scales": ["FULL_BODY", "THREE_QUARTER"],
+                "include_persona_ref": True,
+                "view_ref": "上半区左侧0°正面裤型主视图",
+                "desc": "正面或微侧全身自然行走抓拍，搭配合身日常素色上衣自然露出裤腰线，清晰展示裤管垂坠线条与腿部整体比例",
+                "forbidden": "上衣不可过长完全盖住裤腰",
+            },
+            {
+                "shot_scale": "THREE_QUARTER",
+                "shot_label": "坐姿屈膝七分垂坠裤型" if env_has_seating else "侧倚七分垂坠裤型抓拍",
+                "pose_slot": "DYNAMIC_SEATED" if env_has_seating else "HALF_BODY",
+                "preferred_scales": ["SEATED_FULL", "THREE_QUARTER", "FULL_BODY"] if env_has_seating else ["THREE_QUARTER", "FULL_BODY"],
+                "include_persona_ref": True,
+                "view_ref": "上半区侧视图与45°前斜侧视图",
+                "desc": (
+                    "实景台阶自然坐姿屈膝斜伸腿七分构图，真实检验裤腰弹力贴合度与坐下后膝部立体活动余量，区别于站立行走"
+                    if env_has_seating
+                    else "七分身侧身倚靠栏杆/墙面且前腿微曲放松站姿，清晰展现臀胯余量、膝部立体裁剪与垂顺裤管线条"
+                ),
+                "forbidden": "严禁上衣遮挡裤腰主视觉",
+            },
+            {
+                "shot_scale": "CHEST_HALF",
+                "shot_label": "腰胯插袋与上身衔接中近景",
+                "pose_slot": "HALF_BODY",
+                "preferred_scales": ["CHEST_HALF", "THREE_QUARTER", "FULL_BODY"],
+                "include_persona_ref": True,
+                "view_ref": "上半区裤腰与前幅版型视图",
+                "desc": "腰胯/上身至大腿中上段中近景抓拍（上身自然入画、核心聚焦裤腰头衔接与插袋手势），单手插袋或轻理腰头走线展现裤身垂坠质感；绝不只拍脸不露裤腰",
+                "forbidden": "严禁只拍脸而截掉裤腰与裤身",
+            },
+            {
+                "shot_scale": "MACRO_DETAIL",
+                "shot_label": "裤身面料/门襟缝线极近微距",
+                "pose_slot": "DETAIL_POV",
+                "preferred_scales": ["MACRO_DETAIL", "HAND_DETAIL"],
+                "include_persona_ref": False,
+                "view_ref": "下半区腰头抽绳与面料微距框",
+                "desc": "3x 近景局部微距实拍（自然裁切聚焦裤腰抽绳、门襟走线或面料织纹与手部区域），清晰展现织物肌理与缝线工艺",
+                "forbidden": "纯局部微距严禁画人脸",
+            },
+        ]
+    if bz in ("headwear", "handwear"):
+        return list(BODY_ZONE_SHOT_PLANS.get(bz) or BODY_ZONE_SHOT_PLANS["upper_body"])
+    # upper_body 4 选 4 严苛互异池（FULL_BODY + THREE_QUARTER + CHEST_HALF + MACRO_DETAIL）
+    return [
+        {
+            "shot_scale": "FULL_BODY",
+            "shot_label": "全身日常漫步穿搭抓拍",
+            "pose_slot": "FULL_BODY",
+            "preferred_scales": ["FULL_BODY", "THREE_QUARTER"],
+            "include_persona_ref": True,
+            "view_ref": "上半区左侧0°正视图",
+            "desc": "全身自然行走抓拍（从头顶至鞋底完整入画），搭配素净协调的日常私服，三分构图展现整体穿衣比例与空间氛围",
+            "forbidden": "严禁特写单拍鞋子而截断上衣",
+        },
+        {
+            "shot_scale": "THREE_QUARTER",
+            "shot_label": "坐姿/倚靠七分身随性中景" if env_has_seating else "七分身侧身倚靠随拍中景",
+            "pose_slot": "DYNAMIC_SEATED" if env_has_seating else "HALF_BODY",
+            "preferred_scales": ["THREE_QUARTER", "SEATED_FULL", "FULL_BODY"] if env_has_seating else ["THREE_QUARTER", "FULL_BODY", "CHEST_HALF"],
+            "include_persona_ref": True,
+            "view_ref": "上半区正视图与45°前斜侧视图",
+            "desc": (
+                "实景台阶坐姿或侧身轻倚七分身中景抓拍，展现衣长下摆、肩背余量与松弛不臃肿轮廓"
+                if env_has_seating
+                else "七分身至膝上侧身倚靠或转身中景抓拍，展现衣长下摆、肩线落位与生活松弛感"
+            ),
+            "forbidden": "严禁同帖多格重复正面站桩姿势",
+        },
+        {
+            "shot_scale": "CHEST_HALF",
+            "shot_label": "半身领口/袖口互动近景",
+            "pose_slot": "HALF_BODY",
+            "preferred_scales": ["CHEST_HALF", "HEAD_CLOSEUP", "THREE_QUARTER"],
+            "include_persona_ref": True,
+            "view_ref": "上半区正视图与45°前斜侧视图",
+            "desc": "腰胸以上半身 50mm 适度虚化近景抓拍，单手微理衣领或袖口，凸显领口剪裁、面料垂坠纹理与前幅细节",
+            "forbidden": "严禁向下构图截入膝下鞋子",
+        },
+        {
+            "shot_scale": "MACRO_DETAIL",
+            "shot_label": "衣领拉链/袖口面料极近微距",
+            "pose_slot": "DETAIL_POV",
+            "preferred_scales": ["MACRO_DETAIL", "HAND_DETAIL"],
+            "include_persona_ref": False,
+            "view_ref": "下半区门襟五金与面料纹理框",
+            "desc": "3x 近景局部微距实拍（自然裁切至锁骨下方与手部区域），手指轻触或整理袖口/衣襟/面料纹理工艺细节",
+            "forbidden": "纯局部微距严禁画人脸，严禁拍鞋",
+        },
+    ]
+
+
 def resolve_body_zone_shot_specs(
     body_zone: str,
     slot_idx: int,
     env_has_seating: bool = True,
+    seed_int: int = 0,
+    randomize_order: bool = True,
 ) -> list[dict[str, Any]]:
-    """按部位域与槽位序号返回多套正交景别节奏配方，并在无座椅场景自动平滑退回站姿/七分身。"""
+    """按部位域抽取 4 格镜头：强制全部穿戴品类 4 格 shot_scale 4 选 4 零重复，grid 模式按 seed 随机打乱顺序。"""
     bz = str(body_zone or "upper_body").strip().lower()
-    slot_offset = max(1, int(slot_idx or 1)) - 1
-    if bz == "upper_body":
-        raw_specs = _UPPER_BODY_RHYTHM_SPECS[slot_offset % len(_UPPER_BODY_RHYTHM_SPECS)]
-    elif bz == "lower_body":
-        raw_specs = _LOWER_BODY_RHYTHM_SPECS[slot_offset % len(_LOWER_BODY_RHYTHM_SPECS)]
+    if bz == "object" or not randomize_order:
+        plans = BODY_ZONE_SHOT_PLANS.get(bz, BODY_ZONE_SHOT_PLANS["upper_body"])
+        if isinstance(plans, list) and plans and isinstance(plans[0], list):
+            raw_specs = [dict(x) for x in plans[slot_idx % len(plans)]]
+        else:
+            raw_specs = [dict(x) for x in plans]
     else:
-        raw_specs = BODY_ZONE_SHOT_PLANS.get(bz) or BODY_ZONE_SHOT_PLANS["upper_body"]
+        pool = _build_dynamic_shot_candidates(bz, env_has_seating=env_has_seating)
+        rng = random.Random(int(seed_int or 0) * 1009 + int(slot_idx or 0) * 131 + len(bz) * 17)
+        # 1) 严格 4 选 4 互异景别采样（首图优先非纯微距格，随后按唯一 shot_scale 补足至 4 格）
+        lead_cands = [c for c in pool if str(c.get("shot_scale") or "").upper() not in ("MACRO_DETAIL", "HAND_DETAIL")] or pool
+        first_pick = dict(rng.choice(lead_cands))
+        picked_list: list[dict[str, Any]] = [first_pick]
+        used_scales: set[str] = {str(first_pick.get("shot_scale") or "").upper()}
+        used_labels: set[str] = {str(first_pick.get("shot_label") or "")}
+
+        remaining = [c for c in pool if str(c.get("shot_label") or "") not in used_labels]
+        rng.shuffle(remaining)
+        for c in remaining:
+            if len(picked_list) >= 4:
+                break
+            sc = str(c.get("shot_scale") or "").upper()
+            if sc not in used_scales:
+                picked_list.append(dict(c))
+                used_scales.add(sc)
+                used_labels.add(str(c.get("shot_label") or ""))
+        for c in remaining:
+            if len(picked_list) >= 4:
+                break
+            if str(c.get("shot_label") or "") not in used_labels:
+                picked_list.append(dict(c))
+                used_labels.add(str(c.get("shot_label") or ""))
+        while len(picked_list) < 4:
+            picked_list.append(dict(pool[len(picked_list) % len(pool)]))
+
+        # 2) 按 seed 随机打乱 4 格排布（确保首图仍为非微距主体格，其余 3 格充分随机打散）
+        if bz != "headwear" and len(picked_list) == 4:
+            head_ok = [idx_p for idx_p, item_p in enumerate(picked_list) if str(item_p.get("shot_scale") or "").upper() not in ("MACRO_DETAIL", "HAND_DETAIL")]
+            if head_ok:
+                chosen_lead_idx = rng.choice(head_ok)
+                if chosen_lead_idx != 0:
+                    picked_list[0], picked_list[chosen_lead_idx] = picked_list[chosen_lead_idx], picked_list[0]
+            tail = picked_list[1:]
+            rng.shuffle(tail)
+            picked_list = [picked_list[0]] + tail
+        raw_specs = picked_list
 
     resolved: list[dict[str, Any]] = []
-    for idx, item in enumerate(raw_specs):
+    seen_scales: set[str] = set()
+    for idx, item in enumerate(raw_specs[:4]):
         cp = dict(item)
         cp["shot_index"] = idx + 1
         cp["shot"] = f"P{idx + 1}"
-        if (not env_has_seating) and (cp.get("shot_scale") == "SEATED_FULL"):
-            cp["shot_scale"] = "FULL_BODY" if bz != "headwear" else "THREE_QUARTER"
+        sc_now = str(cp.get("shot_scale") or "").upper()
+        if (not env_has_seating) and sc_now == "SEATED_FULL":
+            # 无座退化时优先挑选尚未占用的互异景别（如 THREE_QUARTER），严禁撞出重复 FULL_BODY
+            fallback_order = ["THREE_QUARTER", "CHEST_HALF", "FULL_BODY"]
+            sc_now = next((cand for cand in fallback_order if cand not in seen_scales), "THREE_QUARTER")
+            cp["shot_scale"] = sc_now
             cp["preferred_scales"] = [
                 sc for sc in (cp.get("preferred_scales") or []) if sc != "SEATED_FULL"
-            ] or ["FULL_BODY", "THREE_QUARTER"]
+            ] or [sc_now, "FULL_BODY"]
             if cp.get("pose_slot") == "DYNAMIC_SEATED":
                 cp["pose_slot"] = "FULL_BODY"
+        seen_scales.add(sc_now)
         resolved.append(cp)
+
+    # 硬兜底：若穿戴类仍存在任何重复 shot_scale，自动替换为当前部位未使用的合法景别，确保 dup_scale == 0
+    if bz != "object" and len(resolved) == 4:
+        zone_legal_scales: dict[str, list[str]] = {
+            "footwear": ["FULL_BODY", "THREE_QUARTER", "LOW_ANGLE_SHOE", "MACRO_DETAIL"],
+            "lower_body": ["FULL_BODY", "THREE_QUARTER", "CHEST_HALF", "MACRO_DETAIL"],
+            "upper_body": ["FULL_BODY", "THREE_QUARTER", "CHEST_HALF", "MACRO_DETAIL"],
+            "bag": ["FULL_BODY", "THREE_QUARTER", "CHEST_HALF", "MACRO_DETAIL"],
+            "headwear": ["HEAD_CLOSEUP", "CHEST_HALF", "THREE_QUARTER", "MACRO_DETAIL"],
+            "handwear": ["FULL_BODY", "THREE_QUARTER", "CHEST_HALF", "HAND_DETAIL"],
+        }
+        legal = zone_legal_scales.get(bz, ["FULL_BODY", "THREE_QUARTER", "CHEST_HALF", "MACRO_DETAIL"])
+        used_final: set[str] = set()
+        for cp in resolved:
+            sc_f = str(cp.get("shot_scale") or "").upper()
+            if sc_f in used_final:
+                alt = next((cand for cand in legal if cand not in used_final), sc_f)
+                cp["shot_scale"] = alt
+                cp["include_persona_ref"] = alt not in HEADLESS_SHOT_SCALES
+                sc_f = alt
+            used_final.add(sc_f)
     return resolved
 
 DEFAULT_ZONE_COLOR_OVERRIDES: dict[str, dict[str, dict[str, str]]] = {
@@ -978,7 +1317,7 @@ DEFAULT_ZONE_COLOR_OVERRIDES: dict[str, dict[str, dict[str, str]]] = {
             "inner_layer_hex": "#F5F5F3",
             "inner_layer_desc": "洁白基础打底",
             "secondary_garment_hex": "#6E7378",
-            "secondary_garment_desc": "炭灰无标户外长裤",
+            "secondary_garment_desc": "炭灰无标休闲长裤",
             "footwear_hex": "#C8C6C0",
             "footwear_desc": "低饱和灰白休闲鞋",
             "background_hex": "#CFCFC9",
@@ -998,27 +1337,39 @@ DEFAULT_ZONE_COLOR_OVERRIDES: dict[str, dict[str, dict[str, str]]] = {
         },
         "lower_body": {
             "outerwear_hex": "#E4E1DA",
-            "outerwear_desc": "浅燕麦/冷米灰短款无标夹克或卫衣（下摆不过臀，完整露腰线裤型）",
+            "outerwear_desc": "低饱和素色无标日常上装（不遮盖裤腰，严禁奇装异服）",
             "inner_layer_hex": "#F7F7F5",
-            "inner_layer_desc": "极简纯白圆领打底",
+            "inner_layer_desc": "极简素净内搭",
             "secondary_garment_hex": "#E4E1DA",
-            "secondary_garment_desc": "浅中性色上装配搭深色主品长裤",
+            "secondary_garment_desc": "浅中性色日常上装配搭深色主品长裤",
             "footwear_hex": "#D8D6D1",
-            "footwear_desc": "灰白无标基础跑鞋/休闲鞋锚定裤脚",
+            "footwear_desc": "低饱和素色日常鞋履",
             "background_hex": "#D2D1CC",
-            "background_desc": "浅灰方砖人行道与明亮自然光，凸显深色裤腿垂坠线条",
+            "background_desc": "日常街景地面与自然光，凸显深色裤腿垂坠线条",
+        },
+        "bag": {
+            "outerwear_hex": "#E4E1DA",
+            "outerwear_desc": "低饱和纯素无标日常上衣（严禁印染主品配色或Logo）",
+            "inner_layer_hex": "#F7F7F5",
+            "inner_layer_desc": "纯素日常打底",
+            "secondary_garment_hex": "#6E7378",
+            "secondary_garment_desc": "素净无标日常下装",
+            "footwear_hex": "#D8D6D1",
+            "footwear_desc": "素净日常鞋履",
+            "background_hex": "#D2D1CC",
+            "background_desc": "日常街景/室内自然光背景，突出包体造型与质感",
         },
         "footwear": {
             "outerwear_hex": "#DCDAD4",
-            "outerwear_desc": "浅灰/燕麦无标休闲上装，整体低饱和不抢鞋履视线",
+            "outerwear_desc": "低饱和纯素日常上装，整体简洁不抢鞋履视线",
             "inner_layer_hex": "#F5F5F3",
-            "inner_layer_desc": "纯白基础圆领打底",
+            "inner_layer_desc": "素净基础内搭",
             "secondary_garment_hex": "#C7C3BA",
-            "secondary_garment_desc": "浅卡其/浅水洗灰利落九分或微阔无标长裤（裤脚齐踝不遮挡鞋面）",
+            "secondary_garment_desc": "素净日常下装（裤脚或裙摆自然露出完整鞋面）",
             "footwear_hex": "#F2F2EE",
-            "footwear_desc": "纯白/浅灰极简无标中筒袜衬托深色主品鞋履",
+            "footwear_desc": "协调素净鞋袜衬托深色主品鞋履",
             "background_hex": "#CECCC6",
-            "background_desc": "浅灰干净方砖/石阶地面，与深色鞋面和大底齿纹形成高反差轮廓",
+            "background_desc": "干净日常路面与自然光，与深色鞋面形成清晰轮廓",
         },
         "object": {
             "outerwear_hex": "#D4D3CE",
@@ -1052,7 +1403,7 @@ DEFAULT_ZONE_COLOR_OVERRIDES: dict[str, dict[str, dict[str, str]]] = {
             "inner_layer_hex": "#34393E",
             "inner_layer_desc": "深炭灰打底",
             "secondary_garment_hex": "#2F353B",
-            "secondary_garment_desc": "深灰无标户外长裤",
+            "secondary_garment_desc": "深灰无标休闲长裤",
             "footwear_hex": "#2A2C2E",
             "footwear_desc": "深色鞋履",
             "background_hex": "#7A7E7B",
@@ -1365,16 +1716,47 @@ def _strip_hooded_garment_tokens(text: str) -> str:
     return cleaned
 
 
+def _has_bag_keyword(text: str) -> bool:
+    s = str(text or "")
+    for fp_tok in BAG_FALSE_POSITIVE_TOKENS:
+        s = s.replace(fp_tok, "")
+    return any(kw in s for kw in BAG_KEYWORDS)
+
+
+def _is_child_mini_bag(name: str, cat: str, joined_all: str) -> bool:
+    has_child = any(k in f"{name} {cat}" for k in ("儿童", "男童", "女童", "童包", "宝宝", "幼儿园", "小童"))
+    if not has_child:
+        return False
+    return _has_bag_keyword(name) or _has_bag_keyword(cat) or _has_bag_keyword(joined_all)
+
+
 def infer_sku_body_zone(sku_name: str, cat_l3: str = "", props: Optional[dict[str, Any]] = None) -> str:
     """
-    6 大部位域精准识别:
-      headwear | handwear | upper_body | lower_body | footwear | object
-    优先级: 明确器物类目/头灯手电关键词 -> 明确单品类目 -> 商品名主品词 -> 属性补充。
+    7 大部位域精准识别:
+      headwear | handwear | upper_body | lower_body | footwear | bag | object
+    优先级: 纯儿童小包/明确器物类目 -> 明确箱包类目/关键词 -> 明确单品类目 -> 商品名主品词 -> 属性补充。
     """
     cat = (cat_l3 or "").strip()
     name = (sku_name or "").strip()
     props_text = _flatten_props_text(props)
     joined_all = f"{name} {cat} {props_text}".strip()
+
+    # 0. 纯儿童小包自动转静物/家长手持实拍（避免未成年人模特比例放大失真与儿童安全红线）
+    if _is_child_mini_bag(name, cat, joined_all):
+        return "object"
+
+    # 0.5 手机包/斜挎包/单肩包/双肩包等明确箱包类目或关键词，优先于 3C/电子 object 词表归入 bag，避免“手机斜挎包”因含“手机”被误判为 object
+    is_bag_sku = (
+        (cat in EXPLICIT_CATEGORY_ZONE and EXPLICIT_CATEGORY_ZONE[cat] == "bag")
+        or _has_bag_keyword(cat)
+        or _has_bag_keyword(name)
+        or any(k in f"{cat} {name}" for k in ("手机包", "手机斜挎包", "手机小包", "手机包包"))
+    )
+    if is_bag_sku and not any(
+        k in f"{cat} {name}"
+        for k in ("头灯", "手电", "露营灯", "营地灯", "帐篷", "睡袋", "折叠椅", "蛋卷桌", "炉具", "保温杯", "水杯")
+    ):
+        return "bag"
 
     # 1. 优先裁定非穿戴器物（特别是"头灯"含头、"手电"含手，必须先拦截为 object）
     if cat in EXPLICIT_CATEGORY_ZONE and EXPLICIT_CATEGORY_ZONE[cat] == "object":
@@ -1383,9 +1765,11 @@ def infer_sku_body_zone(sku_name: str, cat_l3: str = "", props: Optional[dict[st
         if kw in cat or kw in name:
             return "object"
 
-    # 2. 明确三级类目裁定（注意 "冲锋衣裤" 需结合商品名判断衣或裤）
+    # 2. 明确三级类目与箱包词裁定（箱包必须在服装前拦截，避免“防泼水背包/学生书包”跌入 upper_body）
     if cat in EXPLICIT_CATEGORY_ZONE:
         return EXPLICIT_CATEGORY_ZONE[cat]
+    if _has_bag_keyword(cat) or _has_bag_keyword(name):
+        return "bag"
 
     if cat == "冲锋衣裤":
         if any(k in name for k in ("冲锋裤", "长裤", "裤子", "户外裤")) and not any(k in name for k in ("冲锋衣", "外套", "三合一", "夹克")):
@@ -1454,6 +1838,8 @@ def infer_sku_body_zone(sku_name: str, cat_l3: str = "", props: Optional[dict[st
         return "lower_body"
     if any(kw in props_text for kw in OBJECT_KEYWORDS):
         return "object"
+    if _has_bag_keyword(props_text):
+        return "bag"
 
     return "upper_body"
 
@@ -1561,9 +1947,13 @@ def infer_sku_target_persona(sku_name: str, props: Optional[dict[str, Any]] = No
             elif pf and not pm:
                 target_gender = "女"
                 gender_reason = "属性锁定女性"
-            elif re.search(r"(?:粉色|浅粉|樱花粉|玫红|淡紫|香芋紫|收腰|显瘦|辣妹)", name):
+            elif re.search(
+                r"(?:粉色|浅粉|樱花粉|巡游粉|芭比粉|蜜桃粉|雾粉|橡皮粉|嫩粉|干枯玫瑰粉|玫红|淡紫|香芋紫|收腰|显瘦|辣妹|法式|玛丽珍|芭蕾|吊带|半身裙|连衣裙|瑜伽裤|鲨鱼裤|\bscuba\b|\balign\b|\bdefine\b)",
+                name,
+                re.IGNORECASE,
+            ):
                 target_gender = "女"
-                gender_reason = "颜色/廓形词兜底锁定女性"
+                gender_reason = "颜色/款式/廓形词兜底锁定女性"
             else:
                 target_gender = "通用"
                 gender_reason = "未限定单性别(通用)"
@@ -1578,12 +1968,14 @@ def infer_sku_target_persona(sku_name: str, props: Optional[dict[str, Any]] = No
 
 
 def detect_product_mode(sku_name: str, category: str, collected_title: str = "", props: Optional[dict[str, Any]] = None) -> str:
-    """11 类目 + 6 部位域形态识别（object -> object，其余 5 个穿戴部位域 -> wearable）。"""
+    """类目 + 7 部位域形态识别（含儿童小包转 object；其余穿戴/箱包部位域 -> wearable）。"""
     cat = (category or "").strip()
+    zone = infer_sku_body_zone(f"{sku_name} {collected_title}".strip(), cat, props)
+    if zone == "object":
+        return "object"
     if cat in EXPLICIT_CATEGORY_MODE:
         return EXPLICIT_CATEGORY_MODE[cat]
-    zone = infer_sku_body_zone(f"{sku_name} {collected_title}".strip(), cat, props)
-    return "object" if zone == "object" else "wearable"
+    return "wearable"
 
 
 def _infer_sub_category_style(
@@ -1593,7 +1985,13 @@ def _infer_sub_category_style(
     profile_type: str,
     joined: str,
 ) -> tuple[str, str]:
-    """识别细类款式风格与去 AI 塑料感（De-Slop）物理材质微质感描述。"""
+    """识别细类款式风格与去 AI 塑料感（De-Slop）物理材质微质感描述（不硬编码陪衬穿搭）。"""
+    jl = joined.lower()
+    if any(k in jl for k in ("瑜伽", "普拉提", "鲨鱼裤", "nulu", "蜜桃臀", "美背", "健身裤", "健身服")):
+        return (
+            "yoga_activewear",
+            "细腻高弹哑光肌理面料呈现自然贴身柔顺折痕与雾面肤触感（拒绝反光油腻感），走线平顺，人物保留自然素颜肤质与轻盈姿态。",
+        )
     if profile_type == "pullover_crewneck":
         return (
             "pullover_crewneck",
@@ -1604,8 +2002,17 @@ def _infer_sub_category_style(
             "pullover_hoodie",
             "挺括卫衣棉感面料呈现自然肘部折痕与帽兜立体堆叠纹理（拒绝过度磨皮光晕），罗纹袖口与下摆针织细节清晰真实，人物保留自然肤质与微颗粒质感。",
         )
+    if body_zone == "bag":
+        if any(k in jl for k in ("登山", "徒步", "越野", "防泼", "户外折叠", "大容量旅行")):
+            return (
+                "outdoor_backpack",
+                "高密度防泼水尼龙/格纹织物呈现真实背负折痕、织带与插扣五金质感，包体固有文字与缝线清晰锐利。",
+            )
+        return (
+            "casual_commute_bag",
+            "包身皮质/帆布/尼龙细腻肌理与金属拉链光泽自然真实，包型饱满挺括，包体固有字母标或浮雕压纹清晰可读、绝不乱码。",
+        )
     if body_zone == "upper_body":
-        jl = joined.lower()
         if any(k in jl for k in ("软壳", "softshell", "flexi")):
             return (
                 "softshell_jacket",
@@ -1633,17 +2040,32 @@ def _infer_sub_category_style(
             )
         return (
             "casual_jacket",
-            "户外夹克面料真实穿着褶皱与自然缝线张力，保留自然肤质。",
+            "日常外套面料真实穿着褶皱与自然缝线张力，保留自然肤质。",
         )
     if body_zone == "lower_body":
         return (
-            "softshell_pants",
-            "机能软壳或休闲长裤面料呈现膝部立体活动折痕与自然垂坠质感，口袋拉链走线与布面织纹清晰真实，无油腻修图滤镜。",
+            "casual_or_sport_pants",
+            "长裤面料呈现膝部自然活动折痕与垂坠质感，腰头抽绳与口袋走线清晰真实，无油腻修图滤镜。",
         )
     if body_zone == "footwear":
+        if any(k in jl for k in ("玛丽珍", "粗跟", "高跟", "法式", "毛毛鞋", "短靴", "马丁靴", "单鞋", "乐福", "时尚女鞋")) or cat_l3 == "时尚女鞋":
+            return (
+                "fashion_women_shoes",
+                "细腻牛皮/麂皮/毛绒鞋面光泽柔和真实，鞋跟与鞋头楦型线条优雅利落，人物腿部比例修长自然、脚踝柔和真实。",
+            )
+        if any(k in jl for k in ("徒步", "登山", "越野", "溯溪", "vibram", "gtx", "攀岩")) and "旅游鞋" not in jl:
+            return (
+                "trail_shoes",
+                "耐磨网布与热压支撑条鞋面肌理清晰，中底缓震细节与深齿防滑大底边缘附着真实路面微尘质感，踝部比例自然准确。",
+            )
+        if any(k in jl for k in ("跑鞋", "跑步", "篮球", "慢跑", "缓震", "实战")) and cat_l3 != "流行男鞋":
+            return (
+                "sport_running_shoes",
+                "透气飞织/网布鞋面肌理与轻量缓震中底层次分明，鞋侧支撑线条清晰，真实上脚踩地接触阴影自然。",
+            )
         return (
-            "trail_shoes",
-            "耐磨网布与热压支撑条鞋面肌理清晰，中底缓震细节与深齿防滑大底边缘附着真实路面微尘/细砂质感，五指与踝部解剖结构自然准确。",
+            "trendy_men_shoes",
+            "日常皮面/帆布/拼色鞋面质感细腻真实，车线走线工整利落，鞋型贴合脚面自然接地不浮空。",
         )
     if body_zone == "headwear":
         return (
@@ -1657,7 +2079,7 @@ def _infer_sub_category_style(
         )
     return (
         "general_object",
-        "器物金属磨砂/光学透镜/防水胶圈材质肌理与桌面木纹石面触感真实通透，无虚构标签或悬浮噪点。",
+        "器物壳体/五金/材质肌理与摆放台面触感真实通透，比例尺寸准确、无虚构标签或悬浮噪点。",
     )
 
 
@@ -1725,9 +2147,20 @@ def detect_garment_and_object_profile(
         temp_tier = "HEAVY_WINTER"
     elif any(k in joined for k in ("短袖", "t恤", "背心", "短裤", "防晒", "冰丝", "凉感", "透气速干夏", "夏季")):
         temp_tier = "LIGHT_SUMMER"
-    is_3c_digital = any(k in joined_lower for k in ("手机", "笔记本", "游戏本", "轻薄本", "平板电脑", "台式机", "显示器", "键盘", "鼠标", "蓝牙耳机", "智能手表", "充电宝", "移动电源"))
+    is_3c_digital = (body_zone == "object") and any(
+        k in joined_lower
+        for k in ("手机", "笔记本", "游戏本", "轻薄本", "平板电脑", "台式机", "显示器", "键盘", "鼠标", "蓝牙耳机", "智能手表", "充电宝", "移动电源")
+    )
+    prefer_indoor = bool(
+        (not any(k in joined for k in ("外穿", "户外", "冲锋衣", "登山", "徒步", "露营")))
+        and (
+            is_3c_digital
+            or any(k in joined for k in ("家居服", "睡衣", "睡裙", "睡袍", "浴袍", "浴室拖", "居家拖", "室内拖", "保暖内衣", "秋衣", "秋裤", "内衣套装", "文胸"))
+        )
+    )
     prefer_outdoor = bool(
         (not is_3c_digital)
+        and (not prefer_indoor)
         and (
             body_zone == "object"
             or cat_l3 in ("冲锋衣裤", "户外照明")
@@ -1736,33 +2169,49 @@ def detect_garment_and_object_profile(
     )
     is_shoe_still = bool(body_zone == "object" and any(k in joined for k in ("鞋", "靴", "跑鞋", "板鞋", "休闲鞋", "徒步鞋")))
 
-    # 2. 场景亲和标签
+    # 2. 场景亲和标签与防违和标识
+    is_yoga = any(k in joined_lower for k in ("瑜伽", "普拉提", "鲨鱼裤", "nulu", "蜜桃臀", "美背", "健身裤", "健身服"))
+    is_fashion_shoe = body_zone == "footwear" and (
+        any(k in joined_lower for k in ("玛丽珍", "粗跟", "高跟", "法式", "毛毛鞋", "短靴", "马丁靴", "单鞋", "乐福", "时尚女鞋"))
+        or cat_l3 in ("时尚女鞋", "流行男鞋")
+    )
+    is_casual_bag = body_zone == "bag" and not any(k in joined_lower for k in ("登山包", "徒步背包", "越野包"))
     scene_affinity_tags: list[str] = []
     if is_3c_digital:
         scene_affinity_tags.extend(["indoor_window", "indoor_desk", "cafe_leisure"])
+    if is_yoga:
+        scene_affinity_tags.extend(["indoor_window", "yoga_studio", "cozy_home", "park"])
+    if is_fashion_shoe or is_casual_bag:
+        scene_affinity_tags.extend(["city_street", "cafe_leisure", "indoor_window", "warm_street"])
     if any(k in joined for k in ("春节", "拜年", "新年", "本命年", "圣诞", "居家", "毛衣", "针织", "羊绒", "纯棉")):
         scene_affinity_tags.extend(["indoor_window", "city_street", "warm_street"])
     if any(k in joined for k in ("冲锋衣", "硬壳", "徒步", "登山", "越野", "山野", "防风防水", "抓绒")):
         scene_affinity_tags.extend(["mountain_trail", "forest_trail", "city_street"])
     if any(k in joined for k in ("跑鞋", "跑步", "马拉松", "夜跑", "塑胶跑道", "缓震")):
         scene_affinity_tags.extend(["running_track", "city_street", "park"])
-    if (body_zone == "object" and not is_3c_digital) or any(k in joined for k in ("头灯", "露营灯", "夜钓", "强光手电", "营地")):
+    if (body_zone == "object" and not is_3c_digital and not _is_child_mini_bag(sku_name, cat_l3, joined)) or any(k in joined for k in ("头灯", "露营灯", "夜钓", "强光手电", "营地")):
         scene_affinity_tags.extend(["camp_table", "night_trail", "outdoor_rock"])
     if not scene_affinity_tags:
         scene_affinity_tags = ["city_street", "park", "indoor_window"]
+    scene_affinity_tags = list(dict.fromkeys(scene_affinity_tags))
 
     if body_zone == "object":
         sub_style, mat_slop = _infer_sub_category_style(sku_name, cat_l3, body_zone, "general_object", joined)
         carrier_prof = _infer_object_carrier_profile(cat_l3, f"{sku_name} {collected_title}".strip())
-        rec_acts = (
-            ["桌面静置展示", "单手握持亮屏", "双指触控或打字", "镜头模组/接口微距"]
-            if is_3c_digital
-            else (
-                ["地面空间落地展示", "低机位侧前视角", "周边空间比例对照", "局部材质结构微距"]
-                if carrier_prof.get("carrier_mode") == "floor_only"
-                else ["桌面C位静置", "单手握持点亮", "侧角挂载", "按键透镜微距"]
+        is_child_bag_obj = _is_child_mini_bag(sku_name, cat_l3, joined)
+        if is_child_bag_obj:
+            prefer_outdoor = False
+            rec_acts = ["日常桌面/草坪静物比例展示", "成年家长单手拎持对比小巧尺寸", "45°侧角展示包身廓形与背带", "包面材质与拉链微距"]
+        else:
+            rec_acts = (
+                ["桌面静置展示", "单手握持亮屏", "双指触控或打字", "镜头模组/接口微距"]
+                if is_3c_digital
+                else (
+                    ["地面空间落地展示", "低机位侧前视角", "周边空间比例对照", "局部材质结构微距"]
+                    if carrier_prof.get("carrier_mode") == "floor_only"
+                    else ["桌面C位静置", "单手握持点亮", "侧角挂载", "按键透镜微距"]
+                )
             )
-        )
         return {
             "profile_type": "general_object",
             "sub_category_style": sub_style,
@@ -1779,8 +2228,10 @@ def detect_garment_and_object_profile(
             "scene_affinity_tags": scene_affinity_tags,
             "temp_tier": temp_tier,
             "prefer_outdoor": prefer_outdoor,
+            "prefer_indoor": False,
             "is_shoe_still": is_shoe_still,
             "is_3c_digital": is_3c_digital,
+            "is_child_mini_bag": is_child_bag_obj,
             "carrier_profile": carrier_prof,
             "sku_name_hint": sku_name,
         }
@@ -1816,6 +2267,7 @@ def detect_garment_and_object_profile(
             "scene_affinity_tags": scene_affinity_tags,
             "temp_tier": temp_tier,
             "prefer_outdoor": prefer_outdoor,
+            "prefer_indoor": prefer_indoor,
             "is_shoe_still": False,
             "sku_name_hint": sku_name,
         }
@@ -1838,6 +2290,7 @@ def detect_garment_and_object_profile(
             "scene_affinity_tags": scene_affinity_tags,
             "temp_tier": temp_tier,
             "prefer_outdoor": prefer_outdoor,
+            "prefer_indoor": prefer_indoor,
             "is_shoe_still": False,
             "sku_name_hint": sku_name,
         }
@@ -1859,6 +2312,10 @@ def detect_garment_and_object_profile(
         "scene_affinity_tags": scene_affinity_tags,
         "temp_tier": temp_tier,
         "prefer_outdoor": prefer_outdoor,
+        "prefer_indoor": prefer_indoor,
+        "is_yoga": is_yoga,
+        "is_fashion_shoe": is_fashion_shoe,
+        "is_casual_bag": is_casual_bag,
         "is_shoe_still": is_shoe_still,
         "sku_name_hint": sku_name,
     }
@@ -2314,6 +2771,8 @@ def _infer_pose_body_zone(raw: dict[str, Any], cat_l3: str, pmode: str, shot_sca
         return "handwear"
     if cat_l3 == "运动长裤" or (any(k in txt_no_hood for k in ("裤腰", "裤脚", "卫裤", "长裤", "腿型")) and "上衣" not in txt_no_hood):
         return "lower_body"
+    if _has_bag_keyword(cat_l3) or _has_bag_keyword(txt_no_hood):
+        return "bag"
     return "upper_body"
 
 
@@ -2462,20 +2921,35 @@ def _normalize_pose_entry(
     if not cat_l3 and suitable_cats:
         cat_l3 = suitable_cats[0]
     fp_norm = str(fp or raw_fp).replace("\\", "/")
-    m_v7_cat = re.search(r"动作/(手部特写|静物构图|地面构图)/([^/]+)/", fp_norm)
-    is_shape_bucket = bool(raw.get("is_shape_archetype")) or (m_v7_cat is not None and m_v7_cat.group(2).strip() == "_通用形态桶") or cat_l3 == "_通用形态桶"
-    if m_v7_cat and not cat_l3:
-        cat_l3 = m_v7_cat.group(2).strip()
+    m_v7_cat = re.search(r"动作/(手部特写|静物平铺|静物构图|地面构图)/(?:([^/]+)/)?", fp_norm)
+    sub_cat_dir = (m_v7_cat.group(2) or "").strip() if m_v7_cat else ""
+    is_shape_bucket = (
+        bool(raw.get("is_shape_archetype"))
+        or (m_v7_cat is not None and sub_cat_dir in ("", "未分类", "通用形态桶", "_通用形态桶"))
+        or cat_l3 in ("通用形态桶", "_通用形态桶")
+    )
+    if m_v7_cat and not cat_l3 and sub_cat_dir:
+        cat_l3 = sub_cat_dir
+    if cat_l3 in ("通用形态桶", "_通用形态桶"):
+        cat_l3 = "_通用形态桶"
     pose_category = str(raw.get("pose_category") or "").strip().lower()
     if not pose_category and m_v7_cat:
         top_zh = m_v7_cat.group(1)
         pose_category = "handheld_closeup" if top_zh == "手部特写" else ("floor_layout" if top_zh == "地面构图" else "still_layout")
-    strict_cat_only = False if is_shape_bucket else (bool(raw.get("strict_cat_only")) or bool(m_v7_cat) or pose_category in ("handheld_closeup", "still_layout", "floor_layout"))
+    elif not pose_category and "动作/细节展示/" in fp_norm:
+        pose_category = "detail_closeup"
+    strict_cat_only = False if is_shape_bucket else (
+        bool(raw.get("strict_cat_only"))
+        or (bool(cat_l3) and (bool(m_v7_cat) or pose_category in ("handheld_closeup", "still_layout", "floor_layout")))
+    )
     shape_archetype = str(raw.get("shape_archetype") or "").strip().lower()
     pmode = str(raw.get("product_mode") or "").strip()
     if pmode not in ("wearable", "object"):
         pmode = detect_product_mode("", cat_l3)
-    shot_scale = _infer_pose_shot_scale(raw)
+    if pose_category == "detail_closeup":
+        pmode = "wearable"
+        strict_cat_only = False
+    shot_scale = "MACRO_DETAIL" if (pose_category == "detail_closeup" and not str(raw.get("shot_scale") or "").strip()) else _infer_pose_shot_scale(raw)
     body_zone = _infer_pose_body_zone(raw, cat_l3, pmode, shot_scale)
     gender = _normalize_gender_token(raw.get("gender"))
     if body_zone == "object" or pmode == "object":
@@ -2503,7 +2977,7 @@ def _normalize_pose_entry(
     )
     has_baked_bench = bool(raw.get("has_baked_bench")) or any(k in txt for k in ("长椅", "木条长椅", "铁艺长椅", "木质长椅"))
     raw_act = str(raw.get("action_prompt_cn") or "").strip()
-    clean_act = _clean_corpus_meta_noise(raw_act)
+    clean_act = _sanitize_action_prompt_props(_clean_corpus_meta_noise(raw_act), body_zone=body_zone)
     generic_pose_markers = (
         "体态自然舒展",
         "按实拍视角摆放主品并留足呼吸空间",
@@ -2594,6 +3068,7 @@ def _normalize_pose_entry(
             else None
         ),
         "composition_cn": str(raw.get("composition_cn") or "").strip(),
+        "governance_demote": bool(raw.get("governance_demote")),
         "action_prompt_cn": clean_act,
         "file_path": fp,
         "file_url": str(raw.get("file_url") or "").strip(),
@@ -2677,14 +3152,27 @@ def _normalize_env_entry(
     if not cat_l3 and suitable_cats:
         cat_l3 = suitable_cats[0]
     fp_norm = str(fp or raw_fp).replace("\\", "/")
-    m_v7_cat = re.search(r"动作/(手部特写|静物构图|地面构图)/([^/]+)/", fp_norm)
-    if m_v7_cat and not cat_l3:
-        cat_l3 = m_v7_cat.group(2).strip()
+    m_v7_cat = re.search(r"动作/(手部特写|静物平铺|静物构图|地面构图)/(?:([^/]+)/)?", fp_norm)
+    sub_cat_e = (m_v7_cat.group(2) or "").strip() if m_v7_cat else ""
+    is_shape_bucket_e = (
+        bool(raw.get("is_shape_archetype"))
+        or (m_v7_cat is not None and sub_cat_e in ("", "未分类", "通用形态桶", "_通用形态桶"))
+        or cat_l3 in ("通用形态桶", "_通用形态桶")
+    )
+    if m_v7_cat and not cat_l3 and sub_cat_e:
+        cat_l3 = sub_cat_e
+    if cat_l3 in ("通用形态桶", "_通用形态桶"):
+        cat_l3 = "_通用形态桶"
     pose_category = str(raw.get("pose_category") or "").strip().lower()
     if not pose_category and m_v7_cat:
         top_zh_e = m_v7_cat.group(1)
         pose_category = "handheld_closeup" if top_zh_e == "手部特写" else ("floor_layout" if top_zh_e == "地面构图" else "still_layout")
-    strict_cat_only = bool(raw.get("strict_cat_only")) or bool(m_v7_cat) or pose_category in ("handheld_closeup", "still_layout", "floor_layout")
+    elif not pose_category and "动作/细节展示/" in fp_norm:
+        pose_category = "detail_closeup"
+    strict_cat_only = False if is_shape_bucket_e else (
+        bool(raw.get("strict_cat_only"))
+        or (bool(cat_l3) and (bool(m_v7_cat) or pose_category in ("handheld_closeup", "still_layout", "floor_layout")))
+    )
     pmode = str(raw.get("product_mode") or "").strip()
     if pmode not in ("wearable", "object"):
         pmode = detect_product_mode("", cat_l3)
@@ -2992,7 +3480,7 @@ def _normalize_persona_card(raw: dict[str, Any], base_dirs: Optional[list[Path]]
         card["micro_action_rules"] = "肢体自然松弛，手部五指微屈发力真实，避免僵硬摆拍"
     if not card.get("age"):
         ag = card["age_group"]
-        card["age"] = "50岁" if ag == "middle_aged" else ("14岁" if ag == "youth" else "25岁")
+        card["age"] = "50岁" if ag == "middle_aged" else ("19岁" if ag == "youth" else "25岁")
     if not card.get("title"):
         card["title"] = f"{card['age']}{gender}性东亚素人模特"
     card["distilled_appearance_cn"] = str(card.get("distilled_appearance_cn") or "").strip()
@@ -3015,6 +3503,37 @@ def _normalize_persona_card(raw: dict[str, Any], base_dirs: Optional[list[Path]]
     return card
 
 
+def _neutralize_legacy_outdoor_rule_text(text: str, *, is_indoor: bool = False) -> str:
+    """将历史机位卡/色卡/规则文案中的旧硬核户外残留词中性化，避免污染时尚鞋服或室内实景。"""
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    for bad, good in (
+        ("户外长裤与徒步鞋底", "下装与鞋底"),
+        ("深色徒步鞋", "深色日常鞋履"),
+        ("耐磨防滑徒步鞋", "日常防滑鞋履"),
+        ("户外徒步鞋", "日常鞋履"),
+        ("从头顶至徒步鞋", "从头顶至鞋履"),
+        ("徒步鞋底", "鞋底"),
+        ("徒步鞋", "日常鞋履"),
+        ("户外长裤", "日常长裤"),
+    ):
+        s = s.replace(bad, good)
+    if is_indoor:
+        for bad, good in (
+            ("天空/树冠开阔空间", "上方呼吸留白空间"),
+            ("天空与树冠开阔空间", "上方呼吸留白空间"),
+            ("天空/树冠", "室内上方空间"),
+            ("天空与树冠", "室内上方空间"),
+            ("天空留白", "上方空间留白"),
+            ("户外阴天自然侧顺天光", "室内柔和自然窗光"),
+            ("户外自然天光", "室内柔和自然窗光"),
+            ("自然日光/树荫光比反差", "室内窗光明暗自然反差"),
+        ):
+            s = s.replace(bad, good)
+    return s
+
+
 def _normalize_camera_card(raw: dict[str, Any], base_dirs: Optional[list[Path]] = None) -> dict[str, Any]:
     card = dict(raw)
     raw_img = str(card.get("file_path") or card.get("image_path") or "").strip()
@@ -3031,12 +3550,20 @@ def _normalize_camera_card(raw: dict[str, Any], base_dirs: Optional[list[Path]] 
         card["focal_length"] = str(card["device"])
     if not card.get("device") and card.get("focal_length"):
         card["device"] = str(card["focal_length"])
-    fr = str(card.get("framing_rule") or "").strip()
-    cr = str(card.get("composition_rule") or "").strip()
+    fr = _neutralize_legacy_outdoor_rule_text(str(card.get("framing_rule") or "").strip())
+    cr = _neutralize_legacy_outdoor_rule_text(str(card.get("composition_rule") or "").strip())
+    if fr:
+        card["framing_rule"] = fr
+    if cr:
+        card["composition_rule"] = cr
     if fr and not cr:
         card["composition_rule"] = fr
     elif cr and not fr:
         card["framing_rule"] = cr
+    if card.get("title"):
+        card["title"] = _neutralize_legacy_outdoor_rule_text(str(card["title"]))
+    if card.get("angle"):
+        card["angle"] = _neutralize_legacy_outdoor_rule_text(str(card["angle"]))
     if not card.get("asset_uid") and card.get("id"):
         card["asset_uid"] = f"camera:{card['id']}"
     return card
@@ -3334,14 +3861,22 @@ def load_assets_and_defaults(assets_index_path: Optional[Path] = None) -> dict[s
                 pack_dir / "动作" / "静物",
                 pack_dir / "动作" / "人物全身",
                 pack_dir / "动作" / "人物坐姿",
+                pack_dir / "动作" / "人物上半身",
+                pack_dir / "动作" / "人物下半身",
+                pack_dir / "动作" / "细节展示",
                 pack_dir / "动作" / "人物半身",
                 pack_dir / "动作" / "下肢鞋履",
                 pack_dir / "动作" / "手部特写",
+                pack_dir / "动作" / "静物平铺",
                 pack_dir / "动作" / "静物构图",
                 pack_dir / "动作" / "地面构图",
                 pack_dir / "动作" / "人物动作",
                 pack_dir / "动作" / "静物动作",
                 pack_dir / "场景",
+                pack_dir / "场景" / "人物空间",
+                pack_dir / "场景" / "桌面台面",
+                pack_dir / "场景" / "手持近景",
+                pack_dir / "场景" / "地面落地",
                 pack_dir / "场景" / "室内",
                 pack_dir / "场景" / "室外",
                 pack_dir / "场景" / "人物场景",
@@ -3363,7 +3898,15 @@ def load_assets_and_defaults(assets_index_path: Optional[Path] = None) -> dict[s
                     except Exception:
                         pass
                     break
-            if (pack_dir / "动作" / "静物构图").is_dir() or (pack_dir / "动作" / "手部特写").is_dir() or (pack_dir / "动作" / "地面构图").is_dir() or (pack_dir / "动作" / "静物").is_dir():
+            if (
+                (pack_dir / "动作" / "静物平铺").is_dir()
+                or (pack_dir / "动作" / "细节展示").is_dir()
+                or (pack_dir / "动作" / "静物构图").is_dir()
+                or (pack_dir / "动作" / "手部特写").is_dir()
+                or (pack_dir / "动作" / "地面构图").is_dir()
+                or (pack_dir / "动作" / "静物").is_dir()
+                or (pack_dir / "场景" / "人物空间").is_dir()
+            ):
                 is_v7_pack = True
             for rec_p in (
                 pack_dir / "规则" / "类目镜头配方.json",
@@ -3520,16 +4063,46 @@ def select_persona_card(
     return age_pool[(seed_int // 3 + slot_idx * 3) % len(age_pool)]
 
 
+def _sanitize_action_prompt_props(text: str, body_zone: str = "") -> str:
+    """清洗动作文本中残留的非主品致幻道具与旧背景词（手机/书本/水杯/镜子自拍/台阶/岩壁/踩雪等）。"""
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    patterns = [
+        r"[，,；;]?\s*(?:站在|站立于|置身于|处于)?(?:绿植丛中|密林中|树林中|雪地上|岩石旁|台阶上|阶梯上|试衣间|落地镜前)",
+        r"[，,；;]?\s*(?:低头|抬头|一手|双手|单手|左手|右手)?(?:轻握|拿着|握着|持着|举着|盯着|看着|刷着|玩着|轻啜)(?:手中)?(?:手机|智能手机|书本|杂志|饮品|咖啡杯|纸杯|水杯|热饮|奶茶|登山杖|绳索)",
+        r"[，,；;]?\s*(?:对镜|对着镜子|对着落地镜)(?:自拍|拍照|抓拍)?",
+        r"[，,；;]?\s*(?:攀爬岩壁|徒手攀岩|踩雪前行|踩在雪地上)",
+    ]
+    for pat in patterns:
+        s = re.sub(pat, "", s)
+    if str(body_zone or "").strip().lower() != "bag":
+        s = re.sub(r"[，,；;]?\s*(?:背着|单肩背|斜挎|手拎|提着)(?:白色|黑色|素色|帆布)?(?:双肩包|单肩包|斜挎包|手提包|手提袋|帆布包|背包|挎包)", "", s)
+    for tok, rep in (
+        ("绿植丛中", "自然实景中"),
+        ("对镜自拍", "自然随拍"),
+        ("自拍", "抓拍"),
+        ("踩雪", "漫步"),
+    ):
+        s = s.replace(tok, rep)
+    s = re.sub(r"[，,]{2,}", "，", s)
+    s = re.sub(r"[；;]{2,}", "；", s)
+    s = re.sub(r"^[，,；;。]+", "", s).strip()
+    return s
+
+
 def _pose_is_forbidden_for_zone(pose: dict[str, Any], body_zone: str) -> bool:
     pscale = str(pose.get("shot_scale") or "").upper()
     pzone = str(pose.get("body_zone") or "").lower()
     txt = f"{pose.get('title') or ''} {pose.get('action_prompt_cn') or ''}"
-    if body_zone in ("headwear", "handwear", "upper_body"):
+    if body_zone in ("headwear", "handwear", "upper_body", "bag"):
         if pzone == "footwear" or pscale == "LOW_ANGLE_SHOE":
             return True
         if any(k in txt for k in ("脚部上脚特写", "踩踏", "鞋面", "鞋底", "大底齿纹")):
             return True
     if body_zone == "headwear" and pscale == "FULL_BODY" and pzone != "headwear":
+        return True
+    if body_zone == "bag" and pscale == "HEAD_CLOSEUP":
         return True
     if body_zone == "footwear" and pscale in ("HEAD_CLOSEUP", "CHEST_HALF"):
         return True
@@ -3577,15 +4150,15 @@ def _infer_sku_target_style_vibe(
     garment_profile: Optional[dict[str, Any]],
 ) -> str:
     txt = f"{cat_l3 or ''} {(garment_profile or {}).get('sku_name_hint') or ''}".lower()
-    if any(k in txt for k in ("冲锋衣", "登山", "徒步", "露营", "帐篷", "户外", "溯溪", "钓鱼", "滑雪")):
+    if any(k in txt for k in ("冲锋衣", "登山", "徒步", "露营", "帐篷", "户外", "溯溪", "钓鱼", "滑雪")) and not (garment_profile or {}).get("is_fashion_shoe") and not (garment_profile or {}).get("is_casual_bag"):
         return "outdoor_gorpcore"
-    if any(k in txt for k in ("跑步", "训练", "健身", "瑜伽", "篮球", "羽毛球", "网球", "足球", "球鞋", "泳衣", "运动")):
+    if any(k in txt for k in ("跑步", "训练", "健身", "瑜伽", "篮球", "羽毛球", "网球", "足球", "球鞋", "泳衣", "运动")) and not (garment_profile or {}).get("is_casual_bag"):
         return "sport_energetic"
     if any(k in txt for k in ("睡衣", "家居", "拖鞋", "家纺", "床品", "被套", "毛毯", "抱枕", "沙发")):
         return "cozy_home"
     if any(k in txt for k in ("键盘", "鼠标", "耳机", "音响", "水杯", "保温杯", "护肤", "面霜", "洗面奶", "台灯", "显示器")) or (garment_profile or {}).get("is_3c_digital"):
         return "desk_minimal"
-    if any(k in txt for k in ("衬衫", "西装", "风衣", "大衣", "通勤", "乐福鞋", "皮鞋", "德训鞋", "斜挎包")):
+    if any(k in txt for k in ("衬衫", "西装", "风衣", "大衣", "通勤", "乐福鞋", "皮鞋", "德训鞋", "斜挎包", "玛丽珍", "粗跟", "高跟", "时尚女鞋", "流行男鞋", "手提包", "帆布包")):
         return "urban_cleanfit"
     return ""
 
@@ -3657,11 +4230,14 @@ def score_env_for_sku(
                 else (env.get("green_foliage_ratio") or 0.0)
             )
             if env_season == "spring_summer":
-                score -= 80.0 if green_ratio > 0.36 else 20.0
+                score -= 80.0 if green_ratio > 0.36 else 45.0
             elif env_season == "autumn_winter":
-                score += 10.0
+                score += 5.0
             elif env_season == "all_season":
-                score += 4.0
+                if green_ratio > 0.36:
+                    score -= 45.0
+                else:
+                    score += 4.0
         elif temp_tier == "LIGHT_SUMMER":
             if env_season == "autumn_winter":
                 score -= 80.0
@@ -3671,9 +4247,31 @@ def score_env_for_sku(
                 score += 4.0
         if profile.get("prefer_outdoor") and env_space == "indoor":
             score -= 22.0
+        if profile.get("prefer_indoor"):
+            if env_space == "outdoor":
+                score -= 35.0
+            elif env_space == "indoor":
+                score += 12.0
+        # 瑜伽服/时尚鞋/轻奢通勤包/儿童静物小包 跨场景防违和门禁
+        if profile.get("is_yoga"):
+            if any(k in env_txt for k in ("篮球", "球场", "攀岩", "岩壁", "铁皮柜", "储物柜", "冰河", "雪山")):
+                score -= 120.0
+            elif env_space == "indoor" or any(k in env_txt for k in ("草坪", "公园", "瑜伽", "客厅", "木地板", "窗")):
+                score += 8.0
+        if profile.get("is_fashion_shoe") or profile.get("is_casual_bag"):
+            if any(k in env_txt for k in ("储物柜", "铁皮柜", "冰河", "峡谷", "攀岩", "岩壁", "登山陡坡")):
+                score -= 90.0
+            elif any(k in env_txt for k in ("街", "咖啡", "木", "砖", "窗", "室内", "商圈", "巷")):
+                score += 6.0
     elif prod_mode == "object":
         c_prof = (profile.get("carrier_profile") if isinstance(profile, dict) else None) or _infer_object_carrier_profile(cat_l3, str(profile.get("sku_name_hint") or ""))
-        if not _is_env_carrier_allowed_for_sku(env, prod_mode, c_prof):
+        if profile.get("is_child_mini_bag"):
+            # 儿童迷你小包复用日常室内/公园/街角空镜做家长手持或台面静物，过滤极限户外/储物柜场景
+            if any(k in env_txt for k in ("冰河", "雪山", "攀岩", "岩壁", "储物柜", "铁皮柜", "峡谷", "夜钓", "陡坡")):
+                score -= 90.0
+            elif any(k in env_txt for k in ("室内", "客厅", "窗", "木", "草坪", "公园", "街", "咖啡", "步道", "小巷")):
+                score += 12.0
+        elif not _is_env_carrier_allowed_for_sku(env, prod_mode, c_prof):
             score -= 120.0
         if profile.get("is_3c_digital"):
             env_space = str(env.get("space_env") or ("indoor" if env.get("is_indoor") else "outdoor")).lower()
@@ -3711,7 +4309,7 @@ def score_env_for_sku(
     if env_vibe:
         target_vibe = _infer_sku_target_style_vibe(prod_mode, body_zone, cat_l3, profile)
         if target_vibe and env_vibe == target_vibe:
-            score += 18.0
+            score += 7.0
         elif env_vibe == "fresh_daily":
             score += 3.0
 
@@ -3757,11 +4355,24 @@ def check_scene_admission(
         if prod_mode == "object"
         else None
     )
+    is_child_mini_bag_sku = bool((garment_profile or {}).get("is_child_mini_bag"))
     if use_visual_assets and all_envs:
         compatible_envs = [
             e for e in ranked_envs
             if _is_env_compatible_with_mode(e, prod_mode) and _is_env_carrier_allowed_for_sku(e, prod_mode, c_prof)
         ]
+        if prod_mode == "object" and not compatible_envs and is_child_mini_bag_sku:
+            # 儿童迷你小包在资产库暂无专属 object 空镜时，安全回落复用日常室内/公园/街角 wearable 实景空镜（家长手持/台面静物）
+            child_fallback_envs = [
+                e for e in ranked_envs
+                if _is_env_compatible_with_mode(e, "wearable")
+                and not any(
+                    bad in f"{e.get('title') or ''} {e.get('env_prompt_cn') or ''} {e.get('space_type') or ''}"
+                    for bad in ("冰河", "雪山", "攀岩", "岩壁", "储物柜", "铁皮柜", "峡谷", "夜钓")
+                )
+            ] or [e for e in ranked_envs if _is_env_compatible_with_mode(e, "wearable")]
+            if child_fallback_envs:
+                compatible_envs = child_fallback_envs
         if prod_mode == "object" and not compatible_envs:
             if (c_prof or {}).get("carrier_mode") == "floor_only":
                 reason = f"当前视觉资产库暂无与商品【{cat_l3 or '地面器物'}】匹配的地面落地实景场景组，已拦截上桌错配，请补充地面落地场景后再执行编排"
@@ -3785,7 +4396,7 @@ def check_scene_admission(
             )
             return False, reason, ranked_envs
 
-    if use_visual_assets and prod_mode == "object" and cat_l3:
+    if use_visual_assets and prod_mode == "object" and cat_l3 and not is_child_mini_bag_sku:
         is_v7_pack = bool(bundle.get("is_v7_pack"))
         all_poses = [
             p for p in (bundle.get("poses") or [])
@@ -3858,8 +4469,12 @@ def _filter_poses_for_context(
     garment_profile: Optional[dict[str, Any]],
     cat_l3: str = "",
 ) -> list[dict[str, Any]]:
-    """极简通用 + 专品隔离动作过滤：跳过待调整隔离 -> 专品 cat_l3 硬隔离 -> 无背面锁 -> 怪姿与无支点防呆锁 -> 性别/年龄锁 -> 部位兼容 -> 座椅/拉链/地形锁。"""
-    pool = [p for p in poses if str(p.get("asset_status") or "active").lower() != "needs_adjust"]
+    """极简通用 + 专品隔离动作过滤：跳过待调整隔离/治理降权脏线稿 -> 专品 cat_l3 硬隔离 -> 无背面锁 -> 怪姿与无支点防呆锁 -> 性别/年龄锁 -> 部位兼容 -> 座椅/拉链/地形锁。"""
+    pool = [
+        p for p in poses
+        if str(p.get("asset_status") or "active").lower() != "needs_adjust"
+        and not bool(p.get("governance_demote"))
+    ]
     is_shoe_still = bool((garment_profile or {}).get("is_shoe_still"))
     if prod_mode == "object":
         c_prof = (garment_profile.get("carrier_profile") if isinstance(garment_profile, dict) else None) or _infer_object_carrier_profile(cat_l3, str((garment_profile or {}).get("sku_name_hint") or ""))
@@ -3885,6 +4500,17 @@ def _filter_poses_for_context(
     sane_pool = [p for p in pool if not _pose_has_ungrounded_or_weird_action(p, picked_env=picked_env)]
     if sane_pool:
         pool = sane_pool
+    # 过滤 FULL_BODY 中主体高度过低的截断残缺线稿（subject_height_ratio < 0.75）
+    clean_full_pool = [
+        p for p in pool
+        if not (
+            str(p.get("shot_scale") or "").upper() == "FULL_BODY"
+            and p.get("subject_height_ratio") is not None
+            and float(p.get("subject_height_ratio") or 0.0) < 0.75
+        )
+    ]
+    if clean_full_pool:
+        pool = clean_full_pool
 
     if effective_gender in ("男", "女"):
         pool = [p for p in pool if p.get("gender") in (effective_gender, "通用", "")]
@@ -3897,18 +4523,28 @@ def _filter_poses_for_context(
         if steady:
             pool = steady
 
-    # 极简 5 池跨类目通用映射：专项部位（头/手/鞋）有专用线稿时优先精准匹配，空缺时自动放宽到共享大池；
-    # upper_body 与 lower_body 直接打通全局 WEAR_FULL 全身池
-    if body_zone in ("headwear", "handwear", "footwear"):
+    # 极简 5 池跨类目通用映射：
+    # - footwear 必须合并鞋履低机位池(footwear/WEAR_FOOT)与全身露鞋池(WEAR_FULL/full_body)，避免全身/七分格被迫全抽脚部特写；
+    # - headwear/handwear 专项池有货优先，空缺自动放宽到共享大池；
+    # - upper_body 与 lower_body 打通全局 WEAR_FULL 全身池
+    if body_zone == "footwear":
+        zone_poses = [
+            p for p in pool
+            if (
+                p.get("body_zone") in ("footwear", "full_body")
+                or str(p.get("pose_pool") or "").upper() in ("WEAR_FOOT", "WEAR_FULL")
+            )
+            and not _pose_is_forbidden_for_zone(p, body_zone)
+        ]
+    elif body_zone in ("headwear", "handwear"):
         zone_poses = [
             p for p in pool
             if p.get("body_zone") == body_zone and not _pose_is_forbidden_for_zone(p, body_zone)
         ]
         if not zone_poses:
-            fallback_pools = {"WEAR_FULL", "WEAR_FOOT"} if body_zone == "footwear" else {"WEAR_UPPER", "WEAR_FULL"}
             zone_poses = [
                 p for p in pool
-                if str(p.get("pose_pool") or "").upper() in fallback_pools and not _pose_is_forbidden_for_zone(p, body_zone)
+                if str(p.get("pose_pool") or "").upper() in {"WEAR_UPPER", "WEAR_FULL"} and not _pose_is_forbidden_for_zone(p, body_zone)
             ]
     elif body_zone == "lower_body":
         zone_poses = [
@@ -4214,15 +4850,20 @@ def sample_four_views_from_group(
             )
             selected_indices = [start_idx]
             while len(selected_indices) < target_count:
+                remaining = [ci for ci in range(len(ordered)) if ci not in selected_indices]
+                if not remaining:
+                    break
+                min_env_use = min(int(env_counts.get(str(ordered[ci].get("asset_uid") or ""), 0)) for ci in remaining)
+                tier_remaining = [
+                    ci for ci in remaining if int(env_counts.get(str(ordered[ci].get("asset_uid") or ""), 0)) == min_env_use
+                ] or remaining
                 best_idx = -1
                 best_score = -1e9
-                for cand_i in range(len(ordered)):
-                    if cand_i in selected_indices:
-                        continue
+                for cand_i in tier_remaining:
                     min_dist = min(_dhash_hamming(hashes[cand_i], hashes[si]) for si in selected_indices)
                     uid_c = str(ordered[cand_i].get("asset_uid") or "")
                     used_c = int(env_counts.get(uid_c, 0))
-                    # 优先保持视觉差异（min_dist>=8），同时重度鼓励轮转大组内未被使用过的中间视角
+                    # 在同轮次最低使用集合中优先保持视觉差异（min_dist>=8）
                     dist_bonus = float(min_dist) + (18.0 if min_dist >= 8 else 0.0)
                     sc_c = dist_bonus - 8.0 * float(used_c)
                     if sc_c > best_score:
@@ -4325,18 +4966,62 @@ def _assign_env_views_to_shots(
     shot_scales: list[str],
     shot_pitches: Optional[list[str]] = None,
 ) -> list[Optional[dict[str, Any]]]:
-    """根据各镜头的动作景别、实测地面宽敞度(floor_y)与 pitch:* 俯仰角将同组空镜视角做无放回最优透视配对。"""
+    """根据各镜头的动作景别、实测地面宽敞度(floor_y)与 pitch:* 俯仰角将同组空镜视角做无放回最优透视配对；3 视角组凑 4 格时严格将复用空镜分配给 FULL_BODY（最远景）与 MACRO_DETAIL（3x 最近景微距），杜绝相近景别撞景。"""
     if not views_list:
         return [None] * len(shot_scales)
     pitches = list(shot_pitches) if shot_pitches is not None else [""] * len(shot_scales)
     if len(pitches) < len(shot_scales):
         pitches.extend([""] * (len(shot_scales) - len(pitches)))
-    has_scale_or_pitch = any(_extract_source_scale(v) or _extract_camera_pitch(v) for v in views_list)
+
+    # 提取按 asset_uid/file_path 去重后的唯一视角列表
+    unique_views: list[dict[str, Any]] = []
+    seen_env_keys: set[str] = set()
+    for v in views_list:
+        vk = str(v.get("asset_uid") or v.get("file_path") or "").strip()
+        if vk and vk in seen_env_keys:
+            continue
+        if vk:
+            seen_env_keys.add(vk)
+        unique_views.append(v)
+
+    has_scale_or_pitch = any(_extract_source_scale(v) or _extract_camera_pitch(v) for v in unique_views)
     has_wearable_full = any(str(sc).upper() in ("FULL_BODY", "SEATED_FULL", "LOW_ANGLE_SHOE") for sc in shot_scales)
-    has_real_env_files = HAS_PIL and HAS_NUMPY and len(views_list) >= 4 and all(
+    has_real_env_files = HAS_PIL and HAS_NUMPY and len(unique_views) >= 3 and all(
         Path(str(v.get("file_path") or "")).is_file() and Path(str(v.get("file_path") or "")).stat().st_size > 2048
-        for v in views_list
+        for v in unique_views
     )
+
+    def _view_score_for(v: dict[str, Any], tgt: str, tgt_p: str) -> tuple[float, int]:
+        sc = float(_env_view_scale_fit_score(v, tgt, target_pitch=tgt_p))
+        if has_wearable_full and has_real_env_files:
+            fy = _get_env_floor_y_norm(v)
+            if tgt in ("FULL_BODY", "SEATED_FULL", "LOW_ANGLE_SHOE"):
+                sc += (0.85 - fy) * 18.0
+            elif tgt in HEADLESS_SHOT_SCALES or tgt in ("CHEST_HALF", "HEAD_CLOSEUP"):
+                sc += (fy - 0.65) * 6.0
+        return (sc, -int(v.get("view_index") or 1))
+
+    # 3 视角空镜组凑 4 格防撞规则：3 个非微距格严格分 3 张不同空镜，复用张强制配对给 FULL_BODY（最远景）+ MACRO_DETAIL（3x 微距）
+    if len(shot_scales) == 4 and len(unique_views) == 3:
+        scales_u = [str(sc).upper() for sc in shot_scales]
+        macro_idx = next((i for i, sc in enumerate(scales_u) if sc in ("MACRO_DETAIL", "OBJ_MACRO", "HAND_DETAIL")), -1)
+        wide_idx = next((i for i, sc in enumerate(scales_u) if sc in ("FULL_BODY", "OBJ_HERO") and i != macro_idx), -1)
+        if wide_idx < 0:
+            wide_idx = next((i for i, sc in enumerate(scales_u) if sc in ("SEATED_FULL", "THREE_QUARTER") and i != macro_idx), -1)
+        if macro_idx >= 0 and wide_idx >= 0 and macro_idx != wide_idx:
+            assigned_3: list[Optional[dict[str, Any]]] = [None] * 4
+            rem_3 = list(unique_views)
+            non_macro_order = [wide_idx] + [i for i in range(4) if i not in (macro_idx, wide_idx)]
+            for idx_nm in non_macro_order:
+                tgt = scales_u[idx_nm]
+                tgt_p = pitches[idx_nm]
+                best = max(rem_3, key=lambda v: _view_score_for(v, tgt, tgt_p))
+                assigned_3[idx_nm] = dict(best)
+                rem_3.remove(best)
+            # 将 FULL_BODY（最远景）的那张空镜复分配给 MACRO_DETAIL（3x 最近景微距），保证 0 相近景别撞景
+            assigned_3[macro_idx] = dict(assigned_3[wide_idx]) if assigned_3[wide_idx] is not None else dict(unique_views[0])
+            return assigned_3
+
     if (not has_scale_or_pitch) and (not (has_wearable_full and has_real_env_files)):
         return [views_list[i % len(views_list)] for i in range(len(shot_scales))]
     assigned: list[Optional[dict[str, Any]]] = [None] * len(shot_scales)
@@ -4359,18 +5044,7 @@ def _assign_env_views_to_shots(
             remaining = list(views_list)
         tgt = str(shot_scales[idx]).upper()
         tgt_p = pitches[idx]
-
-        def _view_score(v: dict[str, Any]) -> tuple[float, int]:
-            sc = float(_env_view_scale_fit_score(v, tgt, target_pitch=tgt_p))
-            if has_wearable_full and has_real_env_files:
-                fy = _get_env_floor_y_norm(v)
-                if tgt in ("FULL_BODY", "SEATED_FULL", "LOW_ANGLE_SHOE"):
-                    sc += (0.85 - fy) * 18.0
-                elif tgt in HEADLESS_SHOT_SCALES or tgt in ("CHEST_HALF", "HEAD_CLOSEUP"):
-                    sc += (fy - 0.65) * 6.0
-            return (sc, -int(v.get("view_index") or 1))
-
-        best = max(remaining, key=_view_score)
+        best = max(remaining, key=lambda v: _view_score_for(v, tgt, tgt_p))
         assigned[idx] = best
         remaining.remove(best)
     return assigned
@@ -4447,6 +5121,7 @@ def select_poses_and_env(
     override_env_uid: str = "",
     disallow_seated: bool = False,
     sku_history: Optional[dict[str, Any]] = None,
+    randomize_order: bool = True,
 ) -> tuple[list[Optional[dict[str, Any]]], Optional[dict[str, Any]]]:
     """
     v4.0.0 先选景再定姿（支持同 SKU 多组零撞景/零撞动作 + 全空间地貌动态轮转）：
@@ -4491,6 +5166,7 @@ def select_poses_and_env(
     for rpu in (hist.get("rejected_pose_uids") or []):
         if str(rpu).strip():
             hist_pose_uids.add(str(rpu).strip())
+    in_flight_pose_uids = {str(x).strip() for x in (hist.get("in_flight_pose_uids") or []) if str(x).strip()}
     hist_family_counts: dict[str, int] = {
         str(k).strip().lower(): int(v) for k, v in (hist.get("used_pose_family_counts") or {}).items() if str(k).strip()
     }
@@ -4507,13 +5183,26 @@ def select_poses_and_env(
         if prod_mode == "object"
         else None
     )
+    is_child_mini_bag_sel = bool((garment_profile or {}).get("is_child_mini_bag"))
     if ov_uid:
         for e in all_envs:
-            if str(e.get("asset_uid") or "").strip() == ov_uid and _is_env_compatible_with_mode(e, prod_mode) and _is_env_carrier_allowed_for_sku(e, prod_mode, c_prof_sel):
+            if str(e.get("asset_uid") or "").strip() == ov_uid and (
+                (_is_env_compatible_with_mode(e, prod_mode) and _is_env_carrier_allowed_for_sku(e, prod_mode, c_prof_sel))
+                or (prod_mode == "object" and is_child_mini_bag_sel and _is_env_compatible_with_mode(e, "wearable"))
+            ):
                 picked_env = e
                 break
     mode_envs = [e for e in all_envs if _is_env_compatible_with_mode(e, prod_mode) and _is_env_carrier_allowed_for_sku(e, prod_mode, c_prof_sel)]
-    want_usage = "still" if prod_mode == "object" else "human"
+    if prod_mode == "object" and not mode_envs and is_child_mini_bag_sel:
+        mode_envs = [
+            e for e in all_envs
+            if _is_env_compatible_with_mode(e, "wearable")
+            and not any(
+                bad in f"{e.get('title') or ''} {e.get('env_prompt_cn') or ''} {e.get('space_type') or ''}"
+                for bad in ("冰河", "雪山", "攀岩", "岩壁", "储物柜", "铁皮柜", "峡谷", "夜钓")
+            )
+        ] or [e for e in all_envs if _is_env_compatible_with_mode(e, "wearable")]
+    want_usage = "still" if (prod_mode == "object" and not is_child_mini_bag_sel) else "human"
     usage_envs = [e for e in mode_envs if str(e.get("scene_usage") or want_usage).lower() == want_usage]
     if usage_envs:
         mode_envs = usage_envs
@@ -4524,7 +5213,7 @@ def select_poses_and_env(
                 e for e in mode_envs
                 if not (
                     str(e.get("season_tag") or "all_season").lower() == "spring_summer"
-                    and float(e.get("green_foliage_ratio") or 0.0) > 0.36
+                    or float(e.get("green_foliage_ratio") or 0.0) > 0.36
                 )
             ]
             if non_dense_summer:
@@ -4537,13 +5226,44 @@ def select_poses_and_env(
             outdoor_only = [e for e in mode_envs if str(e.get("space_env") or "outdoor").lower() == "outdoor"]
             if outdoor_only:
                 mode_envs = outdoor_only
+        elif garment_profile.get("prefer_indoor"):
+            indoor_only = [
+                e for e in mode_envs
+                if str(e.get("space_env") or ("indoor" if e.get("is_indoor") else "outdoor")).lower() == "indoor"
+            ]
+            if indoor_only:
+                mode_envs = indoor_only
+    if cat_l3:
+        strict_cat_ok = [
+            e for e in mode_envs
+            if (not bool(e.get("strict_cat_only")))
+            or _cat_l3_matches(e.get("cat_l3"), cat_l3)
+            or any(_cat_l3_matches(c, cat_l3) for c in (e.get("suitable_categories") or []))
+        ]
+        if strict_cat_ok:
+            mode_envs = strict_cat_ok
+    if prod_mode == "object" and c_prof_sel and (c_prof_sel.get("forbidden_sub_surfaces") or []):
+        forb_subs_sel = {str(x).strip().lower() for x in (c_prof_sel.get("forbidden_sub_surfaces") or []) if str(x).strip()}
+        safe_sub_envs = [
+            e for e in mode_envs
+            if not (
+                str(e.get("carrier_type") or "").strip().lower() == "tabletop"
+                and str(e.get("sub_surface") or _infer_env_sub_surface(e, str(e.get("space_env") or "indoor"), "tabletop")).strip().lower() in forb_subs_sel
+            )
+        ]
+        if safe_sub_envs:
+            mode_envs = safe_sub_envs
     cat_envs = [
         e for e in mode_envs
         if cat_l3 and (e.get("cat_l3") == cat_l3 or cat_l3 in (e.get("suitable_categories") or []))
     ]
     zone_envs = [e for e in mode_envs if body_zone in (e.get("suitable_zones") or [])]
     if prod_mode == "wearable":
-        env_pool = mode_envs or zone_envs or cat_envs
+        zone_compatible_envs = [
+            e for e in mode_envs
+            if not (e.get("suitable_zones") or []) or body_zone in (e.get("suitable_zones") or [])
+        ]
+        env_pool = zone_compatible_envs or mode_envs or zone_envs or cat_envs
     else:
         env_pool = cat_envs or zone_envs or mode_envs
     if picked_env is None and env_pool:
@@ -4591,37 +5311,90 @@ def select_poses_and_env(
                 rep_copy["_group_view_count"] = int(group_view_counts.get(gk, 1))
                 if group_has_seating.get(gk):
                     rep_copy["has_seating"] = True
+                base_sc_g, _ = score_env_for_sku(
+                    rep_copy, prod_mode, body_zone, cat_l3, garment_profile,
+                    env_mode=norm_env_mode, lighting_style=l_style,
+                )
+                rep_copy["_base_sku_score"] = float(base_sc_g)
                 cand_groups.append(rep_copy)
-            if hist_scene_groups:
-                unused_groups = [
-                    e for e in cand_groups
-                    if str(e.get("scene_group_id") or e.get("asset_uid") or "").strip() not in hist_scene_groups
-                ]
-                if unused_groups:
-                    cand_groups = unused_groups
+            qualified_groups = [e for e in cand_groups if float(e.get("_base_sku_score") or 0.0) >= 0.0]
+            if qualified_groups:
+                cand_groups = qualified_groups
+            # 强优先全新未使用场景组：只要存在 global_group_counts == 0 且不在同 SKU 历史/冷却列表的新景，100% 锁定在新景子池挑选
+            cooldown_all_set = set(raw_cooldown_groups)
+            brand_new_groups = [
+                e for e in cand_groups
+                if int(global_group_counts.get(str(e.get("scene_group_id") or e.get("asset_uid") or "").strip(), 0)) == 0
+                and str(e.get("scene_group_id") or e.get("asset_uid") or "").strip() not in hist_scene_groups
+                and str(e.get("scene_group_id") or e.get("asset_uid") or "").strip() not in cooldown_all_set
+            ]
+            if brand_new_groups:
+                cand_groups = brand_new_groups
+            else:
+                if hist_scene_groups:
+                    unused_groups = [
+                        e for e in cand_groups
+                        if str(e.get("scene_group_id") or e.get("asset_uid") or "").strip() not in hist_scene_groups
+                    ]
+                    if unused_groups:
+                        cand_groups = unused_groups
+
+                if cand_groups:
+                    # 严格全轮询：所有合法可用场景组先各自用完第 k 轮，才进入第 k+1 轮
+                    min_group_use = min(
+                        int(global_group_counts.get(str(e.get("scene_group_id") or e.get("asset_uid") or "").strip(), 0))
+                        for e in cand_groups
+                    )
+                    cand_groups = [
+                        e for e in cand_groups
+                        if int(global_group_counts.get(str(e.get("scene_group_id") or e.get("asset_uid") or "").strip(), 0)) == min_group_use
+                    ] or cand_groups
 
             cooldown_limit = max(6, min(12, int(len(cand_groups) * 0.3))) if len(cand_groups) > 6 else max(1, len(cand_groups) - 1)
             cooldown_set = set(raw_cooldown_groups[:cooldown_limit]) if len(cand_groups) > 2 else set()
+            # 收集历史与冷却组的首图 dHash，防止异号同图（dHash<=6）连撞
+            group_dhash_map: dict[str, str] = {}
+            for e in all_envs:
+                gk_dh = str(e.get("scene_group_id") or e.get("asset_uid") or "").strip()
+                dh_v = str(e.get("dhash") or "").strip()
+                if gk_dh and dh_v and gk_dh not in group_dhash_map:
+                    group_dhash_map[gk_dh] = dh_v
+            blocked_dhashes = [
+                group_dhash_map[gid_b]
+                for gid_b in (hist_scene_groups | cooldown_set)
+                if gid_b in group_dhash_map and group_dhash_map[gid_b]
+            ]
+
+            distinct_space_types = {_infer_env_space_type(e) for e in cand_groups}
+            min_st_use = min((int(global_space_counts.get(st_k, 0)) for st_k in distinct_space_types), default=0)
+            distinct_vibes = sorted({str(e.get("style_vibe") or "").strip().lower() for e in cand_groups if str(e.get("style_vibe") or "").strip()})
+            preferred_vibe = distinct_vibes[(int(seed_int or 0) + int(slot_idx or 0) * 7) % len(distinct_vibes)] if len(distinct_vibes) >= 2 else ""
 
             scored_groups: list[tuple[float, dict[str, Any]]] = []
             for e in cand_groups:
                 gid = str(e.get("scene_group_id") or e.get("asset_uid") or "").strip()
-                base_sc, _ = score_env_for_sku(
+                base_sc = float(e["_base_sku_score"]) if "_base_sku_score" in e else score_env_for_sku(
                     e, prod_mode, body_zone, cat_l3, garment_profile,
                     env_mode=norm_env_mode, lighting_style=l_style,
-                )
+                )[0]
                 st = _infer_env_space_type(e)
                 lt = str(e.get("lighting_tag") or "").strip().lower()
+                sv = str(e.get("style_vibe") or "").strip().lower()
                 g_cnt = int(global_group_counts.get(gid, 0))
                 g_7d = int(global_group_recent_7d.get(gid, 0))
-                view_bonus = 3.0 if int(e.get("_group_view_count") or 1) >= 4 else 0.0
+                # 优先 4+ 视角完整空镜组（仍以 brand_new_groups 未用新景为第一优先级）
+                view_bonus = 4.0 if int(e.get("_group_view_count") or 1) >= 4 else 0.0
                 cold_start_bonus = 25.0 if g_cnt == 0 else 0.0
+                space_explore_bonus = 8.0 if (len(distinct_space_types) >= 2 and int(global_space_counts.get(st, 0)) == min_st_use) else 0.0
+                vibe_rotate_bonus = 6.0 if (preferred_vibe and sv == preferred_vibe) else 0.0
                 cooldown_pen = 28.0 if gid in cooldown_set else 0.0
+                e_dh = str(e.get("dhash") or group_dhash_map.get(gid) or "").strip()
+                dhash_cluster_pen = 45.0 if (e_dh and any(_dhash_hamming(e_dh, bdh) <= 6 for bdh in blocked_dhashes)) else 0.0
                 seating_bonus = (
-                    10.0
+                    6.0
                     if (
                         prod_mode == "wearable"
-                        and body_zone in ("upper_body", "lower_body", "footwear")
+                        and body_zone in ("upper_body", "lower_body", "footwear", "bag")
                         and bool(e.get("has_seating"))
                         and slot_idx == 2
                     )
@@ -4631,14 +5404,17 @@ def select_poses_and_env(
                 rej_cnt = int(e.get("reject_count") or 0)
                 quality_adj = 1.5 * min(pass_cnt, 5) - 8.0 * rej_cnt
                 div_penalty = 18.0 * hist_space_counts.get(st, 0) + 10.0 * hist_light_counts.get(lt, 0)
-                global_penalty = 16.0 * g_cnt + 10.0 * g_7d + 4.0 * global_space_counts.get(st, 0)
+                global_penalty = 16.0 * g_cnt + 10.0 * g_7d + 10.0 * global_space_counts.get(st, 0)
                 adj_sc = (
                     float(base_sc)
                     + view_bonus
                     + cold_start_bonus
+                    + space_explore_bonus
+                    + vibe_rotate_bonus
                     + seating_bonus
                     + quality_adj
                     - cooldown_pen
+                    - dhash_cluster_pen
                     - div_penalty
                     - global_penalty
                 )
@@ -4652,7 +5428,24 @@ def select_poses_and_env(
                 )
             )
             best_sc = scored_groups[0][0]
-            top_diverse = [e for sc, e in scored_groups if sc >= best_sc - 8.0][:8]
+            if len(cand_groups) > 12:
+                # 大库多样化打散：在分数窗口内按 (space_type, style_vibe) 配额收集，避免单一空间垄断前排
+                top_diverse: list[dict[str, Any]] = []
+                st_bucket_cnt: dict[str, int] = {}
+                for sc, e in scored_groups:
+                    if sc < best_sc - 18.0:
+                        break
+                    bk = f"{_infer_env_space_type(e)}|{str(e.get('style_vibe') or '').strip().lower()}"
+                    if st_bucket_cnt.get(bk, 0) >= 4:
+                        continue
+                    st_bucket_cnt[bk] = st_bucket_cnt.get(bk, 0) + 1
+                    top_diverse.append(e)
+                    if len(top_diverse) >= 40:
+                        break
+                if not top_diverse:
+                    top_diverse = [e for sc, e in scored_groups if sc >= best_sc - 18.0][:32]
+            else:
+                top_diverse = [e for sc, e in scored_groups if sc >= best_sc - 14.0][:32]
             top_diverse.sort(
                 key=lambda e: hashlib.sha1(
                     f"pick-env:{seed_int}:{slot_idx}:{str(e.get('scene_group_id') or e.get('asset_uid') or '')}".encode("utf-8")
@@ -4669,9 +5462,29 @@ def select_poses_and_env(
         uid = str(chosen_p.get("asset_uid") or "").strip()
         if uid:
             used_u.add(uid)
+            global_pose_counts[uid] = int(global_pose_counts.get(uid, 0)) + 1
         fp = str(chosen_p.get("file_path") or "").strip()
         if fp:
             used_p.add(fp)
+
+    def _narrow_pose_round_robin(cands_in: list[dict[str, Any]], avoided_families: Optional[set[str]] = None) -> list[dict[str, Any]]:
+        if not cands_in:
+            return cands_in
+        no_pitch_clash = [
+            p for p in cands_in
+            if not (
+                (env_cam_h == "top_flatlay" and str(p.get("camera_height_mode") or "").strip().lower() == "ground_low")
+                or (env_cam_h == "ground_low" and str(p.get("camera_height_mode") or "").strip().lower() == "top_flatlay")
+            )
+        ] or cands_in
+        no_hist = [p for p in no_pitch_clash if str(p.get("asset_uid") or "") not in hist_pose_uids] or no_pitch_clash
+        no_in_flight = [p for p in no_hist if str(p.get("asset_uid") or "") not in in_flight_pose_uids] or no_hist
+        min_pose_use = min(int(global_pose_counts.get(str(p.get("asset_uid") or ""), 0)) for p in no_in_flight)
+        min_tier_pool = [
+            p for p in no_in_flight if int(global_pose_counts.get(str(p.get("asset_uid") or ""), 0)) == min_pose_use
+        ] or no_in_flight
+        # 放宽动作家族硬互斥为评分软扣分，防止前几镜耗尽大池后把第 3/4 镜逼入仅 42 张的 step_climb 小池
+        return min_tier_pool
 
     picked_gid = str((picked_env or {}).get("scene_group_id") or (picked_env or {}).get("asset_uid") or "").strip()
     env_cam_h = str((picked_env or {}).get("camera_height_mode") or "").strip().lower()
@@ -4709,7 +5522,7 @@ def select_poses_and_env(
             p for p in obj_poses_car
             if _pose_matches_object_cat(p, cat_l3, is_v7_pack=is_v7_p, target_shape_archetype=t_shape, allow_shape_fallback=True)
         ]
-        shot_specs = resolve_body_zone_shot_specs("object", slot_idx, env_has_seating=False)
+        shot_specs = resolve_body_zone_shot_specs("object", slot_idx, env_has_seating=False, seed_int=seed_int)
         if obj_poses:
             used_uids: set[str] = set()
             used_paths: set[str] = set()
@@ -4720,6 +5533,7 @@ def select_poses_and_env(
                 ]
                 if not cands:
                     cands = [p for p in obj_poses if str(p.get("asset_uid") or "") not in used_uids] or obj_poses
+                cands = _narrow_pose_round_robin(cands)
                 target_sc = str(sh.get("shot_scale") or "").upper()
                 pref_scales = list(sh.get("preferred_scales") or [])
                 scored_obj: list[tuple[float, dict[str, Any]]] = []
@@ -4794,7 +5608,13 @@ def select_poses_and_env(
                 return True
             return p.get("age_group") in (target_age_group, "all", "")
 
-        shot_specs = resolve_body_zone_shot_specs(body_zone, slot_idx, env_has_seating=env_has_seating)
+        shot_specs = resolve_body_zone_shot_specs(
+            body_zone,
+            slot_idx,
+            env_has_seating=env_has_seating,
+            seed_int=seed_int,
+            randomize_order=randomize_order,
+        )
         if zone_poses:
             used_uids: set[str] = set()
             used_paths: set[str] = set()
@@ -4821,6 +5641,20 @@ def select_poses_and_env(
                     ]
                     if headed_pool:
                         slot_base_pool = headed_pool
+                if target_sc == "FULL_BODY":
+                    full_compatible = [
+                        p for p in slot_base_pool
+                        if str(p.get("shot_scale") or "").upper() not in ("CHEST_HALF", "HEAD_CLOSEUP", "MACRO_DETAIL", "HAND_DETAIL")
+                    ]
+                    if full_compatible:
+                        slot_base_pool = full_compatible
+                if body_zone == "footwear" and target_sc == "LOW_ANGLE_SHOE":
+                    shoe_low_pool = [
+                        p for p in slot_base_pool
+                        if str(p.get("shot_scale") or "").upper() == "LOW_ANGLE_SHOE" or p.get("body_zone") == "footwear"
+                    ]
+                    if shoe_low_pool:
+                        slot_base_pool = shoe_low_pool
                 cands = [
                     p for p in slot_base_pool
                     if str(p.get("asset_uid") or "") not in used_uids and _pose_path_unused(p, used_paths)
@@ -4836,6 +5670,7 @@ def select_poses_and_env(
                         cands = non_shoe_cands
                 if not cands:
                     cands = [p for p in slot_base_pool if str(p.get("asset_uid") or "") not in used_uids] or slot_base_pool
+                cands = _narrow_pose_round_robin(cands, post_used_families)
 
                 shot1_pitch = _extract_camera_pitch(picked_poses[0]) if (i > 0 and picked_poses and picked_poses[0] is not None) else ""
                 scored_poses: list[tuple[float, dict[str, Any]]] = []
@@ -4907,10 +5742,14 @@ def select_poses_and_env(
                     if g_cnt == 0:
                         sc_val += 25.0
                     sc_val -= 14.0 * g_cnt + 9.0 * g_7d + 24.0 * pair_cnt
+                    if body_zone == "footwear" and target_sc == "THREE_QUARTER" and (
+                        pf in ("seated_chill", "lean_rest", "touch_garment") or psc == "SEATED_FULL"
+                    ):
+                        sc_val += 10.0
                     if uid in hist_pose_uids:
                         sc_val -= 60.0
                     if pf in post_used_families:
-                        sc_val -= 35.0
+                        sc_val -= 32.0
                     sc_val -= 10.0 * int(hist_family_counts.get(pf, 0))
                     sc_val += 1.5 * min(int(p.get("pass_count") or 0), 5) - 6.0 * int(p.get("reject_count") or 0)
                     scored_poses.append((sc_val, p))
@@ -5146,6 +5985,8 @@ def resolve_zone_color_rule(color_rule: dict[str, Any], body_zone: str, color_bu
             resolved[key] = z_override[key]
         elif key not in resolved:
             resolved[key] = ""
+        if key.endswith("_desc") and isinstance(resolved.get(key), str):
+            resolved[key] = _neutralize_legacy_outdoor_rule_text(resolved[key])
 
     resolved["active_body_zone"] = body_zone
     if not str(resolved.get("bucket") or "").strip():
@@ -5195,47 +6036,58 @@ def _build_zone_outfit_clause(
     color_rule: dict[str, Any],
     seed_int: int = 0,
     slot_idx: int = 0,
+    effective_gender: str = "",
 ) -> str:
-    """按售卖部位生成不抢主品的确定性单色单款陪衬穿搭（4图全程零换色换款）。"""
+    """按售卖部位生成反穿帮与防串色约束（不锁死具体穿搭单品，由模型按商品与实景自由搭配日常私服）。"""
     lock = lambda v: _lock_deterministic_companion_text(str(v or ""), seed_int, slot_idx)
+    tone_hints = "、".join(
+        x for x in (
+            lock(color_rule.get("outerwear_desc")),
+            lock(color_rule.get("secondary_garment_desc")),
+        )
+        if x
+    )
+    tone_note = f"整体可参考{tone_hints}等低饱和日常邻近色（" if tone_hints else "整体"
     if body_zone == "object":
         return (
-            f"陈列台面与背景协调：台面选用{lock(color_rule.get('secondary_garment_desc') or '干净浅木纹桌面')}（{color_rule.get('secondary_garment_hex') or '#8B8D8B'}），"
-            f"背景色调接近 {color_rule.get('background_hex') or '#C8C6C0'}（{lock(color_rule.get('background_desc') or '')}），绝不堆砌无关杂物。"
+            f"陈列台面与背景协调：台面选用{lock(color_rule.get('secondary_garment_desc') or '干净浅木纹或自然路面')}，"
+            f"背景与环境自然融合，绝不堆砌无关杂物。"
+        )
+    if body_zone == "bag":
+        return (
+            f"箱包专属私服边界（{tone_note}不限定具体款式，根据 @图1 包款调性与所处实景自由搭配日常素净私服，4图全程穿同一套不换款）："
+            f"陪伴私服必须为纯素面低饱和无标单品，严禁把 @图1 包体的拼色区块、品牌 Logo 或字母图案克隆印到模特上衣或外套胸口。"
         )
     if body_zone == "headwear":
         return (
-            f"配饰专属确定性中性陪衬穿搭（4图全程穿同一套不换款，绝对不抢头部主品帽子风头）："
-            f"外套穿{lock(color_rule.get('outerwear_desc'))}（{color_rule.get('outerwear_hex')}），"
-            f"内搭{lock(color_rule.get('inner_layer_desc'))}（{color_rule.get('inner_layer_hex')}），"
-            f"下装{lock(color_rule.get('secondary_garment_desc'))}（{color_rule.get('secondary_garment_hex')}），全部无商标无印花。"
+            f"帽饰专属私服边界（{tone_note}不限定具体款式，按所处场景自然搭配日常无标私服，4图全程一致）："
+            f"绝对不遮挡头部主品帽子，肩线与领口干净利落。"
         )
     if body_zone == "handwear":
         return (
-            f"手部配饰专属确定性中性陪衬穿搭（4图全程穿同一套不换款，突出手套与腕口）："
-            f"上身外穿{lock(color_rule.get('outerwear_desc'))}（{color_rule.get('outerwear_hex')}，袖口利落露出手套腕口），"
-            f"内搭{lock(color_rule.get('inner_layer_desc'))}（{color_rule.get('inner_layer_hex')}），"
-            f"下装{lock(color_rule.get('secondary_garment_desc'))}（{color_rule.get('secondary_garment_hex')}），严禁双手插兜。"
+            f"手部配饰专属私服边界（{tone_note}不限定具体款式，按场景自然搭配无标日常私服，4图全程一致）："
+            f"袖口利落露出手套与腕口，严禁双手插兜。"
         )
     if body_zone == "lower_body":
+        is_male = str(effective_gender or "").strip() in ("男", "male", "M")
+        top_rule = (
+            "男款上装选用常规合身休闲T恤、卫衣或外套（自然至胯骨以上或轻微塞衣角以清晰露出裤腰与版型，严禁穿女式露脐超短上衣或露肚皮）"
+            if is_male
+            else "上装自然搭配合身日常素面单品（利落露出裤腰与裤型线条，不长过胯部遮挡主品）"
+        )
         return (
-            f"下装裤型专属确定性陪衬穿搭（4图全程穿同一套不换款，完整露腰线不遮裤型）："
-            f"上身搭短款无标{lock(color_rule.get('outerwear_desc'))}（{color_rule.get('outerwear_hex')}）配{lock(color_rule.get('inner_layer_desc'))}（{color_rule.get('inner_layer_hex')}），"
-            f"脚穿{lock(color_rule.get('footwear_desc'))}（{color_rule.get('footwear_hex')}）锚定裤脚。"
+            f"下装裤型专属私服边界（{tone_note}不限定具体款式，按商品调性与场景季节自由搭配，4图全程同一套不换款）："
+            f"{top_rule}，搭配舒适日常鞋款，无醒目大标。"
         )
     if body_zone == "footwear":
         return (
-            f"鞋履专属确定性陪衬穿搭（4图全程穿同一套不换款，利落露踝/鞋面不遮鞋身）："
-            f"上装穿{lock(color_rule.get('outerwear_desc'))}（{color_rule.get('outerwear_hex')}）配{lock(color_rule.get('inner_layer_desc'))}（{color_rule.get('inner_layer_hex')}），"
-            f"裤装穿{lock(color_rule.get('secondary_garment_desc'))}（{color_rule.get('secondary_garment_hex')}，裤脚自然齐踝不盖鞋面），"
-            f"袜口选用{lock(color_rule.get('footwear_desc'))}（{color_rule.get('footwear_hex')}）。"
+            f"鞋履专属私服边界（{tone_note}不限定具体款式，按鞋款调性与季节由模型自由搭配日常素净私服，4图全程同一套不换款）："
+            f"上装与裤装/裙装自然和谐、清爽利落不拖地遮盖鞋面与鞋型，无喧宾夺主大商标。"
         )
     # upper_body
     return (
-        f"上装专属确定性低饱和陪衬穿搭（4图全程穿同一套下装鞋袜不换款，严禁叠穿其他外套覆盖主品上衣）："
-        f"内搭{lock(color_rule.get('inner_layer_desc'))}（{color_rule.get('inner_layer_hex')}），"
-        f"下装{lock(color_rule.get('secondary_garment_desc'))}（{color_rule.get('secondary_garment_hex')}），"
-        f"鞋履{lock(color_rule.get('footwear_desc'))}（{color_rule.get('footwear_hex')}）。"
+        f"上装专属私服边界（{tone_note}不限定具体款式，按主品风格与季节自由搭配日常素净下装与鞋履，4图全程同一套不换款）："
+        f"严禁在主品外再叠穿其他外套遮挡主品，下装与鞋履均无醒目大商标。"
     )
 
 
@@ -5352,21 +6204,33 @@ def _build_persona_accessory_clause(persona: dict[str, Any], body_zone: str, all
     return f"配饰仅用{acc or '无'}"
 
 
-def _format_camera_and_lighting_text(cam_rule: dict[str, Any], light_rule: dict[str, Any], env_ord_ref: str = "") -> str:
+def _format_camera_and_lighting_text(
+    cam_rule: dict[str, Any],
+    light_rule: dict[str, Any],
+    env_ord_ref: str = "",
+    *,
+    is_indoor: bool = False,
+) -> str:
     cam_title = _clean_corpus_meta_noise(str(cam_rule.get("title") or cam_rule.get("id") or "原生手持机位")) or "原生手持机位"
     cam_dev = _clean_corpus_meta_noise(str(cam_rule.get("device") or cam_rule.get("focal_length") or "iPhone 24mm–28mm 原生手持直拍")) or "iPhone 24mm–28mm 原生手持直拍"
     cam_angle = str(cam_rule.get("angle") or "").strip()
     cam_dof = str(cam_rule.get("dof") or "真实手机物理深景深").strip()
-    cam_frame = str(cam_rule.get("framing_rule") or cam_rule.get("composition_rule") or "").strip()
+    cam_frame = _neutralize_legacy_outdoor_rule_text(
+        str(cam_rule.get("framing_rule") or cam_rule.get("composition_rule") or "").strip(),
+        is_indoor=is_indoor,
+    )
     cam_parts = [f"{cam_title}（{cam_dev}"]
     if cam_angle:
         cam_parts.append(cam_angle)
     cam_parts.append(cam_dof)
     if cam_frame:
         cam_parts.append(cam_frame)
-    cam_str = _sanitize_realism_rule_text("，".join(cam_parts) + "）", env_ord_ref=env_ord_ref)
+    cam_str = _neutralize_legacy_outdoor_rule_text(
+        _sanitize_realism_rule_text("，".join(cam_parts) + "）", env_ord_ref=env_ord_ref),
+        is_indoor=is_indoor,
+    )
 
-    l_title = _clean_corpus_meta_noise(str(light_rule.get("title") or light_rule.get("id") or "户外自然天光")) or "户外自然天光"
+    l_title = _clean_corpus_meta_noise(str(light_rule.get("title") or light_rule.get("id") or ("室内柔和自然窗光" if is_indoor else "户外自然天光"))) or ("室内柔和自然窗光" if is_indoor else "户外自然天光")
     l_temp = str(light_rule.get("color_temp") or "").strip()
     l_dir = str(light_rule.get("light_direction") or light_rule.get("light") or "").strip()
     l_shadow = str(light_rule.get("shadow_quality") or light_rule.get("exposure_rule") or "").strip()
@@ -5379,7 +6243,10 @@ def _format_camera_and_lighting_text(cam_rule: dict[str, Any], light_rule: dict[
         l_parts.append(l_shadow)
     if l_color:
         l_parts.append(l_color)
-    light_str = _sanitize_realism_rule_text("，".join(l_parts), env_ord_ref=env_ord_ref)
+    light_str = _neutralize_legacy_outdoor_rule_text(
+        _sanitize_realism_rule_text("，".join(l_parts), env_ord_ref=env_ord_ref),
+        is_indoor=is_indoor,
+    )
     return f"机位焦段规则（纯文本控制）：{cam_str}；光影色温规则（纯文本锁空镜一致性）：{light_str}。"
 
 
@@ -5428,75 +6295,499 @@ def _sanitize_zip_and_seat_text(
     return s
 
 
+_LIVELY_EXPRESSION_GROUPS: dict[str, tuple[str, ...]] = {
+    "warm_smile": (
+        "像被朋友轻唤名字般自然回头看镜头，眉眼弯弯带淡淡浅笑，亲切鲜活",
+        "迎着侧方自然光轻扬嘴角柔和微笑，眼神放松明亮不僵硬",
+        "微侧转头展露松弛浅笑，嘴角轻扬自然充满日常好心情",
+        "自然抬手轻撩耳侧发丝斜侧浅笑，眉眼舒展松弛生动",
+    ),
+    "candid_motion": (
+        "边走边轻松偏头望向侧前方街景，发丝微动神态自在轻快",
+        "停步微倚或落座时随性望向远景，呼吸舒展嘴角带若有似无的轻松笑意",
+        "侧身微仰抬头感受周边光线氛围，神情通透自然像朋友随手连拍",
+    ),
+    "focused_interact": (
+        "微微低头专注轻理衣领、包带或鞋履细节，侧颜线条柔和松弛",
+        "迈步中自然低眸看向前方路面，步伐轻快神情从容不刻意看镜头",
+        "轻瞥身侧景物同时手部自然轻触单品细节，抓拍生活感十足",
+    ),
+}
+
+
+def _allocate_post_expression_slots(seed_int: int, slot_idx: int, count: int = 4) -> list[str]:
+    """为单篇四宫格无放回分配明显区分的鲜活微表情与视线落点（至少1格轻松笑意、1格动态抓拍、1格低眸微互动）。"""
+    rng = random.Random(int(seed_int or 0) * 131 + int(slot_idx or 0) * 977 + 20261209)
+    picked: list[str] = []
+    for grp_key in ("warm_smile", "candid_motion", "focused_interact"):
+        picked.append(rng.choice(_LIVELY_EXPRESSION_GROUPS[grp_key]))
+    remaining = [
+        e
+        for grp in _LIVELY_EXPRESSION_GROUPS.values()
+        for e in grp
+        if e not in picked
+    ]
+    rng.shuffle(remaining)
+    while len(picked) < max(count, 4) and remaining:
+        picked.append(remaining.pop())
+    rng.shuffle(picked)
+    return picked[: max(count, 4)]
+
+
+def _allocate_post_orientation_slots(seed_int: int, slot_idx: int, env_has_seating: bool = True) -> list[str]:
+    """为单篇四宫格分配互斥的身体朝向与动态基调，彻底消除连着几格重复站走。"""
+    rng = random.Random(int(seed_int or 0) * 257 + int(slot_idx or 0) * 613 + 20261211)
+    cands = [
+        "正面微斜轻快漫步",
+        "侧身45°回眸微倚墙面或廊柱",
+        "依托实景台阶松弛落座歇脚" if env_has_seating else "侧前方大步跨步转身抓拍",
+        "微转侧身停步自然手部微互动",
+    ]
+    rng.shuffle(cands)
+    return cands
+
+
 def _custom_action_fallback(
     body_zone: str,
     sub_style: str,
     shot_idx: int,
     env_has_seating: bool,
+    *,
+    effective_scale: str = "",
+    seed_int: int = 0,
+    slot_idx: int = 0,
+    used_actions: Optional[set[str]] = None,
+    orientation_cue: str = "",
+    no_zipper: bool = False,
 ) -> str:
-    """当资产库未提供具体手部动作词时，按部位×服饰细类生成精准、不重复复读的手部与体态微交互。"""
+    """按实际 effective_scale × body_zone × sub_style 从多条具象生活动作池无放回抽样，彻底解除与固定格位 shot_idx 的错位绑定。"""
+    sc = str(effective_scale or "").strip().upper()
+    if not sc:
+        if body_zone == "object":
+            sc = {1: "OBJ_HERO", 2: "OBJ_HAND", 3: "OBJ_SIDE45", 4: "OBJ_MACRO"}.get(shot_idx, "OBJ_HERO")
+        else:
+            sc = {1: "FULL_BODY", 2: "CHEST_HALF", 3: "THREE_QUARTER", 4: "MACRO_DETAIL"}.get(shot_idx, "FULL_BODY")
+
+    def _pick_from(cands: list[str]) -> str:
+        filtered = [c for c in cands if c]
+        if not env_has_seating:
+            no_seat = [c for c in filtered if not any(k in c for k in ("落座", "轻坐", "坐姿", "长椅", "台阶坐", "膝旁"))]
+            if no_seat:
+                filtered = no_seat
+        if no_zipper:
+            filtered = [_sanitize_zip_and_seat_text(c, True, env_has_seating, env_has_seating) for c in filtered]
+        if used_actions is not None:
+            fresh = [c for c in filtered if c not in used_actions]
+            if fresh:
+                filtered = fresh
+        if not filtered:
+            return "自然松弛生活抓拍"
+        rng = random.Random(int(seed_int or 0) * 419 + int(slot_idx or 0) * 823 + int(shot_idx or 1) * 97 + hash(sc) % 997)
+        chosen = filtered[rng.randrange(len(filtered))]
+        if used_actions is not None:
+            used_actions.add(chosen)
+        if (
+            orientation_cue
+            and body_zone != "object"
+            and sc in ("FULL_BODY", "THREE_QUARTER", "SEATED_FULL", "CHEST_HALF")
+            and orientation_cue[:4] not in chosen
+            and not any(k in chosen for k in ("落座", "轻坐", "倚靠", "贴地", "微距"))
+        ):
+            chosen = f"{orientation_cue}，{chosen}"
+        return chosen
+
+    if body_zone == "object":
+        obj_pools: dict[str, list[str]] = {
+            "OBJ_HERO": [
+                "商品端正摆放在干净实景台面或户外木桌中心，周边留白自然通透展现完整造型比例",
+                "静物主视角微斜放置于真实生活台面，利用自然侧光勾勒立体轮廓与表面质感",
+                "日常真实场景桌面或浅石台开箱主视角摆放，背景柔和自然显真实尺寸",
+            ],
+            "OBJ_HAND": [
+                "成年人单手自然握持或拎提近景实测，指尖放松不遮挡商品核心外观与文字",
+                "单手轻托展示真实握持比例与便携尺寸，另一侧自然虚化融入生活背景",
+                "成人手持贴近实拍开关/背带/主体交互手感，手部比例真实自然",
+            ],
+            "OBJ_SIDE45": [
+                "45°侧角放置或自然倚靠展示侧面厚度、接口、背带与立体廓形",
+                "斜侧俯拍角度呈现主体轮廓层次、侧面结构与日常收纳状态",
+                "微斜侧身陈列展示边缘走线、卡扣或侧部功能结构",
+            ],
+            "OBJ_MACRO": [
+                "超近微距聚焦核心按键、表面肌理纹路、走线与五金工艺细节",
+                "大光圈局部特写凸显表面材质颗粒感、接缝做工与细节质感",
+                "贴近微距清晰呈现表面压纹、拉链齿纹或核心功能结构工艺",
+            ],
+        }
+        return _pick_from(obj_pools.get(sc, obj_pools["OBJ_HERO"]))
+
+    if body_zone == "bag":
+        if sub_style == "casual_commute_bag":
+            pools = {
+                "FULL_BODY": [
+                    "随性单肩轻挎包袋边走边自然摆臂，展现全身轻盈比例与日常通勤松弛感",
+                    "侧身斜挎包袋在街角或室内步履轻快停步回望，包身自然垂落腰侧轮廓饱满",
+                    "一手轻拎包柄随步伐轻晃前行，另一手自然放松，全身穿搭干净利落",
+                    "微斜倚靠墙面或窗边轻松站立，单肩轻挂包袋展示自然垂坠感",
+                ],
+                "SEATED_FULL": [
+                    "在实景台阶或木椅旁松弛落座歇脚，包袋自然置于膝旁或身侧展现立挺廓形",
+                    "侧身轻坐休整，单手轻搭包面感受柔软皮质与日常容积",
+                    "倚靠阶面微侧落座，包带自然垂放身侧松弛自在",
+                ],
+                "THREE_QUARTER": [
+                    "七分身微转侧身，单手自然轻搭包带肩部或轻托包底展示实用尺寸",
+                    "轻快前行中微侧回眸，包袋自然贴合腰胯呈现优雅线条与色彩质感",
+                    "一手轻挽包柄置于身前侧方，自然松弛站姿凸显包身结构与五金光泽",
+                    "停步单手轻拨包扣或整理肩带，七分身展现随性日常氛围",
+                ],
+                "CHEST_HALF": [
+                    "半身转体近景，单手轻扶肩带顺滑位置并自然展露包面肌理与五金细节",
+                    "胸腰半身抓拍，双手自然轻托或轻拉包口拉链展示柔软包型",
+                    "微侧半身轻松停步，一手轻搭包身侧面展现细腻纹路与压印文字",
+                ],
+                "MACRO_DETAIL": [
+                    "贴近局部特写：手指自然轻触包面皮质纹理、拉链五金与压纹走线（仅拍手部与包身）",
+                    "大光圈局部微距聚焦肩带调节扣、缝线针脚与包身材质颗粒感（仅拍手部与包体）",
+                    "近摄特写手指轻拉顺滑拉链与金属扣具细节（仅拍包身局部）",
+                ],
+            }
+        else:
+            pools = {
+                "FULL_BODY": [
+                    "自然步履前行抓拍，双肩/单肩舒适背负展示挺括容量与整体背负比例",
+                    "侧身驻足整理行装姿态，展示包体立体侧面轮廓与贴合背负线条",
+                    "微斜迈步向前抓拍，包身随自然动作稳固贴合不塌陷",
+                ],
+                "SEATED_FULL": [
+                    "在实景台阶或休息区自然落座，包袋稳立身旁展示立挺廓形与实用隔层",
+                    "靠坐休整时单手轻搭包侧，展示防泼水织物与侧袋结构",
+                    "轻坐阶面自然放松，包具置于一侧突出真实容量比例",
+                ],
+                "THREE_QUARTER": [
+                    "七分身微侧转身，单手轻扣胸前调节带或微调加宽肩带长度",
+                    "半侧迈步抓拍，清晰展露包身织带、侧袋与挺括立体剪裁",
+                    "单手轻提顶部提手侧身展示包体自重轻盈感与日常实用度",
+                ],
+                "CHEST_HALF": [
+                    "半身近景单手自然轻扶减压肩带，清晰展现面料织纹与织带五金",
+                    "胸腰半身侧转，手部微调肩带卡扣呈现细节质感",
+                    "近景轻托包侧拉链袋展示利落收纳结构",
+                ],
+                "MACRO_DETAIL": [
+                    "贴近局部微距：聚焦防泼水织纹、顺滑拉链五金、扣具与走线工艺（仅拍手部与包体）",
+                    "大光圈微距呈现高密度织物纹理、压胶走线与加厚提手细节（仅拍包身局部）",
+                    "指尖轻拨插扣与外挂织带近摄特写（仅拍包体局部）",
+                ],
+            }
+        return _pick_from(pools.get(sc, pools["THREE_QUARTER"]))
+
+    if body_zone == "lower_body":
+        if sub_style == "yoga_activewear":
+            pools = {
+                "FULL_BODY": [
+                    "全身轻盈自然漫步抓拍，单脚微前伸展步态舒展，凸显高腰拉长腿部线条与裤脚垂坠",
+                    "侧身45°微倚窗边或立柱放松站立，一腿自然微屈展现高弹面料服帖包裹感",
+                    "轻快迈步转身瞬间抓拍，裤管随步伐柔和摆动呈现修长流畅腿型比例",
+                    "自然舒展抬臂轻撩碎发站姿，展示高腰贴合无卷边与利落全身轮廓",
+                ],
+                "SEATED_FULL": [
+                    "在实景台阶或木凳轻坐微侧双腿斜伸，展示高弹裤身屈膝无紧绷与显腿长线条",
+                    "轻松盘腿或斜坐舒展歇脚，凸显哑光面料柔软亲肤与自然垂感",
+                    "倚靠阶面舒展落座，单手轻撑身侧展现自在松弛的日常运动氛围",
+                ],
+                "THREE_QUARTER": [
+                    "七分身轻盈跨步抓拍，单手自然轻搭腰侧展示高腰收腹平顺线条与腿部延展度",
+                    "微侧站姿双手轻插或轻抚大腿外侧，展现无尴尬线服帖剪裁与修长轮廓",
+                    "转身慢步中回眸抓拍，裤身流畅包裹凸显自然哑光肤触肌理",
+                    "微微屈膝做日常舒展迈步，直观展现高弹面料回弹无褶皱",
+                ],
+                "CHEST_HALF": [
+                    "腰胯中近景轻侧转身，单手轻触高腰宽腰头展现服帖不卷边剪裁",
+                    "半身松弛倚靠，自然展露腰部衔接与细腻哑光织物质感",
+                    "一手轻抚腰侧走线自然站立，呈现干净利落的运动日常气质",
+                ],
+                "MACRO_DETAIL": [
+                    "贴近局部微距：手指轻拉测试高弹哑光面料肌理与细腻四针六线走线（仅拍腰胯局部）",
+                    "近景聚焦高腰拼接走线、裤脚微喇垂坠边缘与雾面亲肤织物细节（仅拍下装局部）",
+                    "指尖轻抚平滑无痕腰头与弹力织纹微距特写（仅拍面料细节）",
+                ],
+            }
+        else:
+            pools = {
+                "FULL_BODY": [
+                    "双脚自然错落大步前行抓拍，完整显露裤腰至裤脚流畅垂坠与修长腿部比例",
+                    "侧身45°轻松倚靠墙面或栏杆站立，单手插袋一脚微前点地展现利落松弛裤型",
+                    "迎风迈步转身抓拍，裤管随步幅自然摆动凸显立体余量与垂顺质感",
+                    "正面轻松驻足单手轻搭裤袋，另一臂自然垂放展现干净显瘦全身比例",
+                ],
+                "SEATED_FULL": [
+                    "在实景台阶自然舒展落座，双腿微错呈现膝部活动余量与裤脚自然堆叠感",
+                    "侧身靠坐阶面单手轻搭膝盖，松弛日常坐姿实测不勒腰不紧绷",
+                    "轻松斜坐长阶一脚微前伸展，展示挺括垂坠裤管线条",
+                ],
+                "THREE_QUARTER": [
+                    "七分身迈步瞬间前腿微曲，一手轻插裤袋展现立体膝部剪裁与自然褶皱",
+                    "侧身45°停步转身，清晰呈现裤侧线条、口袋落位与合身余量",
+                    "轻松前行中微侧回眸，单手轻理裤腰抽绳或腰头自然利落",
+                    "倚靠廊柱或街角栏杆七分身抓拍，展现舒适垂坠裤管轮廓",
+                ],
+                "CHEST_HALF": [
+                    "中近景侧身停步，单手轻插口袋展示腰头服帖度与上衣下装利落衔接",
+                    "一手自然微触腰间抽绳或裤袋边缘，凸显细腻走线与实用袋深",
+                    "放松站立微转腰身，呈现干净垂顺的腰胯版型过渡",
+                ],
+                "MACRO_DETAIL": [
+                    "贴近局部特写：手指轻触裤腰抽绳、口袋走线与斜纹面料织纹（仅拍腰胯局部）",
+                    "近摄微距聚焦拉链门襟、侧袋加固车线与织物垂坠质感（仅拍裤身局部）",
+                    "指尖轻拎面料展示透气肌理与裤脚收口走线工艺（仅拍下装细节）",
+                ],
+            }
+        return _pick_from(pools.get(sc, pools["THREE_QUARTER"]))
+
+    if body_zone == "footwear":
+        if sub_style in ("fashion_women_shoes", "trendy_men_shoes"):
+            pools = {
+                "FULL_BODY": [
+                    "全身轻盈漫步抓拍，双脚错落迈步完整露鞋，优雅展现鞋型上脚气质与修长腿脚比例",
+                    "侧身45°轻倚墙面或落地窗边站立，一脚自然微前点地清晰展示鞋头与鞋跟线条",
+                    "轻快转身迈步瞬间抓拍，裙摆/裤脚利落齐踝完整凸显整双鞋履轮廓",
+                    "驻足微侧站立重心轻落一侧，优雅呈现鞋面弧度与整体温柔日常穿搭氛围",
+                ],
+                "SEATED_FULL": [
+                    "在实景台阶或木椅旁优雅斜坐，双脚自然轻错落地完整展露鞋面与跟型比例",
+                    "侧身轻坐阶面微微伸展脚背，柔和自然光凸显细腻材质光泽与脚踝纤细感",
+                    "松弛落座歇脚，双足自然贴地呈现舒适包脚度与精致鞋扣细节",
+                ],
+                "THREE_QUARTER": [
+                    "七分身至脚部自然漫步抓拍（完整保留双脚入画），清晰展现小腿脚踝与鞋型呼应比例",
+                    "微侧驻足轻迈一步，完整露出双脚鞋面弧度、扣饰与利落跟高",
+                    "轻松跨步转身抓拍，展示鞋面柔润质感、贴脚包裹与轻便步态",
+                ],
+                "LOW_ANGLE_SHOE": [
+                    "低机位贴地微仰抓拍双脚前后轻迈瞬间，清晰呈现鞋头圆润曲线、鞋扣与鞋跟轮廓",
+                    "一脚自然踏实一脚微抬后跟，贴近展示柔韧弯折度、鞋面肌理与鞋底轮廓",
+                    "低视角斜侧实拍双脚错落站立，立体突出鞋侧优雅弧线与脚踝修饰效果",
+                ],
+                "MACRO_DETAIL": [
+                    "贴地近景微距聚焦单双鞋面细腻皮质/毛绒肌理、鞋扣五金与走线轮廓（不摄入人脸）",
+                    "大光圈近摄清晰展现鞋头弧度、内里软垫质感与鞋跟做工细节（聚焦双脚鞋履）",
+                    "微距特写鞋面光泽纹理、搭扣设计与防滑鞋底边缘（不摄入人脸）",
+                ],
+            }
+        else:
+            pools = {
+                "FULL_BODY": [
+                    "全身轻快大步前行抓拍，裤脚利落齐踝完全露鞋，展现整体运动比例与活力步态",
+                    "侧身驻足一脚轻踏前侧，完整展现鞋侧流线轮廓与日常利落上脚效果",
+                    "微斜转身跨步瞬间抓拍，后脚跟微抬清晰展现外底厚度与轻盈回弹感",
+                    "松弛倚靠街角护栏自然站立，双脚错落稳踩地面展示显腿长上脚比例",
+                ],
+                "SEATED_FULL": [
+                    "在实景台阶松弛落座，一脚轻屈一脚自然着地清晰展示鞋侧中底线条与鞋面层次",
+                    "侧身轻坐歇脚，双脚自然舒展完整展露鞋头至后跟细节",
+                    "台阶微侧坐姿，单手轻搭膝盖放松展示全鞋立体轮廓",
+                ],
+                "THREE_QUARTER": [
+                    "大半身至双脚自然迈步抓拍（完整露鞋不裁脚），展现裤脚与鞋口清爽衔接",
+                    "一脚轻踩低矮石阶或路沿，立体呈现鞋侧线条与包裹感",
+                    "侧身轻快前行，清晰捕捉鞋面透气结构与后跟稳定支撑",
+                ],
+                "LOW_ANGLE_SHOE": [
+                    "低机位贴地抓拍双脚前后迈步瞬间，完整露出一整双鞋头至后跟大底轮廓",
+                    "贴地侧拍一脚稳踩一脚微抬后跟，清晰展现大底抓地齿纹与中底厚度",
+                    "低视角斜前方特写双脚自然站立，立体凸显鞋面层次与鞋带细节",
+                ],
+                "MACRO_DETAIL": [
+                    "贴地近景微距聚焦鞋面细腻材质、支撑走线与外底防滑纹路（不摄入人脸）",
+                    "大光圈局部近摄展示鞋舌织标、车线做工与鞋底缓震结构（聚焦鞋履局部）",
+                    "超近微距凸显鞋面纹理、透气孔洞与后跟包边细节（不摄入人脸）",
+                ],
+            }
+        return _pick_from(pools.get(sc, pools["FULL_BODY"]))
+
     if body_zone == "upper_body":
         if sub_style == "hardshell_jacket":
-            return {
-                1: "双手自然轻插裤袋或单手轻理下摆/门襟，肩背舒展站立或缓步前行，挺括展现硬壳肩线与下摆落位",
-                2: "单手抬起轻整防风高立领或轻捏胸侧压胶拉链头，另一手自然垂落",
-                3: "斜侧迈步或借助实景台阶自然屈肘交叠双臂，展示硬壳肘部立体裁剪余量" if env_has_seating else "实景自然迈步斜侧抓拍，单手轻插裤袋或微理连帽帽檐，展现硬壳肩袖动态轮廓",
-                4: "纯手部近景微距：指尖轻触胸前压胶防水拉链与袖口魔术贴调节袢（无头局部特写）",
-            }.get(shot_idx, "自然站立展示硬壳版型")
-        if sub_style == "down_coat":
-            return {
-                1: "双臂自然放松垂落，迈步时单手轻插外兜展示羽绒充盈蓬松轮廓与下摆比例",
-                2: "单手轻整理立领/防风门襟或轻按充绒面料展现高蓬松回弹质感",
-                3: "自然斜侧站走或借助实景石阶轻坐，展现肩背余量不臃肿",
-                4: "纯手部近景微距：手指轻按高蓬松羽绒格压线与门襟暗扣拉链（无头局部特写）",
-            }.get(shot_idx, "自然站立展示充绒廓形")
-        if sub_style in ("pullover_crewneck", "pullover_hoodie"):
-            return {
-                1: "双肩松弛下沉，单手自然轻插裤袋迈步抓拍，展现落肩垂坠版型",
-                2: "单手轻挽罗纹袖口或轻理圆领罗纹领缘，另一手自然垂放",
-                3: "七分身舒展站立或轻缓迈步，微摆臂展现面料自然垂坠与下摆罗纹",
-                4: "纯手部微距特写：指腹轻抚领口/袖口针织罗纹包边与胸前印花走线（无头局部特写）",
-            }.get(shot_idx, "自然站立展现落肩版型")
-        return {
-            1: "正面微斜自然站走，单手轻插裤袋展现肩线与门襟版型",
-            2: "单手轻整衣领或门襟，另一手自然放松垂落",
-            3: "斜侧自然迈步或依托实景阶面展示肩背余量",
-            4: "纯手部近景特写：轻触门襟拉链五金与袖口走线肌理",
-        }.get(shot_idx, "自然站走展示上装")
-    if body_zone == "lower_body":
-        return {
-            1: "短款上装完整露出裤腰线，双脚一前一后自然站立显腿长直筒比例",
-            2: "迈步瞬间前腿微曲，单手轻理裤腰抽绳或侧袋拉链展示膝部立体裁剪",
-            3: "借助实景台阶自然屈膝坐姿或迈步大跨度展示裤腿垂坠感" if env_has_seating else "实景迈大步动态抓拍，充分展现裤管摆幅与膝部立体余量",
-            4: "纯手部微距：手指轻拉裤腰抽绳或轻触大腿侧袋拉链走线（无头局部特写）",
-        }.get(shot_idx, "自然站立展示裤型")
-    if body_zone == "footwear":
-        return {
-            1: "低机位贴地抓拍双脚前后迈步瞬间，完整露出一整双鞋头至后跟大底轮廓",
-            2: "全身自然站立或迈步，利落裤脚齐踝完全不遮挡鞋面与鞋口",
-            3: "一脚稳踩实景石阶或凸起边缘，俯身手部微调鞋带展现鞋侧支撑流线" if env_has_seating else "侧身迈步抬起后脚跟，清晰展示防滑深齿大底厚度与后跟支撑结构",
-            4: "贴地近景微距聚焦单只鞋面透气网布、热压支撑条与深齿橡胶外底（无头局部特写）",
-        }.get(shot_idx, "完整露鞋迈步展示")
+            pools = {
+                "FULL_BODY": [
+                    "双手自然轻插裤袋大步向前抓拍，肩背舒展展现硬挺立体肩线与利落下摆比例",
+                    "侧身45°微倚廊柱或街角墙面放松站立，单手轻插外兜展现流畅剪裁廓形",
+                    "迎风迈步微侧转身抓拍，衣摆随动作自然舒展显挺括质感",
+                    "停步自然站立双臂微松垂落，清晰展现正面立体剪裁与整体显高比例",
+                ],
+                "SEATED_FULL": [
+                    "在实景台阶轻松落座，双肩放松展现肩袖活动余量与自在日常感",
+                    "侧身靠坐阶面单手轻搭膝盖，展现门襟自然垂顺不鼓包",
+                    "松弛坐姿歇脚，衣身挺括贴合呈现利落户外日常氛围",
+                ],
+                "THREE_QUARTER": [
+                    "七分身斜侧迈步抓拍，单手轻理领缘或微触衣角展现肩袖动态轮廓",
+                    "微侧停步一手自然插袋一手放松垂落，凸显立体剪裁与腰摆线条",
+                    "转身慢行中自然回眸，肩线挺括袖型利落无多余褶皱",
+                    "轻松靠倚栏杆七分身抓拍，直观呈现面料防风挺括度",
+                ],
+                "CHEST_HALF": [
+                    "半身近景单手自然轻整立领或微触门襟拉链头，另一手放松垂落",
+                    "胸腰半身侧转45°，自然抬手轻理袖口调节处凸显利落细节",
+                    "近景松弛站立微侧肩部，清晰呈现领口弧度与前幅立体织物",
+                ],
+                "MACRO_DETAIL": [
+                    "贴近局部特写：指尖轻触门襟压胶拉链或袖口调节袢（聚焦衣身局部与手部）",
+                    "近摄微距聚焦三层硬壳织物纹理、压胶走线与立体口袋工艺（不摄入人脸）",
+                    "大光圈局部细节展示拉链头五金、针脚密度与袖口收口质感（仅拍局部与手部）",
+                ],
+            }
+        elif sub_style == "down_coat":
+            pools = {
+                "FULL_BODY": [
+                    "双臂自然放松垂落迈步前行，单手轻插外兜展示蓬松轻盈廓形与显瘦比例",
+                    "侧身45°倚靠街角墙面温暖站立，展现饱满充绒线条与利落衣长",
+                    "轻快迈步微侧转身，衣身蓬松有型不显臃肿",
+                    "轻松停步双手自然插袋，展现冬日日常松弛穿搭氛围",
+                ],
+                "SEATED_FULL": [
+                    "在实景台阶或木椅温暖落座，单手轻搭膝上展现肩背舒适余量",
+                    "侧身轻坐歇脚，充绒格纹饱满自然不压塌",
+                    "松弛靠坐展现柔软保暖的日常上身状态",
+                ],
+                "THREE_QUARTER": [
+                    "七分身斜侧行走抓拍，单手轻搭领缘展现饱满充绒立体感",
+                    "停步微转侧身，一手轻插斜插袋呈现随性利落冬季日常态",
+                    "转身自然轻抚袖侧，展现蓬松轻盈不笨重的版型线条",
+                ],
+                "CHEST_HALF": [
+                    "半身近景单手轻整温暖立领或门襟，另一手轻按绒面展示回弹蓬松感",
+                    "胸腰半身侧转，手部自然轻理袖口防风罗纹凸显贴心细节",
+                    "松弛半身抓拍清晰呈现领口贴合度与面料细腻哑光肌理",
+                ],
+                "MACRO_DETAIL": [
+                    "贴近局部微距：手指轻按羽绒压线格与门襟细节展现饱满蓬松回弹（仅拍局部与手部）",
+                    "近摄特写聚焦细密防钻绒走线、哑光面料质感与拉链五金（不摄入人脸）",
+                    "指尖轻触袖口防风收口与细腻压线工艺（仅拍衣身局部）",
+                ],
+            }
+        elif sub_style in ("pullover_crewneck", "pullover_hoodie", "yoga_activewear"):
+            pools = {
+                "FULL_BODY": [
+                    "双肩松弛下沉自然大步漫步抓拍，展现落肩垂坠版型与轻松日常比例",
+                    "侧身45°轻倚墙面或木柱放松站立，一手轻插裤袋展现慵懒随性轮廓",
+                    "轻快转身迈步瞬间抓拍，衣摆随步伐轻晃自然生动不僵硬",
+                    "自然抬手轻拨碎发轻松驻足，展露肩颈利落线条与全身穿搭层次",
+                ],
+                "SEATED_FULL": [
+                    "在实景台阶轻松落座微倾身体，单手轻撑身侧展现自在校园/周末松弛感",
+                    "侧身靠坐阶面舒展双腿，针织/棉质面料自然堆叠呈现真实垂感",
+                    "轻松落座歇脚，展现无拘束的日常舒适穿着状态",
+                ],
+                "THREE_QUARTER": [
+                    "七分身舒展漫步，自然摆臂展现柔顺面料垂坠感与合身不松垮廓形",
+                    "微侧停步单手轻搭裤袋边缘，展现利落衣长与干净肩袖比例",
+                    "转身微倚窗边或栏杆，松弛姿态凸显柔和亲肤织物折痕",
+                    "轻快迈步中随性抬手微理衣摆，抓拍感鲜活自然",
+                ],
+                "CHEST_HALF": [
+                    "半身近景单手自然轻挽罗纹袖口或轻理领缘，另一手放松垂落",
+                    "胸腰半身微侧站立，抬手轻触肩侧或耳畔发丝展现松弛上身质感",
+                    "近景松弛转体清晰呈现领口罗纹弧度与前幅立体面料纹路",
+                ],
+                "MACRO_DETAIL": [
+                    "贴近局部微距特写：指腹轻抚领口/袖口面料织纹与细腻双针走线（仅拍局部与手部）",
+                    "大光圈近摄凸显棉感/针织纹理肌理、罗纹包边与面料垂坠光泽（不摄入人脸）",
+                    "手指轻拎袖口展示亲肤面料厚度与工整车线细节（仅拍局部）",
+                ],
+            }
+        else:
+            pools = {
+                "FULL_BODY": [
+                    "正面微斜轻快漫步，单手轻插裤袋展现利落肩线与全身日常比例",
+                    "侧身45°倚靠街角墙面或落地窗放松站立，双臂舒展显修身轮廓",
+                    "迈步转身瞬间抓拍，衣身随步伐自然起伏生动不摆拍",
+                    "停步轻松站立一手自然垂落一手轻搭腰侧，展现干净日常穿搭气场",
+                ],
+                "SEATED_FULL": [
+                    "在实景台阶或木椅轻松落座，双肩放松展现舒适版型与日常松弛感",
+                    "侧身微倚坐姿歇脚，展现衣身自然垂顺线条",
+                    "松弛落座呈现真实生活休闲氛围",
+                ],
+                "THREE_QUARTER": [
+                    "七分身斜侧自然迈步，轻快摆臂展现立体肩袖轮廓与活动余量",
+                    "微侧倚靠廊柱或护栏驻足，一手轻理衣角呈现生活化自然动态",
+                    "转身停步回眸抓拍，直观展现修身腰线与面料质感",
+                    "一手轻插外兜轻松站立，七分身突出核心版型与利落层次",
+                ],
+                "CHEST_HALF": [
+                    "半身近景单手轻整衣领或袖口，另一手自然垂落松弛生动",
+                    "胸腰半身微侧转体，清晰呈现门襟走线、领口剪裁与面料肌理",
+                    "抬手轻撩发丝或轻抚衣襟，松弛感十足像朋友近距离抓拍",
+                ],
+                "MACRO_DETAIL": [
+                    "贴近局部特写：指尖轻触门襟、衣料纹理与袖口走线肌理（仅拍局部细节与手部）",
+                    "大光圈微距聚焦扣具/拉链、车线针脚与织物肌理层次（不摄入人脸）",
+                    "近摄特写袖口细节与面料细腻质感（仅拍局部）",
+                ],
+            }
+        return _pick_from(pools.get(sc, pools["THREE_QUARTER"]))
+
     if body_zone == "headwear":
-        return {
-            1: "双臂自然垂落不遮挡帽檐与面部，微侧45°展示帽冠高度与正面刺绣",
-            2: "单手抬起轻扶帽檐前缘微调佩戴角度，露出清晰下颌线与外套领口",
-            3: "七分身户外自然步行，帽型与低饱和日常外套形成松弛头肩比例",
-            4: "指尖轻捏帽檐车线或帽冠正面刺绣织唛超近微距（严禁拍半张脸）",
-        }.get(shot_idx, "自然佩戴展示帽型")
+        pools = {
+            "FULL_BODY": [
+                "全身轻快漫步抓拍，双臂自然摆动不遮挡帽檐，展示整体头身比例与穿搭协调感",
+                "侧身45°轻倚墙面松弛站立，清晰呈现帽型与全身私服的利落呼应",
+                "迈步转身自然抓拍，帽檐线条干净凸显日常随性气场",
+            ],
+            "THREE_QUARTER": [
+                "七分身自然步行抓拍，姿态舒展完整展现帽型修饰脸型效果",
+                "侧身停步单手轻松插袋，露出清晰帽冠轮廓与舒适日常比例",
+                "微倚廊柱松弛站立，展现自然随性的穿搭层次",
+            ],
+            "HEAD_CLOSEUP": [
+                "头肩近景双臂自然垂落不遮挡面部，微侧展露立体帽冠与自然下颌线",
+                "单手轻抬指尖轻扶帽檐前缘微调角度，眉眼清晰自然生动",
+                "微侧转头展露帽檐弧度与帽身精致织纹，松弛感十足",
+            ],
+            "CHEST_HALF": [
+                "半身近景单手轻扶帽檐微调，肩颈舒展呈现真实日常佩戴状态",
+                "胸上微侧驻足，自然展现帽型修饰效果与发丝层次",
+                "半身漫步回眸抓拍，帽身挺括贴合自然灵动",
+            ],
+            "MACRO_DETAIL": [
+                "指尖轻捏帽檐车线或帽冠织纹近景微距（聚焦手部与帽体细节）",
+                "大光圈微距聚焦帽身针织/面料肌理、走线与后部调节扣细节（不摄入人脸）",
+                "近摄特写帽檐弧度与边缘包边做工（聚焦帽饰局部）",
+            ],
+        }
+        return _pick_from(pools.get(sc, pools["HEAD_CLOSEUP"]))
+
     if body_zone == "handwear":
-        return {
-            1: "双手自然抬至胸前舒适高度展开，完整展示五指剪裁与腕口收口",
-            2: "无头手部实测近景：佩戴手套稳握户外登山杖或车把展示防滑抓握力",
-            3: "单手整理腕口防风调节扣或轻展掌心防滑面，袖口利落露出手套",
-            4: "纯手部超近微距：拇指食指灵巧捏合展示指腹触屏导电片与掌心压纹",
-        }.get(shot_idx, "双手自然抬起展示手套")
-    return {
-        1: "商品端正摆放在干净台面视觉中心，周边留白自然通透",
-        2: "真人单手自然握持拨动开关点亮实测（不露全脸、无多余饰品）",
-        3: "45°大侧角挂载在背包织带或帽檐旁展示接口卡扣与散热结构",
-        4: "超近微距聚焦开关按键、光学透镜与金属磨砂壳体细节",
-    }.get(shot_idx, "桌面静态陈列展示")
+        pools = {
+            "FULL_BODY": [
+                "全身自然行走抓拍，双臂舒展微抬清晰露出手套版型与腕口利落衔接",
+                "侧身驻足抬手轻理围领或衣襟，自然呈现手套上身整体搭配效果",
+                "迈步轻松抓拍，双手自然显露展现贴合灵活度",
+            ],
+            "THREE_QUARTER": [
+                "七分身自然抬手轻触随身栏杆或整理袖口，利落露出手套全貌",
+                "微侧站立双手自然舒展于身前，展现掌面剪裁与五指贴合度",
+                "行进中自然微屈五指展示柔软灵活佩戴状态",
+            ],
+            "HAND_DETAIL": [
+                "双手自然抬起近景展露掌面防滑纹、五指剪裁及腕口收口细节",
+                "近景实测轻松握持随身日常物件，展示防滑抓握力与指关节贴合度",
+                "单手轻整另一侧手套腕口调节处，袖口利落露出手套立体轮廓",
+            ],
+            "MACRO_DETAIL": [
+                "近景微距聚焦手套指腹细节、掌心防滑纹与压线工艺（仅拍手部局部）",
+                "大光圈特写呈现面料肌理、指缝立体拼接与保暖内里边缘（不摄入人脸）",
+                "指尖微曲近摄展示防滑触感与细腻缝线做工（仅拍手部局部）",
+            ],
+        }
+        return _pick_from(pools.get(sc, pools["HAND_DETAIL"]))
+
+    return _pick_from([
+        "自然松弛漫步抓拍，姿态舒展生动",
+        "微侧停步轻松站立，自然展现日常穿搭比例",
+        "侧身轻快转身抓拍，生活氛围鲜活自然",
+    ])
 
 
 _HEAD_ACCESSORY_TAGS = frozenset({"cap_or_hat", "sunglasses_perched"})
@@ -5823,9 +7114,15 @@ def _build_shot_gaze_and_action(
     env_pic_ref: str,
     attach_pose: bool = False,
     pose_pic_ref: str = "",
+    seed_int: int = 0,
+    slot_idx: int = 0,
+    assigned_gaze_slot: str = "",
+    used_gazes: Optional[set[str]] = None,
+    used_actions: Optional[set[str]] = None,
+    orientation_cue: str = "",
 ) -> tuple[str, str, str, str, str, str]:
     """
-    v4.0.0 真实种草神态×动作×道具驱动引擎（结合 pose_family/gaze_mode/expression_vibe/prop_tag 清除僵硬盯镜头）：
+    v4.2.0 真实种草神态×动作×道具驱动引擎（按实际 effective_scale 解绑、四格情绪视线互斥、杜绝呆滞撞脸与动作重复）：
       返回 (head_and_gaze, action_and_hands, adapted_desc, seat_guard_clause, shot_label_out, view_ref_out)
     """
     profile = garment_profile or {}
@@ -5841,6 +7138,8 @@ def _build_shot_gaze_and_action(
     has_back_pose = bool((matched_pose or {}).get("has_back_pose"))
     raw_exp_cue = str((matched_pose or {}).get("expression_cue") or "").strip()
     clean_exp_cue = _strip_persona_pose_and_smile_pollution(raw_exp_cue, keep_natural_expression=True)
+    if used_gazes is not None and clean_exp_cue and clean_exp_cue in used_gazes:
+        clean_exp_cue = ""
 
     is_dynamic_or_detail = (
         pose_family in ("step_climb", "touch_garment")
@@ -5848,40 +7147,47 @@ def _build_shot_gaze_and_action(
     )
 
     if prod_mode == "object":
-        head_and_gaze = "局部微距无人物头脸" if shot_idx == 4 else "器物主体实拍（无正面肖像）"
+        head_and_gaze = "局部近景微距聚焦产品本身与交互手部" if effective_scale == "OBJ_MACRO" else "器物主体实拍（生活场景自然入画）"
     elif not include_persona_ref:
-        head_and_gaze = "无头局部微距特写（严禁出现人脸）"
+        head_and_gaze = "局部质感特写（画面裁切聚焦主体纹理、五金与手部互动，头部自然居于画幅外）"
     elif has_back_pose or gaze_mode == "side_or_back":
-        head_and_gaze = clean_exp_cue or "背侧顺应动作微侧转头望向景外风光，不看镜头"
+        head_and_gaze = clean_exp_cue or "背侧顺应动作微侧转头望向景外风光，神态自然不刻意看镜头"
+    elif assigned_gaze_slot:
+        # 优先采用本帖四格无放回分配的鲜活神态与视线槽，确保跨四格表情弧度与视线落点明显区分
+        if clean_exp_cue and len(clean_exp_cue) >= 10 and attach_pose and matched_pose is not None:
+            head_and_gaze = clean_exp_cue
+        else:
+            head_and_gaze = assigned_gaze_slot
     elif is_dynamic_or_detail or gaze_mode == "focus_detail":
         if clean_exp_cue:
-            head_and_gaze = clean_exp_cue if ("不看镜头" in clean_exp_cue or "抓拍" in clean_exp_cue) else f"{clean_exp_cue}，日常抓拍不看镜头"
+            head_and_gaze = clean_exp_cue
         elif pose_family == "step_climb" or any(k in pose_act_txt for k in ("攀", "爬", "登", "阶", "跨步", "迈步", "行走")):
-            head_and_gaze = "视线专注落向前方路面或台阶落脚处，动态抓拍绝不扭头看镜头"
-        elif any(k in pose_act_txt for k in ("领", "拉链", "袖口", "整理", "轻触", "帽")):
-            head_and_gaze = "侧转微垂眼眸专注看向手部衣领/拉链细节，神情松弛不看镜头"
+            head_and_gaze = "视线自然落向前方路面或脚下，动态抓拍自然从容"
+        elif any(k in pose_act_txt for k in ("领", "拉链", "袖口", "整理", "轻触", "帽", "包", "肩带")):
+            head_and_gaze = "微垂眼眸自然看向手中单品细节，神情松弛像朋友随手抓拍"
         else:
-            head_and_gaze = "微垂眼眸望向手部或脚下，日常抓拍不看镜头"
+            head_and_gaze = "视线自然下移或侧看，朋友抓拍松弛感"
     elif shot_idx == 1:
-        # 封面首镜禁止硬编码直视镜头，按线稿与神态档案分配日常松弛抓拍感
         if gaze_mode == "natural_glance":
-            head_and_gaze = clean_exp_cue or "像朋友随手抓拍般看镜头一眼，嘴角微扬浅笑松弛自然"
+            head_and_gaze = clean_exp_cue or "像朋友随手抓拍般看镜头一眼，淡淡微笑松弛自然"
         else:
-            head_and_gaze = clean_exp_cue or "迎着微风眉眼舒展，头颈微偏望向侧前方景物，松弛抓拍不盯镜头"
+            head_and_gaze = clean_exp_cue or "眉眼舒展微偏头望向侧前方，随性抓拍自然生动"
     elif shot_idx == 2:
         if body_zone == "footwear":
-            head_and_gaze = "侧低头视线顺迈步落向前方路面，明确不看镜头"
+            head_and_gaze = "顺迈步低看路面或侧望景物，神态放松自然"
         elif body_zone == "lower_body":
-            head_and_gaze = "微侧垂眸看向裤腰抽绳或前侧步伐，明确不看镜头"
+            head_and_gaze = "微侧垂眸或平视前方迈步，朋友抓拍自然状态"
+        elif attach_pose and matched_pose is not None:
+            head_and_gaze = clean_exp_cue or "头颈与视线顺应真实动势自然望向景外或微瞥，神情松弛"
         else:
-            head_and_gaze = clean_exp_cue or "侧转约35°望向侧方景物或肩袖细节，眉眼松弛不看镜头"
+            head_and_gaze = clean_exp_cue or "侧转微偏望向身侧景物或淡淡回眸，不僵硬盯镜头"
     elif shot_idx == 3:
-        if pose_family == "seated_chill" or any(k in pose_act_txt for k in ("坐", "石阶", "长椅", "屈膝")):
-            head_and_gaze = clean_exp_cue or "转头约45°望向斜前方远景树影，嘴角微扬松弛自然，明确不看镜头"
-        else:
-            head_and_gaze = clean_exp_cue or "行进抓拍中侧头望向斜前方远景风光，呼吸舒展自然，明确不看镜头"
+        head_and_gaze = clean_exp_cue or "行进或倚靠中随性转头微笑/轻瞥景外，生活气息自然松弛"
     else:
-        head_and_gaze = clean_exp_cue or "侧身松弛抓拍望向景外，眉眼柔和有生活气，明确不看镜头"
+        head_and_gaze = clean_exp_cue or "微侧松弛抓拍，神态柔和真实"
+
+    if used_gazes is not None and head_and_gaze and prod_mode == "wearable" and include_persona_ref:
+        used_gazes.add(head_and_gaze)
 
     # 2. 结构感知自适应分镜描述与动作/手部规范
     shot_label_out = str(adapted_sh.get("shot_label") or "")
@@ -5889,7 +7195,7 @@ def _build_shot_gaze_and_action(
     desc = _sanitize_zip_and_seat_text(str(adapted_sh.get("desc") or ""), no_zipper, env_has_seating, env_has_bench)
 
     base_scale_upper = str(adapted_sh.get("shot_scale") or "").strip().upper()
-    if prod_mode == "wearable" and effective_scale != base_scale_upper and not (shot_idx == 4 and include_persona_ref):
+    if prod_mode == "wearable" and effective_scale != base_scale_upper:
         _fallback_label_map = {
             "FULL_BODY": "全身实景穿搭封面" if shot_idx == 1 else "全身实景穿搭抓拍",
             "SEATED_FULL": "实景坐姿全身抓拍",
@@ -5898,7 +7204,7 @@ def _build_shot_gaze_and_action(
             "HEAD_CLOSEUP": "头肩近景特写",
             "LOW_ANGLE_SHOE": "低机位双脚上脚特写",
             "HAND_DETAIL": "手部实测近景特写",
-            "MACRO_DETAIL": "无头局部质感微距",
+            "MACRO_DETAIL": "局部质感近摄微距",
         }
         _fallback_desc_map = {
             "FULL_BODY": "全身自然站走抓拍（从头顶至鞋履完整入画），26mm f/4.0 三分构图展现整体比例与环境纵深",
@@ -5906,18 +7212,32 @@ def _build_shot_gaze_and_action(
             "THREE_QUARTER": "七分身至膝上中景三分构图抓拍（不强求露鞋），1.5x 焦段聚焦核心穿着层次",
             "CHEST_HALF": "腰胸以上半身 50mm f/2.2 适度光学虚化近景（不强求露鞋），凸显领口、肩线与核心细节",
             "HEAD_CLOSEUP": "头肩三分近景 50mm f/2.0 柔和虚化特写（不拍鞋），清晰呈现帽型/领缘与自然神态",
-            "LOW_ANGLE_SHOE": "0.7x 低机位贴地微仰双脚实测特写，完整呈现鞋头至后跟大底轮廓（严禁露脸）",
-            "HAND_DETAIL": "2.5x 无头手部实测近景斜构图，聚焦手部交互与穿戴细节（严禁露脸与拍鞋）",
-            "MACRO_DETAIL": "3x 无头局部工艺与面料微距特写，背景虚化（严禁露脸与全身远景）",
+            "LOW_ANGLE_SHOE": "0.7x 低机位贴地微仰双脚实测特写，完整呈现鞋头至后跟大底轮廓（构图聚焦足部）",
+            "HAND_DETAIL": "2.5x 手部实测近景斜构图，聚焦手部交互与穿戴细节（构图聚焦局部）",
+            "MACRO_DETAIL": "3x 局部工艺与面料微距特写，背景虚化（聚焦局部材质与缝线细节）",
         }
         if effective_scale in _fallback_label_map:
             shot_label_out = _fallback_label_map[effective_scale]
         if effective_scale in _fallback_desc_map:
             desc = _fallback_desc_map[effective_scale]
 
-    # Module 1 方案 A：第 4 镜选中真人线稿时自适应切换为半身/近景互动，绝不残留“无头微距”文案
-    if prod_mode == "wearable" and shot_idx == 4 and include_persona_ref:
-        if body_zone == "lower_body":
+    # 仅当原本为无头微距槽位但挂载真人近景线稿升级为带人镜头时，替换“无头微距”文案，绝不对随机洗牌后的全身/七分身第4格强行覆写腰胯近景
+    if (
+        prod_mode == "wearable"
+        and base_scale_upper in HEADLESS_SHOT_SCALES
+        and include_persona_ref
+        and effective_scale in ("CHEST_HALF", "HEAD_CLOSEUP")
+    ):
+        if attach_pose and matched_pose is not None:
+            if body_zone == "lower_body":
+                shot_label_out = "腰胯裤型与抽绳近景"
+                view_ref_out = "裤腰抽绳与腿部版型中近景"
+                desc = "中近景构图抓拍，躯干与下肢姿态严格对齐参考线稿，聚焦腰头抽绳、裤袋走线与裤管垂坠轮廓"
+            else:
+                shot_label_out = "半身实拍与面料细节近景"
+                view_ref_out = "上半区立体版型与面料细节"
+                desc = "中近景至半身构图抓拍，人物朝向与手部姿态严格对齐参考线稿，清晰展现成衣版型轮廓与面料纹理"
+        elif body_zone == "lower_body":
             shot_label_out = "腰胯裤型与抽绳近景"
             view_ref_out = "裤腰抽绳与腿部版型中近景"
             desc = "中近景三分抓拍，聚焦腰头抽绳、裤袋走线与自然站姿下裤管垂坠轮廓"
@@ -5927,29 +7247,29 @@ def _build_shot_gaze_and_action(
             desc = "前斜侧半身互动抓拍，自然轻触或微调袖口/门襟并展现成衣立体轮廓与面料纹理"
 
     if no_zipper:
-        if shot_idx == 2:
+        if effective_scale == "CHEST_HALF" and not (attach_pose and matched_pose is not None):
             shot_label_out = "胸上近景（罗纹领缘与肩袖剪裁）"
             if profile.get("profile_type") == "pullover_hoodie":
                 desc = "胸上近景，轻触罗纹袖口或连帽抽绳与肩袖剪裁（无门襟拉链，严禁捏拉链或拉防风立领）"
             else:
                 desc = "胸上近景，轻挽罗纹袖口或圆领领缘展示领口弧度（套头无拉链，严禁拉立领或捏拉链）"
-        elif shot_idx == 4 and not include_persona_ref:
+        elif effective_scale in ("MACRO_DETAIL", "HAND_DETAIL") and not include_persona_ref:
             shot_label_out = "罗纹领口/袖口走线微距"
             view_ref_out = "下半区局部织物与印花微距框"
             desc = "局部微距特写：圆领罗纹包边、袖口走线与面料纹理（本款无拉链无立领，严禁虚构拉链五金）"
 
     seat_guard_clause = ""
-    if prod_mode == "wearable" and shot_idx == 3:
+    if prod_mode == "wearable" and effective_scale in ("FULL_BODY", "SEATED_FULL"):
         if attach_env and shot_env is not None:
             if not env_has_seating:
                 shot_label_out = _sanitize_zip_and_seat_text(shot_label_out, no_zipper, False, False)
-                if body_zone == "upper_body":
+                if body_zone == "upper_body" and shot_idx == 3:
                     if no_zipper:
                         desc = "七分至全身自然站立或缓步抓拍，展现落肩垂坠版型与下摆罗纹"
                     else:
                         desc = "实景自然站立或迈步抓拍，展现肩背余量、下摆版型与活动层次"
                 seat_guard_clause = "实景无座椅，严格站立或缓步，严禁添画木条长椅或石凳"
-            elif not env_has_bench:
+            elif not env_has_bench and effective_scale == "SEATED_FULL":
                 shot_label_out = _sanitize_zip_and_seat_text(shot_label_out, no_zipper, True, False)
                 pic_txt = env_pic_ref or "实景空镜"
                 seat_guard_clause = f"仅依托{pic_txt}石阶坐姿，严禁凭空添画公园木条长椅"
@@ -5976,17 +7296,28 @@ def _build_shot_gaze_and_action(
     act_raw = str((matched_pose or {}).get("action_prompt_cn") or "").strip()
     act_clean = _sanitize_zip_and_seat_text(act_raw, no_zipper, env_has_seating, env_has_bench)
     hand_clean = _sanitize_zip_and_seat_text(hand_raw, no_zipper, env_has_seating, env_has_bench)
-    if no_zipper and shot_idx == 2:
-        action_and_hands = "单手轻挽罗纹袖口或轻理圆领领缘，另一手自然垂落"
-    elif no_zipper and shot_idx == 4 and not include_persona_ref:
+    if no_zipper and effective_scale == "CHEST_HALF" and not (attach_pose and matched_pose is not None):
+        action_and_hands = _custom_action_fallback(
+            body_zone,
+            sub_style,
+            shot_idx,
+            env_has_seating,
+            effective_scale=effective_scale,
+            seed_int=seed_int,
+            slot_idx=slot_idx,
+            used_actions=used_actions,
+            orientation_cue=orientation_cue,
+            no_zipper=True,
+        )
+    elif no_zipper and effective_scale in ("MACRO_DETAIL", "HAND_DETAIL") and not include_persona_ref:
         action_and_hands = "无拉链微距特写：展现罗纹领口/袖口走线与织物肌理（严禁拉链/立领）"
     elif cross_scale_headless and attach_pose:
         p_ref = pose_pic_ref or "参考线稿"
-        action_and_hands = f"无头局部特写（参考 {p_ref} 对应部位比例与折痕，严禁露脸与全身远景）"
+        action_and_hands = f"局部特写（轻度参考 {p_ref} 局部比例与动态，画面聚焦细节与手部）"
     elif cross_scale_half_from_full and attach_pose:
         p_ref = pose_pic_ref or "参考线稿"
         scale_focus = "胸腰半身构图" if effective_scale == "CHEST_HALF" else "七分身至膝上构图"
-        action_and_hands = f"{scale_focus}（上半身与手部姿态严格对齐裁切后的 {p_ref}，不拍下肢鞋履）" + (
+        action_and_hands = f"{scale_focus}（上半身动作大意参考 {p_ref}，随真实体态自然舒展，不拍下肢）" + (
             f"（手型：{hand_clean}）" if hand_clean and hand_clean != "无" else ""
         )
     elif cross_scale_object and attach_pose:
@@ -5998,15 +7329,15 @@ def _build_shot_gaze_and_action(
             action_and_hands = f"{desc}（不抄袭占位框）"
     elif act_clean and attach_pose:
         p_ref = pose_pic_ref or "参考线稿"
-        action_and_hands = f"四肢与手部严格贴合 {p_ref}：{act_clean}" + (
+        action_and_hands = f"肢体与手部轻参考 {p_ref} 动势：{act_clean}" + (
             f"（手型：{hand_clean}）" if hand_clean and hand_clean != "无" else ""
         )
         if body_zone == "upper_body" and shot_idx in (1, 2, 3):
             scale_cn_map = {
-                "FULL_BODY": "全身远景抓拍（头顶留白约30%、人物占画幅22%~28%，完整露出长裤与徒步鞋），轮廓比例严格对齐线稿",
-                "THREE_QUARTER": "七分身至膝上中景抓拍，躯干倾角与手臂落位严格对齐线稿",
-                "CHEST_HALF": "腰胸以上半身 50mm f/2.2 适度虚化近景，凸显立领、拉链与胸前标识，姿势对齐线稿",
-                "SEATED_FULL": "错位机位实景坐姿动态全身抓拍，展现肩背余量，屈膝与躯干角度对齐线稿",
+                "FULL_BODY": "全身远景抓拍（头顶留白自然、完整露出日常下装与鞋履），动作顺应线稿大意并自由松弛",
+                "THREE_QUARTER": "七分身至膝上中景抓拍，躯干倾角与手臂自然参考线稿动态",
+                "CHEST_HALF": "腰胸以上半身 50mm f/2.2 适度虚化近景，凸显领口、门襟与材质，动作轻参考线稿",
+                "SEATED_FULL": "错位机位实景坐姿动态全身抓拍，展现肩背余量与松弛日常感",
             }
             if effective_scale in scale_cn_map:
                 desc = scale_cn_map[effective_scale]
@@ -6015,15 +7346,26 @@ def _build_shot_gaze_and_action(
     elif attach_pose:
         p_ref = pose_pic_ref or "参考线稿"
         if effective_scale in ("MACRO_DETAIL", "OBJ_MACRO"):
-            action_and_hands = f"纯局部超近微距（对齐 {p_ref} 局部比例，严禁人脸入镜）"
+            action_and_hands = f"纯局部超近微距（聚焦细节纹理，不摄入人脸）"
         elif prod_mode == "object":
-            action_and_hands = f"空间透视与握持比例 100% 贴合 {p_ref} 几何构图，不抄袭占位框外形"
+            action_and_hands = f"空间透视与握持比例自然参考 {p_ref} 几何构图，不抄袭占位框外形"
         else:
-            action_and_hands = f"四肢关节、手掌落位与躯干朝向严格贴合 {p_ref} 骨骼姿态，严禁擅改动作"
+            action_and_hands = f"肢体动势与站位重心自然参考 {p_ref}（禁止僵硬木偶感）"
             if body_zone == "upper_body" and shot_idx == 2:
-                desc = "腰胸以上半身 50mm f/2.2 近景，姿势严格贴合动作线稿，凸显立领、压胶接缝与胸标"
+                desc = "腰胸以上半身 50mm f/2.2 近景，自然松弛抓拍，凸显领口与面料纹理"
     else:
-        action_and_hands = _custom_action_fallback(body_zone, sub_style, shot_idx, env_has_seating)
+        action_and_hands = _custom_action_fallback(
+            body_zone,
+            sub_style,
+            shot_idx,
+            env_has_seating,
+            effective_scale=effective_scale,
+            seed_int=seed_int,
+            slot_idx=slot_idx,
+            used_actions=used_actions,
+            orientation_cue=orientation_cue,
+            no_zipper=no_zipper,
+        )
 
     return head_and_gaze, action_and_hands, desc, seat_guard_clause, shot_label_out, view_ref_out
 
@@ -6088,14 +7430,37 @@ def _strip_trailing_apparel_size(s: str) -> str:
     return " ".join(fields[:-1])
 
 
+def _sanitize_safety_prompt_terms(text: str) -> str:
+    """脱敏可能触发海外模型安全拦截的字面年龄段/战术词，保留商品物理结构语义（仅用于生图提示词，不影响年龄路由判断）。"""
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    for bad, rep in (
+        ("初中生", "校园日常"),
+        ("高中生", "校园日常"),
+        ("小学生", "日常便携"),
+        ("男童", "轻量便携"),
+        ("女童", "轻量便携"),
+        ("儿童", "轻量小巧"),
+        ("青少年", "青年日常"),
+        ("少女", "日常感"),
+        ("作战", "功能户外"),
+        ("无头局部特写", "贴近局部细节特写"),
+        ("无头局部", "贴近局部细节"),
+    ):
+        s = s.replace(bad, rep)
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def _clean_sku_display_name_for_image_prompt(sku_name: str, max_len: int = 20, body_zone: str = "") -> str:
-    """清洗生图提示词用商品名：剔除定制/印字/促销/尺码杂词，同时保护真实字母标（N/NY/VC/B5）并按部位动态兜底。"""
+    """清洗生图提示词用商品名：剔除定制/印字/促销/尺码/未成年敏感字面，保护真实字母标并按部位兜底。"""
     fallback_by_zone = {
         "object": "核心实物单品",
         "footwear": "日常鞋履",
         "headwear": "日常帽饰",
         "handwear": "户外手套",
         "lower_body": "日常下装",
+        "bag": "日常包袋",
     }
     fallback_name = fallback_by_zone.get(body_zone, "日常服饰单品")
     s = str(sku_name or "").strip()
@@ -6112,6 +7477,7 @@ def _clean_sku_display_name_for_image_prompt(sku_name: str, max_len: int = 20, b
     s = re.sub(r"\b(?:20\d{2}(?:春季|夏季|秋季|冬季)?新品|春夏新款|秋冬新款|户外新款)\b", " ", s)
     s = re.sub(r"\b(?:[XSML]{1,2}[-~/]?){1,3}\d*XL\b", " ", s, flags=re.IGNORECASE)
     s = _strip_trailing_apparel_size(s.strip())
+    s = _sanitize_safety_prompt_terms(s)
     s = re.sub(r"\s+", " ", s).strip(" ·•-—|/")
     return _compact_cn(s or fallback_name, max_len)
 
@@ -6239,42 +7605,55 @@ def _clean_companion_piece(desc: str, default: str, max_len: int = 8) -> str:
     return s if len(s) <= max_len else _compact_cn(s, max_len)
 
 
+_OUTFIT_VIBE_HINTS: tuple[str, ...] = (
+    "整体偏清爽松弛都市日常调性",
+    "整体偏温柔低饱和韩系/日系休闲调性",
+    "整体偏干净利落极简通勤调性",
+    "整体偏随性复古丹宁质感氛围",
+    "整体偏轻松周末漫步自然氛围",
+    "整体偏自然大地暖调私服氛围",
+    "整体偏轻运动活力日常氛围",
+    "整体偏简约法式随性混搭氛围",
+)
+
+
+def _pick_outfit_vibe_hint(seed_int: int, slot_idx: int, effective_gender: str = "") -> str:
+    """为单篇帖子轮换非锁死的整体色感与穿搭氛围启发（绝不写死具体单品名）。"""
+    is_male = str(effective_gender or "").strip() in ("男", "male", "M")
+    pool = [h for h in _OUTFIT_VIBE_HINTS if not (is_male and "法式" in h)]
+    idx = (int(seed_int or 0) * 17 + int(slot_idx or 0) * 5) % len(pool)
+    return pool[idx]
+
+
 def _build_compact_companion_outfit(
     body_zone: str,
     color_rule: dict[str, Any],
     seed_int: int = 0,
     slot_idx: int = 0,
     allow_uniform_backpack: bool = False,
+    effective_gender: str = "",
 ) -> str:
-    """生成超精简单色单款陪衬穿搭（纯视觉色名无HEX冗余，确保 4 图不串色不换款）。"""
+    """生成开放不锁死的日常私服防穿帮边界与非锁死氛围启发（由模型按商品调性与实景自由穿搭，4图保持同一套不跳戏）。"""
     lock = lambda v: _lock_deterministic_companion_text(str(v or ""), seed_int, slot_idx)
     if body_zone == "object":
-        sec = _clean_companion_piece(lock(color_rule.get("secondary_garment_desc") or ""), "浅木纹桌面", 9)
+        sec = _clean_companion_piece(lock(color_rule.get("secondary_garment_desc") or ""), "干净台面", 9)
         bg = _clean_companion_piece(lock(color_rule.get("background_desc") or ""), "自然背景", 9)
         return f"台面{sec}，背景{bg}"
+    vibe_hint = _pick_outfit_vibe_hint(seed_int, slot_idx, effective_gender)
+    if body_zone == "bag":
+        return f"按包款风格与场景季节自由搭配一套素净无标日常私服（{vibe_hint}，仅作色感氛围参考、不写死单品，4图全程穿同一套，禁将包身拼色或Logo印到衣服上）"
     if body_zone == "headwear":
-        ow = _clean_companion_piece(lock(color_rule.get("outerwear_desc") or ""), "素色外套", 7)
-        inn = _clean_companion_piece(lock(color_rule.get("inner_layer_desc") or ""), "白打底", 5)
-        sec = _clean_companion_piece(lock(color_rule.get("secondary_garment_desc") or ""), "素色长裤", 6)
-        return f"配{ow}、{inn}、{sec}"
+        return f"按场景自由搭配一套素净无标日常私服（{vibe_hint}，仅作氛围参考、4图一致，肩领利落不遮挡帽檐）"
     if body_zone == "handwear":
-        ow = _clean_companion_piece(lock(color_rule.get("outerwear_desc") or ""), "素色外套", 7)
-        sec = _clean_companion_piece(lock(color_rule.get("secondary_garment_desc") or ""), "户外长裤", 6)
-        return f"配{ow}露腕口、{sec}，严禁双手插兜"
+        return f"按场景自由搭配一套素净无标日常私服（{vibe_hint}，仅作氛围参考、4图一致，袖口利落露出手套腕口，禁双手插兜）"
     if body_zone == "lower_body":
-        ow = _clean_companion_piece(lock(color_rule.get("outerwear_desc") or ""), "短款上装", 7)
-        fw = _clean_companion_piece(lock(color_rule.get("footwear_desc") or ""), "休闲鞋", 5)
-        return f"配短款{ow}露腰线、{fw}"
+        is_male = str(effective_gender or "").strip() in ("男", "male", "M")
+        if is_male:
+            return f"男款合身素净日常上装（{vibe_hint}，常规衣长露出裤腰，严禁露脐超短款）与舒适日常鞋（4图穿同一套）"
+        return f"合身素净日常上装（{vibe_hint}，仅作色感氛围参考、利落露出裤腰线）与舒适鞋履（4图穿同一套不换款）"
     if body_zone == "footwear":
-        ow = _clean_companion_piece(lock(color_rule.get("outerwear_desc") or ""), "素色上装", 6)
-        sec = _clean_companion_piece(lock(color_rule.get("secondary_garment_desc") or ""), "九分裤", 6)
-        fw = _clean_companion_piece(lock(color_rule.get("footwear_desc") or ""), "素色袜", 5)
-        return f"配{ow}、{sec}露鞋、{fw}"
-    inn = _clean_companion_piece(lock(color_rule.get("inner_layer_desc") or ""), "白打底", 5)
-    sec = _clean_companion_piece(lock(color_rule.get("secondary_garment_desc") or ""), "户外裤", 6)
-    fw = _clean_companion_piece(lock(color_rule.get("footwear_desc") or ""), "徒步鞋", 5)
-    bag_clause = "可搭单侧肩带" if allow_uniform_backpack else "零背包肩带"
-    return f"禁叠穿外套且{bag_clause}，配{inn}、{sec}、{fw}"
+        return f"按鞋款调性与季节自由搭配日常素净私服（{vibe_hint}，仅作色感氛围参考、不写死单品，4图穿同一套，下装利落不遮挡整双鞋面）"
+    return f"按主品风格与季节自由搭配素净无标下装与鞋履（{vibe_hint}，仅作色感氛围参考、不写死单品，4图穿同一套，禁在外套外再叠穿他衣遮挡主品）"
 
 
 def _plan_photographer_shot_meta(
@@ -6425,63 +7804,23 @@ def _photo_find_runs(mask_1d: Any, min_len: int) -> list[tuple[int, int]]:
 
 
 def _photo_purify_wireframe(im: Any, eff_scale: str = "") -> tuple[Any, list[str]]:
-    """纯本地净底：收紧为坐姿或含水平框线时才剥离垂直方盒，防止误伤站姿笔直小腿竖线。"""
+    """纯本地净底：仅清理背景灰斑噪点与坐姿独立辅助框，严禁在站姿/行走帧擦除下肢线条。"""
     rgb = im.convert("RGB")
     arr = np.array(rgb)
     gray = np.array(rgb.convert("L"))
     h, w = gray.shape
-    ink = gray < 215
-    h_er = np.zeros_like(ink)
-    v_er = np.zeros_like(ink)
-    min_h = max(32, int(w * 0.09))
-    min_v = max(50, int(h * 0.12))
-    for y in range(int(h * 0.45), h):
-        for s, e in _photo_find_runs(ink[y], min_h):
-            h_er[max(0, y - 2) : min(h, y + 3), s:e] = True
-    had_h = int((ink & h_er).sum()) > 80
-    # 仅在坐姿(SEATED_FULL)或同时检测到水平盒顶横线(had_h)时才执行垂直立柱擦除，保护站姿小腿线条
-    if eff_scale == "SEATED_FULL" or had_h:
-        for x in range(w):
-            for s, e in _photo_find_runs(ink[int(h * 0.48) :, x], min_v):
-                v_er[int(h * 0.48) + s : int(h * 0.48) + e, max(0, x - 2) : min(w, x + 3)] = True
-    had_v = int((ink & v_er).sum()) > 80
     cleaned: list[str] = []
-    if had_h or had_v:
-        remain = ink & ~(h_er | v_er)
-        visited = np.zeros((h, w), dtype=bool)
-        comps: list[tuple[int, float, list[tuple[int, int]]]] = []
-        nbrs = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
-        ys_a, xs_a = np.where(remain)
-        for sy, sx in zip(ys_a.tolist(), xs_a.tolist()):
-            if visited[sy, sx]:
-                continue
-            q = deque([(sy, sx)])
-            visited[sy, sx] = True
-            pts: list[tuple[int, int]] = []
-            ysum = 0
-            while q:
-                cy, cx = q.popleft()
-                pts.append((cy, cx))
-                ysum += cy
-                for dy, dx in nbrs:
-                    ny, nx = cy + dy, cx + dx
-                    if 0 <= ny < h and 0 <= nx < w and not visited[ny, nx] and remain[ny, nx]:
-                        visited[ny, nx] = True
-                        q.append((ny, nx))
-            comps.append((len(pts), ysum / max(1, len(pts)), pts))
-        if comps:
-            comps.sort(key=lambda c: c[0], reverse=True)
-            main_a = comps[0][0]
-            keep = np.zeros_like(ink)
-            for area, my, pts in comps:
-                if area == main_a or my < h * 0.45 or area >= max(240, int(w * h * 0.0008)):
-                    for py, px in pts:
-                        keep[py, px] = True
-            arr[~keep] = 255
-        if had_v:
-            cleaned.append("剥离几何方盒底座")
-        elif had_h:
-            cleaned.append("剥离右侧辅助栏杆线")
+    # 仅在明确坐姿帧中才温和剥离孤立的远端长框线（避免将站姿衣摆横线、双腿竖线误判为方盒抹白截肢）
+    if eff_scale == "SEATED_FULL":
+        ink = gray < 215
+        h_er = np.zeros_like(ink)
+        min_h = max(48, int(w * 0.24))
+        for y in range(int(h * 0.55), h):
+            for s, e in _photo_find_runs(ink[y], min_h):
+                h_er[max(0, y - 1) : min(h, y + 2), s:e] = True
+        if int((ink & h_er).sum()) > 140:
+            arr[h_er] = 255
+            cleaned.append("轻量清理坐姿辅助框线")
     wmask = (arr[:, :, 0] > 238) & (arr[:, :, 1] > 238) & (arr[:, :, 2] > 238)
     arr[wmask] = 255
     return Image.fromarray(arr), cleaned
@@ -6547,6 +7886,20 @@ def _photo_load_font(size: int) -> Any:
         except OSError:
             pass
     return ImageFont.load_default()
+
+
+def _photo_enhance_pose_wireframe(pose_gray_raw: Any, *, scale_hint: float = 1.0) -> Any:
+    """自适应增强灰度线稿为 #121212 高清净底（浅细铅笔线条亦可完整保留，不丢失四肢轮廓）。"""
+    arr = np.asarray(pose_gray_raw, dtype=np.float32)
+    sc = max(0.25, min(2.0, float(scale_hint or 1.0)))
+    ink_pixels = arr[arr < 240.0]
+    p15 = float(np.percentile(ink_pixels, 15)) if len(ink_pixels) >= 32 else 110.0
+    black_floor = max(92.0, min(178.0, max(p15 + 16.0, 96.0 + max(0.0, 0.78 - sc) * 90.0)))
+    white_cut = max(black_floor + 24.0, 232.0)
+    t = np.clip((arr - black_floor) / (white_cut - black_floor), 0.0, 1.0)
+    s = t * t * (3.0 - 2.0 * t)
+    enhanced = np.round(18.0 + (255.0 - 18.0) * s).astype(np.uint8)
+    return Image.fromarray(np.stack([enhanced, enhanced, enhanced], axis=-1))
 
 
 def _render_native_phone_viewfinder(
@@ -6842,18 +8195,22 @@ def _maybe_render_photographer_shot_assets(
 
     for idx, sh in enumerate(shots_plan):
         shot_idx = int(sh.get("shot_index") or idx + 1)
-        pose_fp = Path(str(sh.get("pose_path") or "")).expanduser()
-        env_fp = Path(str(sh.get("env_path") or "")).expanduser()
-        if not (pose_fp.is_file() and env_fp.is_file()):
+        use_pose_flag = bool(sh.get("use_pose_ref", True))
+        pose_raw_str = str(sh.get("pose_path") or "").strip() if use_pose_flag else ""
+        pose_fp = Path(pose_raw_str).expanduser() if pose_raw_str else Path("")
+        env_raw_str = str(sh.get("env_path") or "").strip()
+        env_fp = Path(env_raw_str).expanduser() if env_raw_str else Path("")
+        if not env_fp.is_file():
             continue
+        has_pose_file = bool(use_pose_flag and pose_raw_str and pose_fp.is_file())
         try:
-            p_im = Image.open(pose_fp).convert("RGB")
             e_im = Image.open(env_fp).convert("RGB")
+            p_im = Image.open(pose_fp).convert("RGB") if has_pose_file else None
         except Exception as exc:
             warnings.append(f"shot_{shot_idx:02d} 打开原图失败: {exc}")
             continue
         # 单元测试使用 1x1 / 32x32 假图时跳过像素重排以保持毫秒级执行
-        if min(p_im.width, p_im.height, e_im.width, e_im.height) < 128:
+        if min(e_im.width, e_im.height) < 128 or (p_im is not None and min(p_im.width, p_im.height) < 128):
             continue
 
         try:
@@ -6940,16 +8297,24 @@ def _maybe_render_photographer_shot_assets(
                 zoomed_scene = e_im.crop((x0, y0, x1, y1)).resize((cw, ch), PIL_LANCZOS)
             floor_y_norm = 0.72 if is_object_shot else _photo_detect_floor_y_norm(zoomed_scene)
 
-            # 2) 线稿净底 + 物理落位重排（预合成人像线稿免二次裁切/加粗；器物模式保留几何线框重排）
-            if pre_pose and not is_object_shot:
+            # 2) 线稿净底 + 物理落位重排（弹性无木偶帧时跳过线稿输出，仅保留高清空镜与无边框取景器）
+            if p_im is None:
+                canvas = None
+                pose_gray_raw = Image.new("L", (cw, ch), 255)
+            elif pre_pose and not is_object_shot:
                 canvas = p_im.resize((cw, ch), PIL_LANCZOS)
                 raw_l = canvas.convert("L")
                 raw_l_arr = np.array(raw_l)
-                if not np.any(raw_l_arr < 210):
+                if not np.any(raw_l_arr < 236):
                     continue
-                if ImageFilter is not None and float((raw_l_arr < 200).mean()) > 0.018:
+                aa_mid_ratio = float(((raw_l_arr > 28) & (raw_l_arr < 236)).mean())
+                if (
+                    ImageFilter is not None
+                    and float((raw_l_arr < 200).mean()) > 0.018
+                    and aa_mid_ratio < 0.004
+                ):
                     eroded = raw_l.filter(ImageFilter.MaxFilter(3))
-                    pose_gray_raw = eroded if float((np.array(eroded) < 228).mean()) >= 0.002 else raw_l
+                    pose_gray_raw = eroded if float((np.array(eroded) < 232).mean()) >= 0.002 else raw_l
                 else:
                     pose_gray_raw = raw_l
             else:
@@ -6962,26 +8327,31 @@ def _maybe_render_photographer_shot_assets(
                             guards.append(cp)
 
                 pg = np.array(purified_pose.convert("L"))
-                pys, pxs = np.where(pg < 210)
+                pys, pxs = np.where(pg < 228)
+                if len(pxs) < 16 or len(pys) < 16:
+                    pys, pxs = np.where(pg < 242)
                 if len(pxs) == 0 or len(pys) == 0:
                     continue
                 xmin, ymin, xmax, ymax = int(pxs.min()), int(pys.min()), int(pxs.max()), int(pys.max())
+                orig_x_ctr = ((xmin + xmax) * 0.5) / max(1.0, float(p_im.width))
                 bleed_left = xmin <= max(4, int(p_im.width * 0.02))
                 bleed_bottom = ymax >= p_im.height - max(5, int(p_im.height * 0.02))
                 already_has_headroom = (ymax - ymin) / max(1, p_im.height) <= 0.83
                 is_half_portrait = eff_scale in ("CHEST_HALF", "HEAD_CLOSEUP")
 
                 canvas = Image.new("RGB", (cw, ch), (255, 255, 255))
+                sc = 1.0
                 if is_object_shot:
                     patch = purified_pose.crop((xmin, ymin, xmax + 1, ymax + 1))
+                    obj_x_ctr = max(0.38, min(0.62, orig_x_ctr))
                     if eff_scale == "OBJ_MACRO":
                         target_w_r, target_h_r, x_ctr, y_ctr = 0.76, 0.74, 0.50, 0.50
                     elif eff_scale == "OBJ_HAND":
-                        target_w_r, target_h_r, x_ctr, y_ctr = 0.64, 0.60, (0.42 if idx % 2 == 0 else 0.58), 0.54
+                        target_w_r, target_h_r, x_ctr, y_ctr = 0.64, 0.60, obj_x_ctr, 0.54
                     elif eff_scale == "OBJ_SIDE45":
-                        target_w_r, target_h_r, x_ctr, y_ctr = 0.62, 0.58, 0.58, 0.58
+                        target_w_r, target_h_r, x_ctr, y_ctr = 0.62, 0.58, obj_x_ctr, 0.58
                     else:
-                        target_w_r, target_h_r, x_ctr, y_ctr = 0.56, 0.52, (0.38 if idx % 2 == 0 else 0.60), 0.62
+                        target_w_r, target_h_r, x_ctr, y_ctr = 0.56, 0.52, obj_x_ctr, 0.62
                     sc = min((cw * target_w_r) / max(1, patch.width), (ch * target_h_r) / max(1, patch.height))
                     rw, rh = max(1, int(round(patch.width * sc))), max(1, int(round(patch.height * sc)))
                     px_pos = max(0, min(cw - rw, int(round(cw * x_ctr - rw / 2))))
@@ -7015,7 +8385,8 @@ def _maybe_render_photographer_shot_assets(
                     sc = min((cw * 0.80) / max(1, patch.width), (ch * 0.82) / max(1, patch.height))
                     rw, rh = max(1, int(round(patch.width * sc))), max(1, int(round(patch.height * sc)))
                     px_pos = max(0, (cw - rw) // 2)
-                    py_pos = max(0, (ch - rh) // 2)
+                    # 局部近景贴顶边 y=0 出画，绝不半空居中悬浮留白
+                    py_pos = 0
                     canvas.paste(patch.resize((rw, rh), PIL_LANCZOS), (px_pos, py_pos))
                     bbox = (px_pos, py_pos, px_pos + rw, py_pos + rh)
                 elif bleed_bottom and bleed_left:
@@ -7036,8 +8407,8 @@ def _maybe_render_photographer_shot_assets(
                     else:
                         sc = (ch / max(1, p_im.height)) if already_has_headroom else ((ch * 0.85) / max(1, patch.height))
                     rw, rh = max(1, int(round(patch.width * sc))), max(1, int(round(patch.height * sc)))
-                    x_half_ctr = 0.42 if idx % 2 == 0 else 0.58
-                    px_pos = max(0, min(cw - rw, int(round(cw * (x_half_ctr if is_half_portrait else 0.60) - rw / 2))))
+                    x_keep_ctr = max(0.38, min(0.62, orig_x_ctr)) if is_half_portrait else max(0.36, min(0.64, orig_x_ctr))
+                    px_pos = max(0, min(cw - rw, int(round(cw * x_keep_ctr - rw / 2))))
                     py_pos = max(0, ch - rh)
                     canvas.paste(patch.resize((rw, rh), PIL_LANCZOS), (px_pos, py_pos))
                     bbox = (px_pos, py_pos, px_pos + rw, ch)
@@ -7087,7 +8458,7 @@ def _maybe_render_photographer_shot_assets(
                         y_bot = max(0.89, min(0.95, floor_y_norm + 0.05))
                         if f"双脚落位y_bot={y_bot:.2f}>=floor_y({floor_y_norm:.2f})" not in guards:
                             guards.append(f"双脚落位y_bot={y_bot:.2f}>=floor_y({floor_y_norm:.2f})")
-                    x_ctr = 0.36 if idx % 2 == 0 else 0.58
+                    x_ctr = max(0.38, min(0.62, orig_x_ctr)) if is_half_portrait else max(0.36, min(0.64, orig_x_ctr))
                     sc = (ch * t_h_ratio) / max(1, patch.height)
                     rw, rh = max(1, int(round(patch.width * sc))), max(1, int(round(patch.height * sc)))
                     if rw > int(cw * 0.78):
@@ -7098,18 +8469,17 @@ def _maybe_render_photographer_shot_assets(
                     canvas.paste(patch.resize((rw, rh), PIL_LANCZOS), (px_pos, py_pos))
                     bbox = (px_pos, py_pos, px_pos + rw, py_pos + rh)
 
-                # 保留加粗前的原始细腻灰度线稿供取景器 AR 磨砂白单线引导使用，同时为 @图2 生成 #121212 粗黑动作线稿
+                # 保留加深前的原始细腻灰度线稿供取景器 AR 磨砂白单线引导使用，同时为 @图2 生成 #121212 抗锯齿高清动作线稿
                 pose_gray_raw = canvas.convert("L")
                 pose_gray_arr = np.array(pose_gray_raw)
-                if pre_pose and float((pose_gray_arr < 228).mean()) > 0.008:
-                    pose_thick_arr = pose_gray_arr
-                elif ImageFilter is not None:
-                    pose_thick = pose_gray_raw.filter(ImageFilter.MinFilter(3))
-                    pose_thick_arr = np.array(pose_thick)
+                if (
+                    pre_pose
+                    and float((pose_gray_arr < 210).mean()) > 0.006
+                    and float(((pose_gray_arr >= 210) & (pose_gray_arr < 252)).mean()) < 0.003
+                ):
+                    canvas = Image.fromarray(np.stack([pose_gray_arr, pose_gray_arr, pose_gray_arr], axis=-1))
                 else:
-                    pose_thick_arr = pose_gray_arr
-                pose_bin = np.where(pose_thick_arr < 228, 18, 255).astype(np.uint8)
-                canvas = Image.fromarray(np.stack([pose_bin, pose_bin, pose_bin], axis=-1))
+                    canvas = _photo_enhance_pose_wireframe(pose_gray_raw, scale_hint=sc)
 
             # 3) 渲染原生全屏手机相机取景器 HUD（768x1664，三段式零遮挡 3:4 取景窗 + 2x 超采样图标）
             vf_img = _render_native_phone_viewfinder(
@@ -7121,15 +8491,18 @@ def _maybe_render_photographer_shot_assets(
                 is_object_shot=is_object_shot,
                 has_zh_font=has_zh_font,
             )
-            out_pose = compose_out_dir / f"shot_{shot_idx:02d}_pose.png"
             out_scene = compose_out_dir / f"shot_{shot_idx:02d}_scene.png"
             out_vf = compose_out_dir / f"shot_{shot_idx:02d}_viewfinder_v2.jpg"
-            canvas.save(out_pose, format="PNG")
             zoomed_scene.save(out_scene, format="PNG")
             vf_img.save(out_vf, format="JPEG", quality=90, subsampling=0, optimize=True)
+            if canvas is not None:
+                out_pose = compose_out_dir / f"shot_{shot_idx:02d}_pose.png"
+                canvas.save(out_pose, format="PNG")
+                sh["recomposed_pose_path"] = str(out_pose)
+            else:
+                sh["recomposed_pose_path"] = ""
 
             sh["anti_defect_guards"] = guards
-            sh["recomposed_pose_path"] = str(out_pose)
             sh["zoomed_env_path"] = str(out_scene)
             sh["viewfinder_path"] = str(out_vf)
         except Exception as exc:
@@ -7168,8 +8541,8 @@ def _build_pure_chinese_shot_prompt(
         "FULL_BODY": "全身远景比例抓拍",
         "SEATED_FULL": "实景坐姿全身抓拍",
         "LOW_ANGLE_SHOE": "贴地低机位双脚特写",
-        "HAND_DETAIL": "无头手部近景特写",
-        "MACRO_DETAIL": "无头局部超近微距",
+        "HAND_DETAIL": "手部近景细节特写",
+        "MACRO_DETAIL": "局部质感近摄微距",
         "OBJ_HERO": "桌面开箱主视角中景",
         "OBJ_HAND": "单手握持实测近景",
         "OBJ_SIDE45": "四十五度侧角挂载中景",
@@ -7187,9 +8560,9 @@ def _build_pure_chinese_shot_prompt(
         if include_persona_ref:
             app_raw = str(persona.get("distilled_appearance_cn") or "").strip() or f"{persona.get('face_bone', '')}，{persona.get('hair', '')}"
             app_cn = _compact_cn(_strip_english_and_tags_for_pure_cn(app_raw).replace("\n", "，"), 34)
-            person_seg = f"{persona.get('gender', '男')}性东亚素人（{persona.get('age', '')}，{app_cn}，无墨镜无口罩），{head_and_gaze}，双唇自然轻合"
+            person_seg = f"{persona.get('gender', '男')}性东亚素人（{persona.get('age', '')}，{app_cn}，无墨镜无口罩），{head_and_gaze}，神态松弛自然"
         else:
-            person_seg = "无头局部特写构图，严禁人物头脸入镜"
+            person_seg = "局部材质与手部交互近景特写（画面仅框选细节与手部，不摄入头脸）"
     else:
         person_seg = "以户外器物为主视觉中心，无人物肖像入镜"
 
@@ -7254,6 +8627,13 @@ def _compile_single_shot_prompt_cn(
     has_visible_logo: Optional[bool] = None,
     post_locked_accessories: Optional[dict[str, Any]] = None,
     allow_face_occluding_props: bool = False,
+    effective_gender: str = "",
+    seed_int: int = 0,
+    slot_idx: int = 0,
+    assigned_gaze_slot: str = "",
+    used_gazes: Optional[set[str]] = None,
+    used_actions: Optional[set[str]] = None,
+    orientation_cue: str = "",
 ) -> dict[str, Any]:
     """编译单张 3:4 实拍分镜 Prompt（v4.2.0：5 段直白清晰、零内部矛盾、340~540 字纯视觉摄影指令）。"""
     attach_persona = (
@@ -7289,6 +8669,12 @@ def _compile_single_shot_prompt_cn(
         env_pic_ref=pic_map.get("env", ""),
         attach_pose=attach_pose,
         pose_pic_ref=pic_map.get("pose", ""),
+        seed_int=seed_int,
+        slot_idx=slot_idx,
+        assigned_gaze_slot=assigned_gaze_slot,
+        used_gazes=used_gazes,
+        used_actions=used_actions,
+        orientation_cue=orientation_cue,
     )
 
     # 1) 第1段：任务、多参绑定与外观真值（无任何多格/4图触发词）
@@ -7321,10 +8707,10 @@ def _compile_single_shot_prompt_cn(
     if "pose" in pic_map and matched_pose is not None:
         if prod_mode == "object":
             ref_parts.append(
-                f"{ord_map['pose']}锁比例，严禁抄袭 {pic_map['pose']} 中通用方盒/圆柱占位体块的外轮廓形状"
+                f"{ord_map['pose']}参考构图比例，严禁抄袭 {pic_map['pose']} 中通用占位体块的外轮廓形状"
             )
         else:
-            ref_parts.append(f"{ord_map['pose']}锁动作骨骼不画线稿")
+            ref_parts.append(f"{ord_map['pose']}仅作动作走势与站位重心软参考(禁水平镜像翻转，随实拍自然舒展，不画黑线，禁木偶僵硬感)")
     if "env" in pic_map and shot_env is not None:
         env_title = _compact_cn(_clean_env_title(_clean_corpus_meta_noise(str(shot_env.get("title") or ""))) or "实景", 9)
         v_idx = int(shot_env.get("view_index") or 1)
@@ -7358,6 +8744,7 @@ def _compile_single_shot_prompt_cn(
         seed_int=0,
         slot_idx=0,
         allow_uniform_backpack=effective_allow_bag,
+        effective_gender=effective_gender,
     )
     shot_acc_compact = str(shot_acc_info.get("compact_clause") or "").strip()
     if shot_acc_compact and include_persona_ref and prod_mode == "wearable":
@@ -7433,7 +8820,7 @@ def _compile_single_shot_prompt_cn(
                 + f"；{act_desc_clause}；{wear_short}，{compact_outfit}。"
             )
         else:
-            para2 = f"无头局部（严禁人脸）：{act_desc_clause}；{wear_short}。"
+            para2 = f"局部细节特写（聚焦主体材质与手部，头部居画幅外）：{act_desc_clause}；{wear_short}。"
     else:
         para2 = f"器物实拍：{act_desc_clause}；{compact_outfit}。"
 
@@ -7475,8 +8862,14 @@ def _compile_single_shot_prompt_cn(
     else:
         angle_cn = "平视至微仰 6°"
 
-    pose_comp_raw = str((matched_pose or {}).get("composition_cn") or "").strip() if attach_pose else ""
-    cam_comp_raw = str((shot_cam_rule or {}).get("composition_rule") or (shot_cam_rule or {}).get("framing_rule") or "").strip()
+    pose_comp_raw = _neutralize_legacy_outdoor_rule_text(
+        str((matched_pose or {}).get("composition_cn") or "").strip(),
+        is_indoor=is_indoor_env,
+    ) if attach_pose else ""
+    cam_comp_raw = _neutralize_legacy_outdoor_rule_text(
+        str((shot_cam_rule or {}).get("composition_rule") or (shot_cam_rule or {}).get("framing_rule") or "").strip(),
+        is_indoor=is_indoor_env,
+    )
     comp_short = _compact_cn(pose_comp_raw, 24) if pose_comp_raw else _compact_cn(cam_comp_raw, 18)
 
     if effective_scale == "HEAD_CLOSEUP":
@@ -7608,6 +9001,18 @@ def _compile_single_shot_prompt_cn(
     }
 
 
+def _safe_adult_age_cn(raw_age: Any, default_age: str = "24岁") -> str:
+    """确保送入生图提示词的年龄恒为成年 >=18岁，防止触及海外生图模型儿童安全拦截。"""
+    s = str(raw_age or "").strip()
+    m = re.search(r"(\d+)", s)
+    if m:
+        num = int(m.group(1))
+        if num < 18:
+            return "20岁"
+        return f"{num}岁"
+    return default_age
+
+
 def _compile_live_shot_prompt(
     *,
     sku_name: str,
@@ -7638,6 +9043,7 @@ def _compile_live_shot_prompt(
     logo_lock_header: str = "",
     post_locked_accessories: Optional[dict[str, Any]] = None,
     allow_face_occluding_props: bool = False,
+    effective_gender: str = "",
 ) -> str:
     """编译自然手机纪实摄影 De-Slop 提示词（零工程黑话、零比例冲突、分室内外与全部位适配以及物理落地光影）。"""
     clean_sku = _clean_sku_display_name_for_image_prompt(sku_name, 18, body_zone=body_zone)
@@ -7731,26 +9137,28 @@ def _compile_live_shot_prompt(
                 bind_verb = "自然贴合地戴在人物双手上"
             elif body_zone == "lower_body":
                 bind_verb = "合身利落地穿在人物下身"
+            elif body_zone == "bag":
+                bind_verb = "自然舒适地背负或手提在人物身侧（包身图案与文字仅保留在包体本身，绝不印到衣服上）"
             else:
                 bind_verb = "完整立体地穿在人物身上"
             bind_parts.append(f"将第{idx_r}张图（<Picture {idx_r}>）中的核心商品「{clean_sku}」{detail_hint}{bind_verb}{logo_guard}")
         elif role == "anchor":
             anchor_pic_idx = idx_r
-            pose_pic_hint = f"<Picture {idx_r + 1}>" if attach_pose else "文字动作"
+            pose_pic_hint = f"<Picture {idx_r + 1}>" if attach_pose else "文字动态"
             bind_parts.append(
                 f"第{idx_r}张图（<Picture {idx_r}>）为同一位素人的高清面部与发型近景定妆照，"
                 f"必须 1:1 像素级锁定 <Picture {idx_r}> 中人物的五官比例、双眼眼型与瞳距、山根鼻梁、唇形下颌骨相、肤色质感及发际线刘海分缝（严禁换人或五官漂移）；"
-                f"同时严禁照搬 <Picture {idx_r}> 的头肩大头景别，当前镜头的全身/半身景别与四肢动作必须 100% 服从 {pose_pic_hint} 黑白线稿骨架"
+                f"同时严禁照搬 <Picture {idx_r}> 的头肩大头景别，当前镜头的全身/半身景别与动作顺应 {pose_pic_hint} 自然舒展"
             )
         elif role == "pose":
             if prod_mode == "object":
-                bind_parts.append(f"对齐第{idx_r}张图（<Picture {idx_r}>）中的主体空间落位与透视比例（严禁抄袭线稿占位外框，成品不出现黑线条）")
+                bind_parts.append(f"参考第{idx_r}张图（<Picture {idx_r}>）的主体落位与透视比例（严禁抄袭占位外框，成品不出现黑线条）")
             else:
-                bind_parts.append(f"完全复刻第{idx_r}张图（<Picture {idx_r}>）中的人物空间位置与骨骼姿态（作为隐形构图骨架，成品不出现黑线条）")
+                bind_parts.append(f"轻度参考第{idx_r}张图（<Picture {idx_r}>）的动作走势与站位重心（禁水平镜像翻转朝向），结合真实身形与服饰版型自然抓拍松弛舒展（不画黑线条，禁止木偶摆拍感）")
         elif role == "env":
             env_hint = f"（{ev_fact}）" if ev_fact else ""
             env_domain = "室内空间环境与自然光线方向" if is_indoor_env else "户外实景地貌与光线方向"
-            bind_parts.append(f"自然融入第{idx_r}张图（<Picture {idx_r}>）的真实{env_domain}中{env_hint}")
+            bind_parts.append(f"自然融入第{idx_r}张图（<Picture {idx_r}>）的真实{env_domain}中{env_hint}（若原空镜局部存在修图残留灰影或色块糊块，自动按周围真实材质纹理自然平滑补全）")
     bind_sentence = f"{cam_lead}，{angle_str}：{'，'.join(bind_parts)}。"
 
     # 3) 完整素人五官骨相与神态描写：Stage A 强调清晰无遮挡微侧定妆，Stage B 移除泛化捏脸词改为强同一人锁脸
@@ -7770,19 +9178,19 @@ def _compile_live_shot_prompt(
     acc_tags_live = set(shot_acc_live.get("accessory_tags") or [])
     if prod_mode == "wearable":
         if include_persona_ref:
-            gender_cn = "男" if str(persona.get("gender") or "").strip() in ("男", "male", "M") else "女"
-            age_cn = str(persona.get("age") or "25岁").strip()
-            gaze_clean = _compact_cn(head_and_gaze, 48) or "视线顺应动作望向景外，日常抓拍不看镜头"
+            gender_cn = "男" if str(persona.get("gender") or effective_gender or "").strip() in ("男", "male", "M") else "女"
+            age_cn = _safe_adult_age_cn(persona.get("age"), "24岁")
+            gaze_clean = _compact_cn(head_and_gaze, 48) or "眼神自然松弛，像朋友随手抓拍"
             micro_expr = _compact_cn(str((matched_pose or {}).get("candid_micro_expr_cn") or ""), 22)
             if micro_expr and micro_expr not in gaze_clean:
                 gaze_clean = f"{gaze_clean}（{micro_expr}）"
             act_clean = _compact_cn(str((matched_pose or {}).get("action_prompt_cn") or action_and_hands or ""), 28)
             smile_friendly = any(k in gaze_clean for k in ("浅笑", "微扬", "微笑", "笑"))
-            mouth_clause = "禁止夸张露齿大笑或商业假笑" if smile_friendly else "神态自然放松不紧绷"
+            mouth_clause = "禁止夸张露齿大笑或影楼式假笑" if smile_friendly else "神态松弛真切不僵硬"
             prop_clause = f"，{prop_desc_sel}" if prop_desc_sel else ""
             if use_live_anchor:
                 person_clause = (
-                    f"人物与神态：与 <Picture {anchor_pic_idx}> 完全同一位{age_cn}东亚{gender_cn}青年"
+                    f"人物与神态：与 <Picture {anchor_pic_idx}> 完全同一位{age_cn}东亚{gender_cn}性"
                     f"（无论全身远景或微侧转头，面部五官骨相、眉眼鼻唇与发型分缝均与 <Picture {anchor_pic_idx}> 严丝合缝同一人），"
                     f"保留自然素颜原生肤质，{mouth_clause}，{gaze_clean}；"
                     f"动作自然舒展，{act_clean}{prop_clause}；{framing_clause}。"
@@ -7792,55 +9200,60 @@ def _compile_live_shot_prompt(
                 hair = str(persona.get("hair") or "").strip()
                 distilled = str(persona.get("distilled_appearance_cn") or "").strip()
                 raw_appear = "，".join(x for x in (bone, hair) if x) or distilled
-                appear_clean = _compact_cn(raw_appear, 52) or "自然鹅蛋脸、原生眉眼与日常清爽黑发"
+                appear_clean = _compact_cn(_strip_persona_pose_and_smile_pollution(raw_appear, keep_natural_expression=True), 52) or "自然鹅蛋脸、原生眉眼与日常清爽黑发"
                 if any(tok in act_clean for tok in ("颌前护领", "捂下巴", "遮脸", "挡脸", "掩口")):
-                    act_clean = "微侧身自然站立，单手轻触胸前门襟下方整理外搭，双手完全不遮挡下颌与面部"
+                    act_clean = "微侧身自然站立，手部自然舒展不遮挡下颌与面部"
                 if allow_face_occluding_props and (acc_tags_live & _FACE_OCCLUDING_TAGS):
-                    face_vis_clause = "面部呈自然15°~30°微侧三分之四角度，清晰锁定眉骨发际线、头肩轮廓与全套统一随身配饰（后续镜头严禁擅自摘除或更换），"
+                    if attach_pose:
+                        face_vis_clause = "动作大意轻参考参考线稿骨架并自由松弛微调，清晰锁定眉骨发际线、头肩轮廓与全套随身配饰（同帖严禁忽摘忽戴），"
+                    else:
+                        face_vis_clause = "面部呈自然微侧角度，清晰锁定眉骨发际线、头肩轮廓与全套随身配饰（同帖严禁忽摘忽戴），"
                 else:
-                    face_vis_clause = "面部呈自然15°~30°微侧三分之四角度，双眼眼型、山根鼻梁与唇形下颌完整清晰露出，"
+                    if attach_pose:
+                        face_vis_clause = "动作动势轻参考参考线稿骨架并随真实抓拍自然舒展，面部双眼眼型、山根鼻梁与唇形下颌清晰自然，"
+                    else:
+                        face_vis_clause = "面部呈自然微侧或随性抓拍角度，双眼眼型、山根鼻梁与唇形下颌清晰自然，"
+                hands_guard_clause = (
+                    "手部动作自然舒展且不遮挡脸颊与下巴，"
+                    if attach_pose
+                    else "双手自然舒展不遮挡脸颊与下巴，"
+                )
                 person_clause = (
-                    f"人物与神态：{age_cn}普通东亚{gender_cn}青年，{appear_clean}，"
+                    f"人物与神态：{age_cn}普通东亚{gender_cn}性，{appear_clean}，"
                     f"{face_vis_clause}"
-                    f"双手自然置于胸腹下方或衣侧（严禁手掌、衣领或碎发遮挡脸颊与下巴），"
+                    f"{hands_guard_clause}"
                     f"保留自然素颜肤质与原生细微纹理，{mouth_clause}，{gaze_clean}；"
                     f"动作自然舒展，{act_clean}{prop_clause}；{framing_clause}。"
                 )
         else:
             act_clean = _compact_cn(str((matched_pose or {}).get("action_prompt_cn") or action_and_hands or ""), 28)
-            person_clause = f"构图与动作：无头局部特写构图，不出现人脸与下颌，{act_clean}，{framing_clause}。"
+            person_clause = f"构图与动作：局部质感特写（画面裁切聚焦主体局部细节与手部交互，人物头部居画幅外），{act_clean}，{framing_clause}。"
     else:
         act_clean = _compact_cn(action_and_hands or "自然置放实拍", 24)
         person_clause = f"器物实拍：{act_clean}，{framing_clause}。"
 
-    # 4) 明确的下装、鞋履与材质细节（锁死具体色系，防止跨镜随机换裤换鞋）
-    lock = lambda v: _lock_deterministic_companion_text(str(v or ""), seed_int, slot_idx)
+    # 4) 开放非锁死私服防穿帮边界（不硬定死单品，由模型按商品调性与场景季节自然穿搭，同帖 4 格保持一致）
+    is_male_model = str(persona.get("gender") or effective_gender or "").strip() in ("男", "male", "M")
     if body_zone == "upper_body":
-        inn = _clean_companion_piece(lock(color_rule.get("inner_layer_desc") or ""), "素白打底", 8)
-        sec = _clean_companion_piece(lock(color_rule.get("secondary_garment_desc") or ""), "深炭灰直筒户外长裤", 10)
-        fw = _clean_companion_piece(lock(color_rule.get("footwear_desc") or ""), "灰白拼色徒步鞋", 9)
         if is_closeup_or_half:
-            outfit_detail = f"搭配{inn}与{sec}腰上部（仅拍至大腿上部近景，不露出鞋履与双脚）"
+            outfit_detail = "搭配随商品与场景协调的素净日常下装上部（仅拍半身近景，严禁外叠其他外套遮挡主品）"
         else:
-            outfit_detail = f"搭配{inn}、{sec}与{fw}"
+            outfit_detail = "自由搭配符合主品风格与当前季节的素净日常下装与舒适鞋履（全帖同套一致，无醒目商标，禁外叠其他外套遮挡主品）"
     elif body_zone == "lower_body":
-        ow = _clean_companion_piece(lock(color_rule.get("outerwear_desc") or ""), "浅色短款夹克", 10)
-        fw = _clean_companion_piece(lock(color_rule.get("footwear_desc") or ""), "日常运动鞋", 9)
-        outfit_detail = f"搭配{ow}与{fw}"
+        if is_male_model:
+            outfit_detail = "自由搭配常规合身素净男款日常上装与舒适鞋履（清晰露出裤腰与裤型，严禁露脐超短上衣，全帖同套一致）"
+        else:
+            outfit_detail = "自由搭配合身素净日常上装与鞋履（不长过胯部遮挡裤腰裤型，全帖同套一致）"
     elif body_zone == "footwear":
-        ow = _clean_companion_piece(lock(color_rule.get("outerwear_desc") or ""), "素色户外外套", 10)
-        sec = _clean_companion_piece(lock(color_rule.get("secondary_garment_desc") or ""), "深灰九分长裤", 10)
-        outfit_detail = f"搭配{ow}与{sec}清晰露出整双鞋型"
+        outfit_detail = "按鞋款调性与场景自由搭配素净日常私服（裤脚或裙摆清爽利落完整露出整双鞋面与鞋型，全帖同套一致）"
+    elif body_zone == "bag":
+        outfit_detail = "按包款风格与场景自由搭配纯素面无标日常私服（全帖同套一致，严禁将包身拼色或Logo图案印到衣服上）"
     elif body_zone == "headwear":
-        ow = _clean_companion_piece(lock(color_rule.get("outerwear_desc") or ""), "哑光户外外套", 10)
-        sec = _clean_companion_piece(lock(color_rule.get("secondary_garment_desc") or ""), "深灰长裤", 8)
-        outfit_detail = f"搭配{ow}与{sec}"
+        outfit_detail = "按场景自由搭配素净无标日常私服（全帖同套一致，不遮挡头部帽饰）"
     elif body_zone == "handwear":
-        ow = _clean_companion_piece(lock(color_rule.get("outerwear_desc") or ""), "户外夹克露腕口", 10)
-        sec = _clean_companion_piece(lock(color_rule.get("secondary_garment_desc") or ""), "户外长裤", 8)
-        outfit_detail = f"搭配{ow}与{sec}，双手自然抬起展示手套细节"
+        outfit_detail = "按场景自由搭配素净无标日常私服（袖口利落露出手套细节，禁双手插兜）"
     else:
-        bg_d = _clean_companion_piece(lock(color_rule.get("background_desc") or ""), "自然户外桌面", 10)
+        bg_d = "室内自然干净桌面或日常接触面" if is_indoor_env else "户外实景自然石阶或干净台面"
         outfit_detail = f"置于{bg_d}上真实受力摆拍"
 
     mat_clean = _compact_cn(mat_de_slop_cn, 28) or "材质结构细节清晰有真实折痕与质感"
@@ -7887,6 +9300,55 @@ def _compile_live_shot_prompt(
     return "\n".join([bind_sentence, person_clause, wear_clause, light_clause])
 
 
+def _decide_elastic_pose_ref_slots(
+    *,
+    mode: str,
+    prod_mode: str,
+    body_zone: str,
+    garment_profile: Optional[dict[str, Any]],
+    target_scales: list[str],
+    has_pose_flags: list[bool],
+    seed_int: int,
+    slot_idx: int,
+    locked_pose_slots: Optional[list[str]] = None,
+) -> list[bool]:
+    """决定 4 个分镜各自是否挂载动作线稿（主力方案 A 75% 8ref 3线稿+1微距 + 方案 B 25% 7ref 2线稿+1自由+1微距；object/微距保持 0 线稿）。"""
+    n = len(target_scales)
+    if locked_pose_slots and len(locked_pose_slots) >= n:
+        return [
+            bool(str(locked_pose_slots[i] or "").strip()) and bool(has_pose_flags[i])
+            for i in range(n)
+        ]
+    if mode == "single" or prod_mode == "object" or body_zone == "object":
+        if mode == "grid":
+            return [False] * n
+        return [bool(has_pose_flags[i]) for i in range(n)]
+
+    eligible: list[int] = []
+    for i in range(n):
+        if not has_pose_flags[i]:
+            continue
+        sc = str(target_scales[i] or "").upper()
+        if sc in ("MACRO_DETAIL", "HAND_DETAIL", "OBJ_MACRO", "OBJ_HAND"):
+            continue
+        eligible.append(i)
+
+    res = [False] * n
+    if not eligible:
+        return res
+
+    # 按 seed + slot_idx 稳定分桶：75% 方案 A（3 线稿 + 1 微距 = 8ref），25% 方案 B（2 线稿 + 1 自由 + 1 微距 = 7ref）
+    bucket = int(hashlib.sha1(f"pose-plan-v2:{seed_int}:{slot_idx}:{body_zone}".encode("utf-8")).hexdigest()[:8], 16) % 4
+    if bucket == 3 and len(eligible) >= 2:
+        k = 2
+    else:
+        k = min(len(eligible), 3)
+    rng = random.Random(int(seed_int or 0) * 37 + int(slot_idx or 0) * 997 + 202612)
+    for idx in rng.sample(eligible, k):
+        res[idx] = True
+    return res
+
+
 def compile_prompts(
     sku_name: str,
     mode: str,
@@ -7919,6 +9381,9 @@ def compile_prompts(
     has_visible_logo: Optional[bool] = None,
     logo_desc: str = "",
     allow_face_occluding_props: bool = False,
+    locked_env_order: bool = False,
+    effective_gender: str = "",
+    locked_pose_slots: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """
     编译多图参考 Prompt（v4.0.0：支持 single 单图四镜头编排、Stage A/B 实景定妆锚定链双版本输出、iPhone 原片光学与色溢融合、De-Slop 物理微质感、pure_cn_prompts 纯中文直出与 grid 兼容模式）。
@@ -7964,26 +9429,43 @@ def compile_prompts(
         f"{pv_fact_cn}{logo_lock_header}{no_back_lock}{absent_clause}{mat_clause}"
     )
 
-    zone_outfit_clause = _build_zone_outfit_clause(body_zone, color_rule, seed_int=seed_int, slot_idx=slot_idx)
+    zone_outfit_clause = _build_zone_outfit_clause(
+        body_zone,
+        color_rule,
+        seed_int=seed_int,
+        slot_idx=slot_idx,
+        effective_gender=effective_gender,
+    )
     wear_state_lock = _build_garment_wear_state_lock(prod_mode, body_zone, garment_profile, p1)
+    is_indoor_env_plan = bool(
+        (env_meta and bool(env_meta.get("is_indoor")))
+        or (env_group_views and any(bool((v or {}).get("is_indoor")) for v in env_group_views if isinstance(v, dict)))
+        or (not env_meta and "居家" in str(archetype.get("scene_desc") or ""))
+    )
     active_lighting = lighting_rule or {
-        "id": "LIGHT-OVERCAST-SOFT",
-        "lighting_tag": str((env_meta or {}).get("lighting_tag") or "overcast_soft"),
-        "title": "户外阴天自然侧顺天光",
-        "light_direction": str(camera.get("light") or "户外阴天自然侧顺天光，保留真实光比反差"),
+        "id": "LIGHT-INDOOR-WINDOW" if is_indoor_env_plan else "LIGHT-OVERCAST-SOFT",
+        "lighting_tag": str((env_meta or {}).get("lighting_tag") or ("indoor_window" if is_indoor_env_plan else "overcast_soft")),
+        "title": "室内柔和自然窗光" if is_indoor_env_plan else "户外阴天自然侧顺天光",
+        "light_direction": str(camera.get("light") or ("室内柔和自然窗光漫射，保留真实明暗反差" if is_indoor_env_plan else "户外阴天自然侧顺天光，保留真实光比反差")),
         "color_rule": str(camera.get("color_rule") or "允许人物下颌与衣料边缘自然接收周边环境微弱反射色溢，保留未修原片肤质"),
         "prompt_only": True,
     }
-    camera_text_default = _format_camera_and_lighting_text(camera, active_lighting)
+    camera_text_default = _format_camera_and_lighting_text(camera, active_lighting, is_indoor=is_indoor_env_plan)
     age_pose_guard = (
         "中老年稳重从容姿态规范：体态舒展端正、步态从容，严禁比耶、剪刀手、跳跃或装嫩卖萌动作；"
         if target_age_group == "middle_aged"
         else ""
     )
 
-    # ==================== 1. 统一构建 4 镜头 shots_plan（single 与 grid 共用动作/四视角空镜/抓拍神态与焦段规划） ====================
+    # ==================== 1. 统一构建 4 镜头 shots_plan（随机自然随拍规划 + 弹性 5~9ref 软线稿映射） ====================
     env_has_seating_plan = bool(env_meta.get("has_seating")) if env_meta else True
-    shot_specs = resolve_body_zone_shot_specs(body_zone, slot_idx, env_has_seating=env_has_seating_plan)
+    shot_specs = resolve_body_zone_shot_specs(
+        body_zone,
+        slot_idx,
+        env_has_seating=env_has_seating_plan,
+        seed_int=seed_int,
+        randomize_order=(mode != "single"),
+    )
     persona_has_file = _has_local_or_cloud_file(persona)
     views_list = [v for v in (env_group_views or []) if _has_local_or_cloud_file(v)]
     if not views_list and env_meta and _has_local_or_cloud_file(env_meta):
@@ -7994,19 +9476,49 @@ def compile_prompts(
     shots_plan: list[dict[str, Any]] = []
     mat_de_slop_cn = str((garment_profile or {}).get("material_de_slop_cn") or "").strip()
 
+    base_scales_for_elastic = [str(bsh.get("shot_scale") or "FULL_BODY").upper() for bsh in shot_specs]
+    has_pose_flags = [
+        bool(
+            use_visual_assets
+            and idx < len(pose_metas)
+            and pose_metas[idx] is not None
+            and not bool((pose_metas[idx] or {}).get("governance_demote"))
+            and bool(str((pose_metas[idx] or {}).get("file_path") or "").strip())
+        )
+        for idx in range(len(shot_specs))
+    ]
+    use_pose_flags = _decide_elastic_pose_ref_slots(
+        mode=mode,
+        prod_mode=prod_mode,
+        body_zone=body_zone,
+        garment_profile=garment_profile,
+        target_scales=base_scales_for_elastic,
+        has_pose_flags=has_pose_flags,
+        seed_int=seed_int,
+        slot_idx=slot_idx,
+        locked_pose_slots=locked_pose_slots,
+    )
+
     shot_target_scales: list[str] = []
     shot_target_pitches: list[str] = []
     for idx, base_sh in enumerate(shot_specs):
-        matched_pose = pose_metas[idx] if (use_visual_assets and idx < len(pose_metas)) else None
+        raw_pose = pose_metas[idx] if (use_visual_assets and idx < len(pose_metas)) else None
+        matched_pose = raw_pose if use_pose_flags[idx] else None
         base_sc = str(base_sh["shot_scale"])
         eff_sc = base_sc
         if prod_mode != "object" and matched_pose and matched_pose.get("shot_scale") in VALID_SHOT_SCALES:
             m_sc = str(matched_pose["shot_scale"])
-            if base_sc == "MACRO_DETAIL" and m_sc == "FULL_BODY" and body_zone == "lower_body":
-                # 裤装第4镜借用干净站姿时自动推近为 1.5x 三分近景，聚焦裤腰/抽绳/裤袋裤管不与全身镜雷同
+            # 拦截 FULL_BODY 镜头混入半身/近景文案冲突
+            if base_sc == "FULL_BODY" and m_sc in ("CHEST_HALF", "HEAD_CLOSEUP", "MACRO_DETAIL", "HAND_DETAIL"):
+                use_pose_flags[idx] = False
+                matched_pose = None
+                eff_sc = base_sc
+            elif mode == "grid":
+                # grid 四宫格严格锁定 4 选 4 互异 base_sc，绝不被线稿原始 shot_scale 覆写导致同帖重复景别
+                eff_sc = base_sc
+            elif base_sc == "MACRO_DETAIL" and m_sc == "FULL_BODY" and body_zone == "lower_body":
                 eff_sc = "THREE_QUARTER"
             elif base_sc in ("MACRO_DETAIL", "HAND_DETAIL", "CHEST_HALF", "THREE_QUARTER") and m_sc in ("FULL_BODY", "SEATED_FULL", "THREE_QUARTER"):
-                # 借用全身/七分身骨架派生局部微距/半身/七分身时，保留目标景别以激活对应的局部重排裁切
                 if m_sc == "THREE_QUARTER" and base_sc == "THREE_QUARTER":
                     eff_sc = "THREE_QUARTER"
                 elif not (body_zone == "headwear" and base_sc == "HEAD_CLOSEUP"):
@@ -8017,11 +9529,14 @@ def compile_prompts(
                 eff_sc = m_sc
         shot_target_scales.append(eff_sc)
         shot_target_pitches.append(_extract_camera_pitch(matched_pose))
-    assigned_envs = (
-        _assign_env_views_to_shots(views_list, shot_target_scales, shot_pitches=shot_target_pitches)
-        if (use_visual_assets and views_list)
-        else [None] * len(shot_specs)
-    )
+    if locked_env_order and use_visual_assets and len(views_list) == len(shot_specs):
+        assigned_envs = [dict(v) for v in views_list]
+    else:
+        assigned_envs = (
+            _assign_env_views_to_shots(views_list, shot_target_scales, shot_pitches=shot_target_pitches)
+            if (use_visual_assets and views_list)
+            else [None] * len(shot_specs)
+        )
     # 若存在同组 1~3 张空镜重复分配（同一 env_uid 出现在多个镜位），按目标景别自动错开裁切焦段与方位
     if assigned_envs and any(e is not None for e in assigned_envs):
         env_uid_list = [str((e or {}).get("asset_uid") or "") for e in assigned_envs]
@@ -8056,11 +9571,16 @@ def compile_prompts(
         allow_face_occluding_props=allow_face_occluding_props,
     )
     effective_allow_bag = bool(allow_uniform_backpack or (mode == "single" and post_locked_acc.get("has_bag")))
+    post_gaze_slots = _allocate_post_expression_slots(seed_int, slot_idx, count=len(shot_specs))
+    post_orient_slots = _allocate_post_orientation_slots(seed_int, slot_idx, env_has_seating=env_has_seating_plan)
+    post_used_gazes: set[str] = set()
+    post_used_actions: set[str] = set()
 
     for idx, base_sh in enumerate(shot_specs):
         shot_idx = int(base_sh["shot_index"])
         adapted_sh = _adapt_shot_for_verified_views(base_sh, mv_meta)
-        matched_pose = pose_metas[idx] if (use_visual_assets and idx < len(pose_metas)) else None
+        use_pose_shot = bool(use_visual_assets and idx < len(use_pose_flags) and use_pose_flags[idx])
+        matched_pose = pose_metas[idx] if (use_pose_shot and idx < len(pose_metas)) else None
 
         shot_env: Optional[dict[str, Any]] = assigned_envs[idx] if (use_visual_assets and idx < len(assigned_envs)) else None
 
@@ -8073,11 +9593,13 @@ def compile_prompts(
             and shot_env.get("file_path")
             and not bool(shot_env.get("has_seating"))
         ):
-            effective_scale = "THREE_QUARTER" if body_zone == "headwear" else "FULL_BODY"
+            other_scales = {str(shot_target_scales[j]).upper() for j in range(len(shot_target_scales)) if j != idx}
+            effective_scale = next((cand for cand in ("THREE_QUARTER", "CHEST_HALF", "FULL_BODY") if cand not in other_scales), "THREE_QUARTER")
+            shot_target_scales[idx] = effective_scale
 
         shot_cam_rule = select_camera_rule(camera_rules or [camera], body_zone, effective_scale, seed_int, slot_idx + idx)
         include_persona_ref = (prod_mode == "wearable") and (not _is_headless_shot(effective_scale, matched_pose))
-        attach_pose = use_visual_assets and (matched_pose is not None)
+        attach_pose = bool(use_pose_shot and matched_pose is not None)
         attach_env = bool(use_visual_assets and shot_env and shot_env.get("file_path"))
 
         common_kwargs = {
@@ -8123,6 +9645,13 @@ def compile_prompts(
             has_visible_logo=has_visible_logo,
             post_locked_accessories=post_locked_acc,
             allow_face_occluding_props=allow_face_occluding_props,
+            effective_gender=effective_gender,
+            seed_int=seed_int,
+            slot_idx=slot_idx,
+            assigned_gaze_slot=post_gaze_slots[idx] if idx < len(post_gaze_slots) else "",
+            used_gazes=post_used_gazes,
+            used_actions=post_used_actions,
+            orientation_cue=post_orient_slots[idx] if idx < len(post_orient_slots) else "",
         )
         prompt_text = std_compiled["prompt"]
         clean_prompt_cn = std_compiled["clean_prompt_cn"]
@@ -8157,6 +9686,7 @@ def compile_prompts(
             logo_lock_header=logo_lock_header,
             post_locked_accessories=post_locked_acc,
             allow_face_occluding_props=allow_face_occluding_props,
+            effective_gender=effective_gender,
         )
         live_anchor_prompt = (
             _compile_live_shot_prompt(
@@ -8188,6 +9718,7 @@ def compile_prompts(
                 logo_lock_header=logo_lock_header,
                 post_locked_accessories=post_locked_acc,
                 allow_face_occluding_props=allow_face_occluding_props,
+                effective_gender=effective_gender,
             )
             if (prod_mode == "wearable" and include_persona_ref)
             else live_origin_prompt
@@ -8237,10 +9768,11 @@ def compile_prompts(
             "prop_generic_desc": prop_desc_out,
             "accessory_tags": list(shot_acc_meta.get("accessory_tags") or []),
             "accessory_desc_cn": prop_desc_out,
-            "pose_uid": str(matched_pose["asset_uid"]) if matched_pose else "",
-            "pose_raw_scale": str(matched_pose.get("shot_scale") or "").strip().upper() if matched_pose else "",
-            "pose_path": str(matched_pose["file_path"]) if matched_pose else "",
-            "pose_url": str(matched_pose.get("file_url") or "") if matched_pose else "",
+            "use_pose_ref": attach_pose,
+            "pose_uid": str(matched_pose["asset_uid"]) if (attach_pose and matched_pose) else "",
+            "pose_raw_scale": str(matched_pose.get("shot_scale") or "").strip().upper() if (attach_pose and matched_pose) else "",
+            "pose_path": str(matched_pose["file_path"]) if (attach_pose and matched_pose) else "",
+            "pose_url": str(matched_pose.get("file_url") or "") if (attach_pose and matched_pose) else "",
             "env_uid": str(shot_env["asset_uid"]) if shot_env else "",
             "env_path": str(shot_env["file_path"]) if shot_env else "",
             "env_url": str(shot_env.get("file_url") or "") if shot_env else "",
@@ -8262,20 +9794,37 @@ def compile_prompts(
             "live_anchor_prompt": live_anchor_prompt,
         })
 
-    # ==================== 2. mode == "grid"（v4.2 4K 2×2 无缝四宫格真实种草直出 · 1～9 独立参考图直传） ====================
+    # ==================== 2. mode == "grid"（v4.3 4K 2×2 无缝四宫格真实随拍直出 · 5~9 张弹性参考图动态映射） ====================
     if mode == "grid":
-        valid_poses = [p for p in pose_metas if p]
-        has_pose_ref = use_visual_assets and len(valid_poses) == 4
+        active_pose_indices = [
+            i for i, sp in enumerate(shots_plan[:4])
+            if bool(sp.get("use_pose_ref")) and str(sp.get("pose_path") or "").strip()
+        ]
+        has_pose_ref = use_visual_assets and len(active_pose_indices) > 0
         has_env_ref = use_visual_assets and env_meta is not None and bool(env_meta.get("file_path"))
         quad_shorts = ("左上", "右上", "左下", "右下")
-        pose_ref_tags = ["<Picture 2>", "<Picture 3>", "<Picture 4>", "<Picture 5>"] if has_pose_ref else []
-        env_ref_tags = (
-            (["<Picture 6>", "<Picture 7>", "<Picture 8>", "<Picture 9>"] if has_pose_ref else ["<Picture 2>", "<Picture 3>", "<Picture 4>", "<Picture 5>"])
-            if has_env_ref
-            else []
+        pose_tag_map: dict[int, str] = {}
+        env_tag_map: dict[int, str] = {}
+        next_pic_idx = 2
+        for qi in active_pose_indices:
+            pose_tag_map[qi] = f"<Picture {next_pic_idx}>"
+            next_pic_idx += 1
+        if has_env_ref:
+            for qi in range(4):
+                env_tag_map[qi] = f"<Picture {next_pic_idx}>"
+                next_pic_idx += 1
+        pose_ref_tags = [pose_tag_map[qi] for qi in active_pose_indices]
+        env_ref_tags = [env_tag_map[qi] for qi in range(4)] if has_env_ref else []
+        pose_ref_range = (
+            pose_ref_tags[0]
+            if len(pose_ref_tags) == 1
+            else f"{pose_ref_tags[0]}～{pose_ref_tags[-1]}"
+        ) if pose_ref_tags else ""
+        env_ref_range = (
+            f"{env_ref_tags[0]}～{env_ref_tags[-1]}"
+            if len(env_ref_tags) >= 2
+            else (env_ref_tags[0] if env_ref_tags else "")
         )
-        pose_ref_range = "<Picture 2>～<Picture 5>" if has_pose_ref else ""
-        env_ref_range = ("<Picture 6>～<Picture 9>" if has_pose_ref else "<Picture 2>～<Picture 5>") if has_env_ref else ""
         env_extra = (
             f"（实景空镜空间光影参考：{env_meta['env_prompt_cn']}）"
             if (use_visual_assets and env_meta and env_meta.get("env_prompt_cn"))
@@ -8284,14 +9833,15 @@ def compile_prompts(
 
         ref_guide_parts: list[str] = []
         if has_pose_ref:
+            pose_pair_desc = "、".join(f"{pose_tag_map[qi]}→{quad_shorts[qi]}格" for qi in active_pose_indices)
             ref_guide_parts.append(
-                f"{'、'.join(pose_ref_tags)} 依次对应左上格、右上格、左下格、右下格的 4 张独立构图与动作线稿"
-                "（分别锁死对应格子的画幅占比与姿态构图，成片绝不保留黑线条或取景框）"
+                f"{pose_pair_desc} 为对应格的动作走势与站位软参考"
+                "（仅参考肢体重心与构图方向，按真实身形、服饰版型与随手抓拍感自然舒展，禁止木偶摆拍感，成片绝不出现黑线条或取景框；未挂载线稿的格子自由生动随拍）"
             )
         if has_env_ref:
             ref_guide_parts.append(
                 f"{'、'.join(env_ref_tags)} 依次对应左上格、右上格、左下格、右下格的 4 张独立实景纯净空镜"
-                "（分别对齐对应格子的实景地形透视、背景材质与自然光线方向，严禁出现白边文字）"
+                "（对齐对应格子的实景材质、地形透视与原有自然光线，如空镜存在去人灰影或局部模糊糊块，按周围真实纹理自然平滑补全，严禁出现白边文字）"
             )
         ref_guide_line = (
             "；".join(ref_guide_parts) + "。"
@@ -8302,7 +9852,7 @@ def compile_prompts(
         ev_fact_clean = str(env_visual_facts or "").strip()
         if has_env_ref and env_meta is not None:
             grid_env_title = _clean_env_title(str(env_meta.get("title") or "")) or str(env_meta.get("asset_uid") or "实景空镜")
-            grid_env_scene = f"严格对齐 {env_ref_range}（{grid_env_title}{('：' + ev_fact_clean) if ev_fact_clean else env_extra}）"
+            grid_env_scene = f"实景对齐 {env_ref_range}（{grid_env_title}{('：' + ev_fact_clean) if ev_fact_clean else env_extra}）"
         else:
             grid_env_scene = (
                 f"{archetype['scene_desc']}，主背景墙面/地面底色接近 {color_rule.get('background_hex', '#D4D3CE')}，"
@@ -8311,7 +9861,8 @@ def compile_prompts(
 
         bone_txt = str(persona.get("face_bone") or "").strip()
         hair_txt = str(persona.get("hair") or "").strip()
-        appear_txt = "，".join(x for x in (bone_txt, hair_txt) if x) or str(persona.get("distilled_appearance_cn") or "自然东亚青年骨相，清爽日常发型")
+        raw_appear_txt = "，".join(x for x in (bone_txt, hair_txt) if x) or str(persona.get("distilled_appearance_cn") or "自然东亚青年骨相，清爽日常发型")
+        appear_txt = _strip_persona_pose_and_smile_pollution(raw_appear_txt, keep_natural_expression=True)
         grid_acc_clause = _build_persona_accessory_clause(persona, body_zone, allow_uniform_backpack=allow_uniform_backpack)
         companion_outfit_locked = _build_compact_companion_outfit(
             body_zone,
@@ -8319,111 +9870,163 @@ def compile_prompts(
             seed_int=seed_int,
             slot_idx=slot_idx,
             allow_uniform_backpack=allow_uniform_backpack,
+            effective_gender=effective_gender,
         )
+        is_indoor_grid = bool((env_meta or {}).get("is_indoor")) or any(
+            k in grid_env_scene for k in ("室内", "居家", "客厅", "咖啡", "木地板", "瑜伽", "卧室", "玄关", "书房", "走廊", "落地窗", "民宿", "室内展厅")
+        )
+        grid_age_cn = _safe_adult_age_cn(persona.get("age"), "24岁")
+        grid_gender_cn = "男" if str(persona.get("gender") or effective_gender or "").strip() in ("男", "male", "M") else "女"
+
         if prod_mode == "wearable":
-            if body_zone == "headwear":
+            if body_zone == "bag":
+                extra_acc_items = "鸭舌帽、棒球帽、墨镜、围巾或手套"
+                grid_bag_lock = (
+                    "【四格同款主品包具统一硬锁】：全组四个格子统一背负/手提 @图1 核心包款"
+                    "（包型、尺寸比例、五金扣具、纹理配色及包身固有Logo文字跨四格完全一致，严禁单格消失或更换款式）；"
+                    "陪衬私服保持纯素面低饱和无标单品，严禁把包体拼色区块、Logo或字母克隆印到衣服胸口或袖口；"
+                    f"【跨格零额外配饰一致锁】：全组四个格子统一不额外凭空增减{extra_acc_items}；"
+                )
+            elif body_zone == "headwear":
                 extra_acc_items = "墨镜或围巾" if allow_uniform_backpack else "墨镜、围巾或手套"
                 acc_exposure_note = "四格统一稳定佩戴 @图1 主品帽饰，并完整露出衣服肩线与领口"
                 acc_single_panel_note = "严禁在单格凭空出现背包或多余饰品而后三格突然消失"
+                grid_bag_lock = ""
             elif body_zone == "handwear":
                 extra_acc_items = "鸭舌帽、棒球帽、冷帽、渔夫帽、墨镜或围巾"
                 acc_exposure_note = "四格统一佩戴 @图1 主品手套外，完整露出人物自然发型与袖口腕部"
                 acc_single_panel_note = "严禁在单格凭空出现帽子/背包而后三格突然消失"
+                grid_bag_lock = ""
             else:
                 extra_acc_items = "鸭舌帽、棒球帽、冷帽、渔夫帽、墨镜或围巾" if allow_uniform_backpack else "鸭舌帽、棒球帽、冷帽、渔夫帽、墨镜、围巾或手套"
-                acc_exposure_note = "完整露出人物自然发型与衣服肩线、领口、胸袋与臂章"
+                acc_exposure_note = "完整露出人物自然发型与衣服肩线、领口与主品全貌"
                 acc_single_panel_note = "严禁在单格凭空出现帽子/背包而后三格突然消失"
+                grid_bag_lock = ""
 
-            if allow_uniform_backpack:
-                grid_bag_lock = (
-                    "【四格同款包具统一硬锁】：全组四个格子统一背负同一款极简哑光黑色轻量户外双肩包"
-                    "（包型、肩带宽度与材质颜色跨四格严格一致，严禁单格突然消失或更换包款）；"
-                    f"【跨格零额外配饰一致锁】：全组四个格子统一严禁凭空佩戴{extra_acc_items}（严禁单格突然增减未在 @图1 出现的配饰）；"
-                )
-            else:
-                grid_bag_lock = (
-                    "【四格零背包与随身件统一硬锁】：全组四个格子一律严禁背双肩包、单肩包、斜挎包及任何背包肩带，"
-                    f"同时全组四个格子统一严禁凭空佩戴{extra_acc_items}等未在 @图1 出现的额外配饰"
-                    f"（{acc_single_panel_note}），{acc_exposure_note}；"
-                )
-            gravity_ground_lock = (
-                "【真实物理重力与双脚接地铁律】：人物必须符合真实地球重力，仅在全身、坐姿及低机位露鞋格中要求双脚鞋底 100% 稳踩对应实景地面/台阶表面并生成自然接地投影，"
-                "半身、头肩、手部及微距格严格按对应景别构图裁切（严禁为了强行露鞋而退化成全身远景），"
-                "所有格子严禁出现双脚悬空、踏在垂直墙面/金属门半空中（飞檐走壁）、单腿怪异悬空、蹲坐空气椅或手扶空气的失重穿帮；"
+            if not grid_bag_lock:
+                if allow_uniform_backpack:
+                    grid_bag_lock = (
+                        "【四格同款包具统一硬锁】：全组四个格子统一背负同一款极简哑光轻量日常背包"
+                        "（包型、肩带与颜色跨四格完全一致，严禁单格突然消失或更换包款）；"
+                        f"【跨格零额外配饰一致锁】：全组四个格子统一严禁凭空佩戴{extra_acc_items}（严禁单格突然增减未在 @图1 出现的配饰）；"
+                    )
+                else:
+                    grid_bag_lock = (
+                        "【四格零背包与随身件统一硬锁】：全组四个格子一律不额外背双肩包、单肩包、斜挎包及任何背包肩带，"
+                        f"同时全组四个格子统一严禁凭空佩戴{extra_acc_items}等未在 @图1 出现的额外配饰"
+                        f"（{acc_single_panel_note}），{acc_exposure_note}；"
+                    )
+            footwear_vis_lock = (
+                "【卖鞋四格全露鞋铁律】：本篇主品为鞋履，全组四个格子双脚主品鞋款均清晰完整入画（包括半身/坐姿/动态抓拍也保留足够脚部入画，绝不裁切丢鞋，且严禁裤脚/裙摆遮盖鞋面）；"
+                if body_zone == "footwear"
+                else ""
             )
+            gravity_ground_lock = (
+                "【真实物理重力与双脚接地铁律】：人物符合真实地球重力，全身、坐姿及低机位露鞋格双脚稳踩对应实景地面/阶面并生成自然接触阴影，"
+                "局部细节与半身近景格按对应景别自然裁切构图（不强行塞入不协调远景），"
+                "严禁出现双脚悬空踩墙、单腿怪异悬空或手扶空气的失重穿帮；"
+            )
+            env_scope_cn = "同一真实室内生活环境" if is_indoor_grid else "同一真实日常户外环境"
+            env_heal_clause = (
+                "遵循室内原有窗光/柔光方向，严禁强加户外天空树冠或刺眼直射日光；若参考空镜局部存在去人灰影或模糊色块，按周围真实材质自然平滑补全"
+                if is_indoor_grid
+                else "光线顺应实景原有天光方向；若参考空镜局部存在轻微去人灰影或修图色块模糊，按周围真实纹理平滑补全"
+            )
+            cam_text_for_anchor = _sanitize_safety_prompt_terms(camera_text_default)
+            if is_indoor_grid:
+                cam_text_for_anchor = cam_text_for_anchor.replace("户外阴天", "室内柔和").replace("户外自然", "室内自然").replace("树荫", "室内窗边光影")
             anchor_block = (
-                f"【跨四格同人锁脸与真实质感】：四格均为完全同一位{persona.get('age', '25岁')}东亚{persona.get('gender', '男')}性普通素人青年"
-                f"（{appear_txt}；四格的五官比例、双眼眼型、鼻梁唇形、发际线与刘海分缝必须高度统一如同一次自然连拍，绝不允许各格换脸；"
-                f"保留素颜原生毛孔肤质与日光微瑕，禁止影楼磨皮假脸与僵硬直视镜头假笑；{age_pose_guard}{grid_acc_clause}）；"
-                f"{grid_bag_lock}"
+                f"【跨四格同人锁脸与真实质感】：四格均为完全同一位{grid_age_cn}东亚{grid_gender_cn}性普通素人"
+                f"（{appear_txt}；仅锁定四格为同一人的五官骨相与发型，严禁复制同一张僵硬呆板表情；"
+                f"四格的面部神态、嘴角弧度、头颈偏转角与视线落点必须各不相同，呈现真实朋友连拍的鲜活情绪变化；"
+                f"保留自然素颜肤质与生动微表情，禁止影楼磨皮假脸与僵硬商业假笑，严禁水平镜像翻转商品主视角与参考朝向；{age_pose_guard}{grid_acc_clause}）；"
+                f"{grid_bag_lock}{footwear_vis_lock}"
                 f"{gravity_ground_lock}"
-                f"四格统一穿着 {p1} 核心商品搭配 {companion_outfit_locked}（陪衬单品款式颜色跨四格严格一致，仅全身/露鞋格露出鞋履），"
-                f"全程处于同一真实日常户外环境（{grid_env_scene}）；{camera_text_default}"
+                f"四格统一呈现 {p1} 核心商品，{companion_outfit_locked}（全帖保持同一套私服不跳戏），"
+                f"全程处于{env_scope_cn}（{grid_env_scene}，{env_heal_clause}）；{cam_text_for_anchor}"
             )
         else:
-            anchor_block = f"【共享一致性锚定】：全程处于同一真实日常使用场景（{grid_env_scene}），{zone_outfit_clause}{camera_text_default}"
+            env_heal_obj = "若参考空镜局部有修图痕迹，按周围真实质感自然平滑补全"
+            anchor_block = f"【共享一致性锚定】：全程处于同一真实日常使用场景（{grid_env_scene}，{env_heal_obj}），{zone_outfit_clause}{camera_text_default}"
 
         quad_names = ["左上格", "右上格", "左下格", "右下格"]
         quad_lines: list[str] = []
         for qi, sp in enumerate(shots_plan[:4]):
             q_scale = str(sp.get("shot_scale") or "FULL_BODY").upper()
             if q_scale == "MACRO_DETAIL":
-                q_cam = f"手机 {sp.get('zoom_factor') or '3x'} 微距近摄({sp.get('focal_equiv') or '75mm f/2.0'})浅景深虚化，无头局部面料与工艺微距特写（严禁露脸与全身远景）"
+                if body_zone == "footwear":
+                    q_cam = f"手机 {sp.get('zoom_factor') or '3x'} 微距近摄({sp.get('focal_equiv') or '75mm f/2.0'})浅景深虚化，斜45°贴近单只鞋面材质、鞋扣/毛绒与鞋底纹路极近微距（绝不拍成双脚并排立正重复低机位格，头部居画幅外）"
+                else:
+                    q_cam = f"手机 {sp.get('zoom_factor') or '3x'} 微距近摄({sp.get('focal_equiv') or '75mm f/2.0'})浅景深虚化，局部面料工艺与材质细节特写（聚焦局部纹理与手部互动，头部居画幅外）"
             elif q_scale == "HAND_DETAIL":
-                q_cam = f"手机 {sp.get('zoom_factor') or '2.5x'} 手部微距({sp.get('focal_equiv') or '60mm f/2.0'})浅景深虚化，无头手部交互与穿戴特写（严禁露脸与全身远景）"
+                q_cam = f"手机 {sp.get('zoom_factor') or '2.5x'} 手部微距({sp.get('focal_equiv') or '60mm f/2.0'})浅景深虚化，手部交互与穿戴细节特写（聚焦手部与单品，头部居画幅外）"
             elif q_scale == "HEAD_CLOSEUP":
                 q_cam = f"手机 {sp.get('zoom_factor') or '2x'} 人像长焦({sp.get('focal_equiv') or '50mm f/2.0'})浅景深虚化，头肩近景特写（不强求露鞋）"
             elif q_scale == "CHEST_HALF":
-                q_cam = f"手机 {sp.get('zoom_factor') or '2x'} 人像长焦({sp.get('focal_equiv') or '50mm f/2.2'})浅景深虚化，半身特写（不强求露鞋）"
+                if body_zone == "lower_body":
+                    q_cam = f"手机 {sp.get('zoom_factor') or '2x'} 中近景焦段({sp.get('focal_equiv') or '50mm f/2.2'})浅景深虚化，腰胯与上身至大腿中近景插袋、腰头走线与垂坠感特写（绝不只拍脸不露裤腰）"
+                else:
+                    q_cam = f"手机 {sp.get('zoom_factor') or '2x'} 人像长焦({sp.get('focal_equiv') or '50mm f/2.2'})浅景深虚化，半身特写（不强求露鞋）"
             elif q_scale == "THREE_QUARTER":
-                q_cam = f"手机 {sp.get('zoom_factor') or '1.5x'} 人文焦段({sp.get('focal_equiv') or '35mm f/2.2'})，三分半身（不强求露鞋）"
+                if body_zone == "footwear":
+                    q_cam = f"手机 {sp.get('zoom_factor') or '1.5x'} 人文焦段({sp.get('focal_equiv') or '35mm f/2.2'})，坐姿/台阶/倚靠中景斜侧交互抓拍（画面向下完整带出双脚鞋款与下装互动，区别于站桩行走）"
+                else:
+                    q_cam = f"手机 {sp.get('zoom_factor') or '1.5x'} 人文焦段({sp.get('focal_equiv') or '35mm f/2.2'})，中景七分身抓拍"
             elif q_scale == "SEATED_FULL":
                 q_cam = f"手机 {sp.get('zoom_factor') or '1.2x'} 实景坐姿({sp.get('focal_equiv') or '30mm f/2.8'})坐姿全身露鞋（双脚自然踩实地面/阶面带接触阴影）"
             elif q_scale == "LOW_ANGLE_SHOE":
-                q_cam = f"手机 {sp.get('zoom_factor') or '0.7x'} 贴地微仰({sp.get('focal_equiv') or '18mm f/2.8'})，双脚上脚实测特写（严禁露脸）"
+                q_cam = f"手机 {sp.get('zoom_factor') or '0.7x'} 贴地微仰({sp.get('focal_equiv') or '18mm f/2.8'})，双脚上脚实测特写（构图聚焦鞋款与脚踝）"
             elif q_scale.startswith("OBJ_"):
                 q_cam = f"手机 {sp.get('zoom_factor') or '1.5x'} 器物实拍({sp.get('focal_equiv') or '35mm f/2.4'})，{sp.get('shot_label') or '静物实景视角'}"
             else:
                 q_cam = f"手机 {sp.get('zoom_factor') or '1x'} 主摄({sp.get('focal_equiv') or '26mm f/4.0'})全身穿搭露鞋（双脚稳踩地面带真实接触阴影）"
             raw_q_act = str(sp.get("action_and_hands") or "")
             raw_q_prop = str(sp.get("prop_generic_desc") or "")
-            if not allow_uniform_backpack:
+            if not allow_uniform_backpack and body_zone != "bag":
                 raw_q_act = re.sub(r"[，,]?(?:单肩|双肩|斜挎)?(?:轻)?(?:搭|背)?(?:黑色)?(?:双肩包|单肩包|斜挎包|背包肩带|肩带)", "", raw_q_act).strip("，, ")
                 if any(k in raw_q_prop for k in ("背包", "双肩包", "斜挎包", "肩带")):
                     raw_q_prop = ""
             raw_q_act = re.sub(r"^.*?(?:<Picture\s*\d+>|@图\d+)\s*[：:]\s*", "", raw_q_act).strip()
-            q_act = _compact_cn(raw_q_act, 36)
-            q_gaze = _compact_cn(str(sp.get("head_and_gaze") or "神态放松不看镜头"), 32)
+            q_act = _sanitize_safety_prompt_terms(_compact_cn(raw_q_act, 64))
+            q_gaze = _sanitize_safety_prompt_terms(_compact_cn(str(sp.get("head_and_gaze") or "神态自然放松"), 56))
             q_prop = f"，{raw_q_prop}" if raw_q_prop else ""
-            q_head = f"人物与神态：{q_gaze}；" if sp.get("include_persona_ref", True) else "无头局部特写（不露脸）；"
+            q_head = (
+                f"人物与神态：{q_gaze}；"
+                if sp.get("include_persona_ref", True)
+                else "局部细节特写（聚焦单品工艺与局部互动，人物头脸自然出画）；"
+            )
             align_targets: list[str] = []
-            if has_pose_ref:
-                align_targets.append(f"{pose_ref_tags[qi]}（{quad_shorts[qi]}线稿）构图骨架")
-            if has_env_ref:
-                align_targets.append(f"{env_ref_tags[qi]}（{quad_shorts[qi]}空镜）实景背景")
-            align_clause = f"，严格对齐{'与'.join(align_targets)}" if align_targets else ""
+            if qi in pose_tag_map:
+                align_targets.append(f"动作走势柔和参考 {pose_tag_map[qi]}（{quad_shorts[qi]}参考动势）")
+            if qi in env_tag_map:
+                align_targets.append(f"实景融入 {env_tag_map[qi]}（{quad_shorts[qi]}实景环境）")
+            align_clause = f"，{'，'.join(align_targets)}" if align_targets else ""
+            shoe_note = "（务必完整露出双脚主品鞋款）" if (body_zone == "footwear" and prod_mode == "wearable") else ""
             quad_lines.append(
-                f"{qi+1}. {quad_names[qi]}（镜头{qi+1} · {sp.get('shot_label') or ''} · {q_cam}）：{q_head}动作 {q_act}{q_prop}{align_clause}。"
+                f"{qi+1}. {quad_names[qi]}（镜头{qi+1} · {sp.get('shot_label') or ''} · {q_cam}）：{q_head}动作 {q_act}{q_prop}{shoe_note}{align_clause}。"
             )
         if has_pose_ref and has_env_ref:
-            quad_intro = f"四格分镜严格按【左上 → 右上 → 左下 → 右下】顺序逐格一对一锁定对应线稿（{pose_ref_range}）与实景空镜（{env_ref_range}），100% 满幅铺满至格子最边缘："
+            pose_pair_short = "、".join(f"{quad_shorts[qi]}({pose_tag_map[qi]})" for qi in active_pose_indices)
+            quad_intro = f"四格分镜按【左上 → 右上 → 左下 → 右下】顺序逐格融入实景空镜（{env_ref_range}），其中 {pose_pair_short} 柔和参考对应线稿动势，其余格自由生动抓拍，100% 满幅铺满至格子最边缘："
         elif has_pose_ref:
-            quad_intro = f"四格分镜严格按【左上 → 右上 → 左下 → 右下】顺序逐格一对一锁定对应线稿（{pose_ref_range}），100% 满幅铺满至格子最边缘："
+            pose_pair_short = "、".join(f"{quad_shorts[qi]}({pose_tag_map[qi]})" for qi in active_pose_indices)
+            quad_intro = f"四格分镜按【左上 → 右上 → 左下 → 右下】顺序抓拍（其中 {pose_pair_short} 柔和参考对应线稿动势，其余格自由自然抓拍），100% 满幅铺满至格子最边缘："
         elif has_env_ref:
-            quad_intro = f"四格分镜严格按【左上 → 右上 → 左下 → 右下】顺序逐格一对一锁定对应实景空镜（{env_ref_range}），100% 满幅铺满至格子最边缘："
+            quad_intro = f"四格分镜按【左上 → 右上 → 左下 → 右下】顺序逐格融入对应实景空镜（{env_ref_range}），全部自由生动抓拍，100% 满幅铺满至格子最边缘："
         else:
             quad_intro = "四格分镜按以下四个互补视角无缝铺满全格："
         if prod_mode == "wearable":
+            light_sense = "室内柔和窗光与环境自然明暗反差" if is_indoor_grid else "自然天光光影反差、环境反射色溢"
             grid_closing_req = (
-                "最终成片要求：四格呈现出同一位普通素人在同一片实景中几分钟内用手机 1x 主摄与 2x 人像长焦切换抓拍的日常 OOTD 实拍组图，"
-                "具备自然日光光影反差、环境反射色溢、真实皮肤肌理与织物折痕，全图零文字、零边框、零网格缝隙。"
+                "最终成片要求：四格呈现出同一位普通素人在同一片真实生活场景中几分钟内用手机随手切换焦段抓拍的日常晒单组图，"
+                f"具备{light_sense}、真实皮肤肌理与织物折痕，全图零文字、零边框、零网格缝隙。"
             )
         else:
             grid_closing_req = (
-                "最终成片要求：四格呈现出同一件核心器物在同一片真实桌面/户外台面环境中几分钟内用手机切换多角度近摄抓拍的买家实测组图"
-                "（严禁凭空出现全身穿搭模特），具备自然环境光影反差、台面接触阴影与真实材质肌理，全图零文字、零边框、零网格缝隙。"
+                "最终成片要求：四格呈现出同一件核心器物/小包在同一片真实生活桌面或户外台面环境中用手机切换多角度近摄抓拍的买家实测组图"
+                "（可出现自然手持/陪拍但绝不强加全身大模特），具备真实环境光影、接触阴影与表面质感，全图零文字、零边框、零网格缝隙。"
             )
-        grid_prompt = (
+        grid_prompt = _sanitize_safety_prompt_terms(
             f"{depollution_header}\n"
             f"{dir_clause}\n"
             "【4K 2×2 无缝四宫格实拍生图任务】：生成一张 3:4 竖版超高分辨率 2×2 四宫格朋友手机日常抓拍种草组图"
@@ -8790,43 +10393,97 @@ def orchestrate_payload(payload: dict[str, Any]) -> dict[str, Any]:
         raw_has_logo = False
     has_visible_logo = _infer_has_visible_logo(raw_has_logo, logo_desc)
 
-    pose_metas, env_meta = select_poses_and_env(
-        bundle=bundle,
-        archetype=archetype,
-        cat_l3=cat_l3,
-        prod_mode=prod_mode,
-        body_zone=body_zone,
-        effective_gender=effective_gender,
-        target_age_group=target_age_group,
-        has_back=has_back,
-        seed_int=seed_int,
-        slot_idx=slot_idx,
-        use_visual_assets=use_visual_assets,
-        env_mode=env_mode,
-        garment_profile=garment_profile,
-        ranked_envs=ranked_envs,
-        lighting_style=lighting_style,
-        override_env_uid=override_env_uid,
-        disallow_seated=disallow_seated,
-        sku_history=sku_history,
+    locked_pose_slots_raw = payload.get("locked_pose_slots")
+    locked_pose_slots: Optional[list[str]] = (
+        [str(x or "").strip() for x in locked_pose_slots_raw[:4]]
+        if isinstance(locked_pose_slots_raw, list) and len(locked_pose_slots_raw) == 4
+        else None
     )
-    env_group_views = (
-        select_env_group_views(
-            bundle,
-            env_meta,
-            env_mode=env_mode,
-            lighting_style=lighting_style,
+    locked_pose_uids = [str(x).strip() for x in (payload.get("locked_pose_uids") or []) if str(x).strip()]
+    locked_env_uids = [str(x).strip() for x in (payload.get("locked_env_uids") or []) if str(x).strip()]
+    pose_metas = []
+    env_meta = None
+    env_group_views = []
+    locked_env_order = False
+    if use_visual_assets and locked_env_uids:
+        env_uid_map = {
+            str(e.get("asset_uid") or "").strip(): e
+            for e in (bundle.get("env_sheets") or [])
+            if str(e.get("asset_uid") or "").strip()
+        }
+        matched_locked_envs = [env_uid_map[u] for u in locked_env_uids if u in env_uid_map]
+        if len(matched_locked_envs) == len(locked_env_uids):
+            env_group_views = matched_locked_envs
+            env_meta = matched_locked_envs[0]
+            locked_env_order = len(matched_locked_envs) == 4
+    if use_visual_assets and (not disallow_seated) and locked_pose_slots is not None:
+        pose_uid_map = {
+            str(p.get("asset_uid") or "").strip(): p
+            for p in (bundle.get("poses") or [])
+            if str(p.get("asset_uid") or "").strip()
+        }
+        if all((not u or u in pose_uid_map) for u in locked_pose_slots):
+            pose_metas = [(pose_uid_map[u] if u else None) for u in locked_pose_slots]
+    elif use_visual_assets and (not disallow_seated) and locked_pose_uids:
+        pose_uid_map = {
+            str(p.get("asset_uid") or "").strip(): p
+            for p in (bundle.get("poses") or [])
+            if str(p.get("asset_uid") or "").strip()
+        }
+        matched_locked_poses = [pose_uid_map[u] for u in locked_pose_uids if u in pose_uid_map]
+        if len(matched_locked_poses) == len(locked_pose_uids) and len(matched_locked_poses) == 4:
+            pose_metas = matched_locked_poses
+
+    if len(pose_metas) < 4 or env_meta is None:
+        sel_poses, sel_env = select_poses_and_env(
+            bundle=bundle,
+            archetype=archetype,
+            cat_l3=cat_l3,
+            prod_mode=prod_mode,
+            body_zone=body_zone,
+            effective_gender=effective_gender,
+            target_age_group=target_age_group,
+            has_back=has_back,
             seed_int=seed_int,
             slot_idx=slot_idx,
-            global_env_uid_counts=(sku_history or {}).get("global_env_uid_counts"),
+            use_visual_assets=use_visual_assets,
+            env_mode=env_mode,
+            garment_profile=garment_profile,
+            ranked_envs=ranked_envs,
+            lighting_style=lighting_style,
+            override_env_uid=override_env_uid,
+            disallow_seated=disallow_seated,
+            sku_history=sku_history,
+            randomize_order=(str(payload.get("mode") or "single").strip().lower() != "single"),
         )
-        if use_visual_assets
-        else []
-    )
+        if len(pose_metas) < 4:
+            pose_metas = sel_poses
+        if env_meta is None:
+            env_meta = sel_env
+    if not env_group_views:
+        env_group_views = (
+            select_env_group_views(
+                bundle,
+                env_meta,
+                env_mode=env_mode,
+                lighting_style=lighting_style,
+                seed_int=seed_int,
+                slot_idx=slot_idx,
+                global_env_uid_counts=(sku_history or {}).get("global_env_uid_counts"),
+            )
+            if use_visual_assets
+            else []
+        )
 
     camera_rules = list(bundle.get("camera_rules") or bundle.get("camera_lighting_cards") or [])
     env_has_seating_cov = bool(env_meta.get("has_seating")) if env_meta else True
-    default_cover_scale = resolve_body_zone_shot_specs(body_zone, slot_idx, env_has_seating=env_has_seating_cov)[0]["shot_scale"]
+    default_cover_scale = resolve_body_zone_shot_specs(
+        body_zone,
+        slot_idx,
+        env_has_seating=env_has_seating_cov,
+        seed_int=seed_int,
+        randomize_order=(str(payload.get("mode") or "single").strip().lower() != "single"),
+    )[0]["shot_scale"]
     p0_scale = str((pose_metas[0] or {}).get("shot_scale") or "").strip().upper() if pose_metas else ""
     cover_scale = p0_scale if p0_scale in VALID_SHOT_SCALES else default_cover_scale
     camera_rule = select_camera_rule(camera_rules, body_zone, cover_scale, seed_int, slot_idx)
@@ -8897,11 +10554,19 @@ def orchestrate_payload(payload: dict[str, Any]) -> dict[str, Any]:
         has_visible_logo=has_visible_logo,
         logo_desc=logo_desc,
         allow_face_occluding_props=allow_face_occluding_props,
+        locked_env_order=locked_env_order,
+        effective_gender=effective_gender,
+        locked_pose_slots=locked_pose_slots,
     )
 
-    pose_paths = [p["file_path"] for p in pose_metas if p]
-    pose_uids = [p["asset_uid"] for p in pose_metas if p]
-    pose_urls = [p["file_url"] for p in pose_metas if p]
+    shots_plan_out = prompts_res.get("shots_plan") or []
+    active_pose_sp = [
+        sp for sp in shots_plan_out
+        if sp.get("use_pose_ref") is not False and str(sp.get("pose_path") or "").strip()
+    ]
+    pose_paths = [str(sp.get("pose_path") or "") for sp in active_pose_sp]
+    pose_uids = [str(sp.get("pose_uid") or "") for sp in active_pose_sp]
+    pose_urls = [str(sp.get("pose_url") or "") for sp in active_pose_sp]
     env_sheet_path = env_meta["file_path"] if env_meta else ""
     env_uid = env_meta["asset_uid"] if env_meta else ""
     env_url = env_meta["file_url"] if env_meta else ""
@@ -8980,7 +10645,21 @@ def orchestrate_payload(payload: dict[str, Any]) -> dict[str, Any]:
     active_env_variant = str((env_meta or {}).get("env_variant") or "")
 
     if run_mode == "grid":
-        fusion_mode = "grid"
+        if not use_visual_assets:
+            fusion_mode = "grid"
+        elif prod_mode == "object":
+            fusion_mode = "object-5ref" if bool(env_group_views or env_sheet_path) else "object-1ref"
+        else:
+            k_pos = len(pose_paths)
+            has_ev = bool(env_group_views or env_sheet_path)
+            if has_ev and k_pos == 0:
+                fusion_mode = "wearable-5ref"
+            elif has_ev and 1 <= k_pos <= 3:
+                fusion_mode = f"wearable-elastic-{5 + k_pos}ref"
+            elif has_ev and k_pos >= 4:
+                fusion_mode = "wearable-9ref"
+            else:
+                fusion_mode = "grid"
     elif prod_mode == "object":
         if use_visual_assets and len(pose_paths) == 4:
             fusion_mode = "object-single-3ref"
@@ -9043,6 +10722,19 @@ def orchestrate_payload(payload: dict[str, Any]) -> dict[str, Any]:
         if vlm_res.get("response") is not None:
             vlm_ctx["vlm_response"] = vlm_res["response"]
 
+    if prod_mode == "object" or body_zone == "object":
+        pose_plan_mode = "object_0pose"
+    elif run_mode == "grid":
+        k_pos_mode = len(pose_paths)
+        if k_pos_mode >= 3:
+            pose_plan_mode = "plan_a_3pose"
+        elif k_pos_mode == 2:
+            pose_plan_mode = "plan_b_2pose_1free"
+        else:
+            pose_plan_mode = f"elastic_{k_pos_mode}pose"
+    else:
+        pose_plan_mode = "single_mode"
+
     return {
         "version": VERSION,
         "status": "OK",
@@ -9050,6 +10742,7 @@ def orchestrate_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "skip_reason": "",
         "mode": run_mode,
         "fusion_mode": fusion_mode,
+        "pose_plan_mode": pose_plan_mode,
         "env_mode": env_mode,
         "lighting_style": lighting_style,
         "env_variant": active_env_variant,

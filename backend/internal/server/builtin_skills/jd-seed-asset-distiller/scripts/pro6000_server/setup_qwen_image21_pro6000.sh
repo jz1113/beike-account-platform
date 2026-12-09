@@ -4,7 +4,7 @@ set -eo pipefail
 # 在 NVIDIA CUDA (5090 / PRO 6000 / 4090 / A800 / A100)、摩尔线程 MUSA (MTT S4000)、华为昇腾 NPU (910B)
 # 数据盘 (/root/autodl-tmp) 一键幂等部署全套视觉清洗依赖 + 7 项模型权重（兼容无卡模式预先装模）：
 #   1) Qwen/Qwen-Image-2.1-Turbo（动作 BJD 线稿 + 静物线稿 + VLM 质检）
-#   2) black-forest-labs/FLUX.2-klein-9B（9B 4步蒸馏，专职接管场景空镜擦除与扩景）
+#   2) black-forest-labs/FLUX.2-klein-4B/9B（显存自适应：<48GB 自动部署 FLUX.2-klein-4B，>=48GB 部署 FLUX.2-klein-9B，专职接管场景空镜擦除与扩景）
 #   3) ZhengPeng7/BiRefNet（高精度主体前景抠图）
 #   4) yolo11x-seg.pt（实例分割掩码）
 #   5) yolo11x-pose.pt（人体骨架与手腕关键点）
@@ -111,9 +111,6 @@ export TMPDIR="${ROOT_DIR}/.cache/tmp"
 MODEL_ID="${1:-Qwen/Qwen-Image-2.1-Turbo}"
 MODEL_BASENAME="$(basename "${MODEL_ID}")"
 TARGET_DIR="${ROOT_DIR}/models/${MODEL_BASENAME}"
-SCENE_MODEL_ID="${SCENE_MODEL_ID:-black-forest-labs/FLUX.2-klein-9B}"
-SCENE_MODEL_BASENAME="$(basename "${SCENE_MODEL_ID}")"
-SCENE_TARGET_DIR="${ROOT_DIR}/models/${SCENE_MODEL_BASENAME}"
 MULTI_ANGLE_LORA_FILE="${MULTI_ANGLE_LORA_FILE:-${ROOT_DIR}/models/loras/qwen21_multiple_angles_v2.safetensors}"
 
 mkdir -p "${HF_HOME}" "${TORCH_HOME}" "${MODELSCOPE_CACHE}" "${YOLO_CONFIG_DIR}" "${PIP_CACHE_DIR}" "${TMPDIR}" \
@@ -268,6 +265,22 @@ print(accel, flush=True)
 PY
 )"
 echo "[ENV] ACCEL_TYPE=${ACCEL_TYPE}"
+
+if [[ -z "${SCENE_MODEL_ID:-}" ]]; then
+  _vram_mib="$("${PYTHON_BIN}" - <<'PY' 2>/dev/null || echo 0
+import torch
+print(int(torch.cuda.get_device_properties(0).total_memory / 1024**2) if torch.cuda.is_available() else 0)
+PY
+)"
+  if [[ "${ACCEL_TYPE}" == "cuda" && "${_vram_mib:-0}" -gt 0 && "${_vram_mib:-0}" -lt 48000 ]]; then
+    SCENE_MODEL_ID="black-forest-labs/FLUX.2-klein-4B"
+  else
+    SCENE_MODEL_ID="black-forest-labs/FLUX.2-klein-9B"
+  fi
+fi
+SCENE_MODEL_BASENAME="$(basename "${SCENE_MODEL_ID}")"
+SCENE_TARGET_DIR="${ROOT_DIR}/models/${SCENE_MODEL_BASENAME}"
+echo "[ENV] SCENE_MODEL_ID=${SCENE_MODEL_ID}"
 
 echo "[2/4] 检查并安全补齐推理依赖（锁定原厂 torch/torchvision 不被覆盖） ..."
 "${PYTHON_BIN}" - "${ACCEL_TYPE}" "${TMPDIR}/torch_constraints.txt" <<'PY'
@@ -479,6 +492,21 @@ else:
                 print(f"[WARN] diffusers 安装源失败 ({src}): {exc}", flush=True)
         if not installed_diff:
             raise RuntimeError("无法安装包含 QwenImage21Pipeline 与 Flux2KleinPipeline 的 diffusers 主干版本")
+
+if accel_type == "cuda":
+    try:
+        import torch as _t
+        if tuple(_t.cuda.get_device_capability(0)) >= (8, 9) and importlib.util.find_spec("torchao") is None:
+            print("[PIP] 为 sm_89+/Blackwell 显卡补装 torchao FP8 加速库 (锁定 PyTorch 版本) ...", flush=True)
+            _t_mm = tuple(int(x) for x in str(_t.__version__).split("+")[0].split(".")[:2] if x.isdigit())
+            _ao_spec = "torchao<0.15" if _t_mm < (2, 10) else "torchao"
+            _ao_cmd = [sys.executable, "-m", "pip", "install", "-U"]
+            if os.path.isfile(constraints_file):
+                _ao_cmd += ["-c", constraints_file]
+            _ao_cmd.append(_ao_spec)
+            subprocess.check_call(_ao_cmd)
+    except Exception as _ao_exc:
+        print(f"[WARN] torchao 自动安装跳过 ({_ao_exc})，将回退默认精度模式。", flush=True)
 PY
 
 "${PYTHON_BIN}" - "${ACCEL_TYPE}" <<'VERIFY_DEPS_PY'

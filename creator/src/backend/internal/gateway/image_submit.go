@@ -362,8 +362,18 @@ func submitUnifiedImageEdit(req ImageRequest, a imageAdapted) (ImageSubmitResult
 }
 
 func comflyGeminiImageModel(base, model, tier string) string {
-	if IsComflyImageBase(base) && (model == "gemini-3.1-flash-image" || model == "gemini-3.1-flash-image-preview" || model == "nano-banana-2") && (tier == "2K" || tier == "4K" || tier == "512px") {
-		return "gemini-3.1-flash-image-preview-" + strings.ToLower(tier)
+	if !IsComflyImageBase(base) {
+		return model
+	}
+	switch model {
+	case "gemini-3.1-flash-image", "gemini-3.1-flash-image-preview", "nano-banana-2":
+		if tier == "2K" || tier == "4K" || tier == "512px" {
+			return "gemini-3.1-flash-image-preview-" + strings.ToLower(tier)
+		}
+	case "gemini-nano-banana-3":
+		if tier == "2K" || tier == "4K" {
+			return "gemini-nano-banana-3-" + strings.ToLower(tier)
+		}
 	}
 	return model
 }

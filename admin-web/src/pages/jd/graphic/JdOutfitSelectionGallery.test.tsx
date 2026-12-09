@@ -323,7 +323,11 @@ describe('JdOutfitSelectionGallery', () => {
       },
     ];
 
-    const singlePost = buildMockPost(364, 1, '山风刮脸的初冬，空间灰硬壳真扛风');
+    const singlePost = buildMockPost(
+      364,
+      1,
+      '山风刮脸的初冬，空间灰硬壳真扛风',
+    );
 
     const html = renderToStaticMarkup(
       <JdOutfitSelectionGallery

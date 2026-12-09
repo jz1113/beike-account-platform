@@ -24,12 +24,17 @@ export MODELSCOPE_CACHE="${ROOT_DIR}/.cache/modelscope"
 export YOLO_CONFIG_DIR="${ROOT_DIR}/.cache/ultralytics"
 export TMPDIR="${ROOT_DIR}/.cache/tmp"
 export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
+_USER_SET_OMP_NUM_THREADS="${OMP_NUM_THREADS:-}"
+_USER_SET_MKL_NUM_THREADS="${MKL_NUM_THREADS:-}"
+export PYTHONFAULTHANDLER="${PYTHONFAULTHANDLER:-1}"
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-6}"
+export MKL_NUM_THREADS="${MKL_NUM_THREADS:-6}"
 
 mkdir -p "${ROOT_DIR}/logs" "${TMPDIR}"
 
 if command -v flock >/dev/null 2>&1; then
   exec 9>"${TMPDIR}/start_fast_vision.lock"
-  flock 9
+  flock -w 5 9 || true
 fi
 
 wait_c2c_sync_if_active() {
@@ -103,12 +108,18 @@ fi
 if compgen -G "${QWEN21_TURBO_DIR}/*/*.incomplete" >/dev/null || compgen -G "${QWEN21_TURBO_DIR}/*/*.aria2" >/dev/null; then
   NEED_SETUP=1
 fi
+_is_flux_dir_ready() {
+  local d="$1"
+  [[ -f "${d}/model_index.json" ]] || return 1
+  compgen -G "${d}/*/*.incomplete" >/dev/null && return 1
+  compgen -G "${d}/*/*.aria2" >/dev/null && return 1
+  compgen -G "${d}/transformer/*.safetensors" >/dev/null || return 1
+  return 0
+}
+
 _scene_be="${FAST_VISION_SCENE_BACKEND:-auto}"
 if [[ "${_scene_be}" != "qwen" && "${_scene_be}" != "none" && "${_scene_be}" != "off" ]]; then
-  if [[ ! -f "${FLUX2_9B_DIR}/model_index.json" && ! -f "${FLUX2_4B_DIR}/model_index.json" ]]; then
-    NEED_SETUP=1
-  fi
-  if compgen -G "${FLUX2_9B_DIR}/*/*.incomplete" >/dev/null || compgen -G "${FLUX2_9B_DIR}/*/*.aria2" >/dev/null; then
+  if ! _is_flux_dir_ready "${FLUX2_9B_DIR}" && ! _is_flux_dir_ready "${FLUX2_4B_DIR}"; then
     NEED_SETUP=1
   fi
 fi
@@ -153,7 +164,7 @@ if [[ "${NEED_SETUP}" == "1" ]]; then
       bash "${SCRIPT_DIR}/setup_qwen_image21_pro6000.sh"
     fi
   else
-    echo "[SETUP] 检测到云端首次开机或模型/依赖缺失，自动执行 7 模型 (Qwen2.1 + FLUX.2-klein-9B + 3D LoRA + 分割擦除组件) 同步安装 ..."
+    echo "[SETUP] 检测到云端首次开机或模型/依赖缺失，自动执行 7 模型 (Qwen2.1 + FLUX.2-klein-4B/9B 自适应 + 3D LoRA + 分割擦除组件) 同步安装 ..."
     bash "${SCRIPT_DIR}/setup_qwen_image21_pro6000.sh"
   fi
   PYTHON_BIN="$(resolve_accel_python)"
@@ -174,11 +185,6 @@ if [[ -f "${QWEN21_TURBO_DIR}/model_index.json" ]]; then
   export QWEN_IMAGE_MODEL_PATH="${QWEN_IMAGE_MODEL_PATH:-${QWEN21_TURBO_DIR}}"
 elif [[ -f "${QWEN21_BASE_DIR}/model_index.json" ]]; then
   export QWEN_IMAGE_MODEL_PATH="${QWEN_IMAGE_MODEL_PATH:-${QWEN21_BASE_DIR}}"
-fi
-if [[ -f "${FLUX2_9B_DIR}/model_index.json" ]]; then
-  export FLUX2_KLEIN_MODEL_PATH="${FLUX2_KLEIN_MODEL_PATH:-${FLUX2_9B_DIR}}"
-elif [[ -f "${FLUX2_4B_DIR}/model_index.json" ]]; then
-  export FLUX2_KLEIN_MODEL_PATH="${FLUX2_KLEIN_MODEL_PATH:-${FLUX2_4B_DIR}}"
 fi
 if [[ -f "${MULTI_ANGLE_LORA_FILE}" ]]; then
   export QWEN21_MULTI_ANGLE_LORA_PATH="${QWEN21_MULTI_ANGLE_LORA_PATH:-${MULTI_ANGLE_LORA_FILE}}"
@@ -221,6 +227,38 @@ IFS='|' read -r ACCEL_TYPE GPU_COUNT TOTAL_VRAM_MIB DEV_ENV_KEY <<< "${HW_INFO}"
 [[ -z "${GPU_COUNT}" || "${GPU_COUNT}" -lt 1 ]] && GPU_COUNT=1
 [[ -z "${TOTAL_VRAM_MIB}" ]] && TOTAL_VRAM_MIB=0
 
+if [[ "${TOTAL_VRAM_MIB}" -gt 0 && "${TOTAL_VRAM_MIB}" -lt 45000 ]]; then
+  if [[ "${TOTAL_VRAM_MIB}" -lt 36000 ]]; then
+    export FAST_VISION_BIREF_DEVICE="${FAST_VISION_BIREF_DEVICE:-cpu}"
+    [[ -z "${_USER_SET_OMP_NUM_THREADS}" ]] && export OMP_NUM_THREADS="2"
+    [[ -z "${_USER_SET_MKL_NUM_THREADS}" ]] && export MKL_NUM_THREADS="2"
+  elif [[ "${FORCE_BIREF_CPU:-0}" == "1" ]]; then
+    export FAST_VISION_BIREF_DEVICE="cpu"
+  fi
+  export FAST_VISION_DIT_STREAMS="${FAST_VISION_DIT_STREAMS:-1}"
+  export FAST_VISION_SCENE_STREAMS="${FAST_VISION_SCENE_STREAMS:-1}"
+  export FAST_VISION_VAE_CONCURRENCY="${FAST_VISION_VAE_CONCURRENCY:-1}"
+  export FAST_VISION_VAE_TILING="${FAST_VISION_VAE_TILING:-1}"
+  export FAST_VISION_SCENE_PHASE_SWAP="${FAST_VISION_SCENE_PHASE_SWAP:-1}"
+  export FLUX2_KLEIN_STEPS="${FLUX2_KLEIN_STEPS:-6}"
+  export FAST_VISION_LAMA_MAX_RATIO="${FAST_VISION_LAMA_MAX_RATIO:-0.10}"
+  export FAST_VISION_FLUX2_COMPOSITE="${FAST_VISION_FLUX2_COMPOSITE:-0}"
+elif [[ "${ACCEL_TYPE}" == "cuda" && "${FORCE_BIREF_CPU:-0}" != "1" ]]; then
+  unset FAST_VISION_BIREF_DEVICE
+fi
+
+PREF_SCENE_BACKEND=""
+if [[ "${TOTAL_VRAM_MIB}" -gt 0 && "${TOTAL_VRAM_MIB}" -lt 48000 && "${_scene_be}" != "flux2_klein_9b" ]] && _is_flux_dir_ready "${FLUX2_4B_DIR}"; then
+  export FLUX2_KLEIN_MODEL_PATH="${FLUX2_KLEIN_MODEL_PATH:-${FLUX2_4B_DIR}}"
+  PREF_SCENE_BACKEND="flux2_klein_4b"
+elif _is_flux_dir_ready "${FLUX2_9B_DIR}"; then
+  export FLUX2_KLEIN_MODEL_PATH="${FLUX2_KLEIN_MODEL_PATH:-${FLUX2_9B_DIR}}"
+  PREF_SCENE_BACKEND="flux2_klein_9b"
+elif _is_flux_dir_ready "${FLUX2_4B_DIR}"; then
+  export FLUX2_KLEIN_MODEL_PATH="${FLUX2_KLEIN_MODEL_PATH:-${FLUX2_4B_DIR}}"
+  PREF_SCENE_BACKEND="flux2_klein_4b"
+fi
+
 if [[ "${FORCE_RESTART:-0}" != "1" ]]; then
   ALL_LIVE=1
   for g in $(seq 0 $((GPU_COUNT - 1))); do
@@ -230,8 +268,8 @@ if [[ "${FORCE_RESTART:-0}" != "1" ]]; then
       ALL_LIVE=0
       break
     fi
-    if [[ -f "${FLUX2_9B_DIR}/model_index.json" && "${_scene_be}" != "qwen" && "${_scene_be}" != "none" && "${_scene_be}" != "off" ]]; then
-      if [[ "${h_json}" != *'"scene_backend":"flux2_klein_9b"'* ]]; then
+    if [[ -n "${PREF_SCENE_BACKEND}" && "${_scene_be}" != "qwen" && "${_scene_be}" != "none" && "${_scene_be}" != "off" ]]; then
+      if [[ "${h_json}" != *"\"scene_backend\":\"${PREF_SCENE_BACKEND}\""* ]]; then
         ALL_LIVE=0
         break
       fi
@@ -244,12 +282,60 @@ if [[ "${FORCE_RESTART:-0}" != "1" ]]; then
   fi
 fi
 
-# 停止所有历史 :6006..:6021 服务与残留进程
-pkill -f "uvicorn .*--port 60(0[6-9]|1[0-9]|2[0-1])" || true
-pkill -f "[q]wen_api" || true
-sleep 1
+_kill_uvicorn_ports() {
+  local pat="$1"
+  local pids
+  pids="$(pgrep -f "${pat}" 2>/dev/null || true)"
+  [[ -z "${pids}" ]] && return 0
+  kill ${pids} 2>/dev/null || true
+  for _ in $(seq 1 10); do
+    local alive=0
+    for pid in ${pids}; do
+      if kill -0 "${pid}" 2>/dev/null; then
+        alive=1
+        break
+      fi
+    done
+    [[ "${alive}" == "0" ]] && break
+    sleep 0.5
+  done
+  kill -9 ${pids} 2>/dev/null || true
+  sleep 1
+}
 
 cd "${WORK_DIR}"
+
+if [[ "${GPU_COUNT}" -ge 2 && "${ROLLING_RESTART:-0}" == "1" ]]; then
+  echo "[ROLLING] 检测到单机 ${GPU_COUNT} 张 ${ACCEL_TYPE} 显卡 (单卡显存 ${TOTAL_VRAM_MIB} MiB)，执行无损倒序滚动重启 :$((6006 + GPU_COUNT - 1))..:6006 ..."
+  for g in $(seq $((GPU_COUNT - 1)) -1 0); do
+    port=$((6006 + g))
+    echo "[ROLLING] 正在切换 GPU${g} (:${port}) ..."
+    _kill_uvicorn_ports "uvicorn .*--port ${port}"
+    env "${DEV_ENV_KEY}=${g}" nohup "${PYTHON_BIN}" -m uvicorn fast_vision_server:app --host 0.0.0.0 --port "${port}" --workers 1 < /dev/null > "${ROOT_DIR}/logs/api_${port}.log" 2>&1 9>&- &
+    READY_P=0
+    for i in $(seq 1 180); do
+      if curl -s -f "http://127.0.0.1:${port}/health"; then
+        echo ""
+        echo "[OK] 滚动就绪 GPU${g} :${port}!"
+        READY_P=1
+        break
+      fi
+      sleep 2
+    done
+    if [[ "${READY_P}" != "1" ]]; then
+      echo "[ERR] 滚动重启 :${port} 超时，日志尾部:"
+      tail -n 45 "${ROOT_DIR}/logs/api_${port}.log" || true
+      exit 1
+    fi
+  done
+  wait_c2c_sync_if_active
+  exit 0
+fi
+
+# 停止所有历史 :6006..:6021 服务与残留进程
+_kill_uvicorn_ports "uvicorn .*--port 60(0[6-9]|1[0-9]|2[0-1])"
+pkill -9 -f "[q]wen_api" || true
+sleep 1
 
 if [[ "${GPU_COUNT}" -ge 2 ]]; then
   echo "[MULTI-GPU] 检测到单机 ${GPU_COUNT} 张 ${ACCEL_TYPE} 显卡 (单卡显存 ${TOTAL_VRAM_MIB} MiB)，并行启动 :6006..:$((6006 + GPU_COUNT - 1)) ..."
@@ -257,7 +343,7 @@ if [[ "${GPU_COUNT}" -ge 2 ]]; then
   for g in $(seq 0 $((GPU_COUNT - 1))); do
     port=$((6006 + g))
     PORTS+=("${port}")
-    env "${DEV_ENV_KEY}=${g}" nohup "${PYTHON_BIN}" -m uvicorn fast_vision_server:app --host 0.0.0.0 --port "${port}" --workers 1 < /dev/null > "${ROOT_DIR}/logs/api_${port}.log" 2>&1 &
+    env "${DEV_ENV_KEY}=${g}" nohup "${PYTHON_BIN}" -m uvicorn fast_vision_server:app --host 0.0.0.0 --port "${port}" --workers 1 < /dev/null > "${ROOT_DIR}/logs/api_${port}.log" 2>&1 9>&- &
   done
   for port in "${PORTS[@]}"; do
     READY_P=0
@@ -288,7 +374,7 @@ if [[ "${ACCEL_TYPE}" == "cuda" && "${FAST_VISION_MODEL_BACKEND}" == "qwen_image
   export FAST_VISION_DIT_STREAMS="${FAST_VISION_DIT_STREAMS:-3}"
 fi
 
-env "${DEV_ENV_KEY}=0" nohup "${PYTHON_BIN}" -m uvicorn fast_vision_server:app --host 0.0.0.0 --port 6006 --workers 1 < /dev/null > "${ROOT_DIR}/logs/api.log" 2>&1 &
+env "${DEV_ENV_KEY}=0" nohup "${PYTHON_BIN}" -m uvicorn fast_vision_server:app --host 0.0.0.0 --port 6006 --workers 1 < /dev/null > "${ROOT_DIR}/logs/api.log" 2>&1 9>&- &
 
 echo "[INFO] Waiting for http://127.0.0.1:6006/health (accel=${ACCEL_TYPE}, total_vram=${TOTAL_VRAM_MIB}MiB, dual=${ENABLE_DUAL}) ..."
 READY_6006=0
@@ -313,7 +399,7 @@ if [[ "${ENABLE_DUAL}" == "1" ]]; then
   [[ -z "${FREE_VRAM_MIB}" ]] && FREE_VRAM_MIB=0
   if [[ "${FREE_VRAM_MIB}" -ge 44000 ]]; then
     echo "[INFO] Free VRAM ${FREE_VRAM_MIB} MiB >= 44000 MiB -> launching 2nd resident instance on :6007 ..."
-    env "${DEV_ENV_KEY}=0" nohup "${PYTHON_BIN}" -m uvicorn fast_vision_server:app --host 0.0.0.0 --port 6007 --workers 1 < /dev/null > "${ROOT_DIR}/logs/api_6007.log" 2>&1 &
+    env "${DEV_ENV_KEY}=0" nohup "${PYTHON_BIN}" -m uvicorn fast_vision_server:app --host 0.0.0.0 --port 6007 --workers 1 < /dev/null > "${ROOT_DIR}/logs/api_6007.log" 2>&1 9>&- &
     READY_6007=0
     for i in $(seq 1 120); do
       if curl -s -f http://127.0.0.1:6007/health; then

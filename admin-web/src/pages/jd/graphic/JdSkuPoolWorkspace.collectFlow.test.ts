@@ -93,6 +93,25 @@ describe('getCollectFlow 商详状态判定', () => {
     });
   });
 
+  it('多视图生成失败自动归入待回捞并显示红色「多视图失败 待回捞」', () => {
+    expect(
+      getCollectFlow(
+        makeSku({
+          imageFilter: { status: 'ai_filtered' },
+          multiview: {
+            status: 'failed',
+            error: '质检未通过',
+            hasSide: false,
+            hasBack: false,
+          },
+        }),
+      ),
+    ).toEqual({
+      label: '多视图失败 待回捞',
+      tone: 'red',
+    });
+  });
+
   it('待采集、重试中、失败放弃及人工建档状态保持不变', () => {
     expect(getCollectFlow(makeSku({ collectStatus: 'pending' }))).toEqual({
       label: '商详 待采集',

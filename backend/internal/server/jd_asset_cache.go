@@ -927,7 +927,7 @@ func (s *Server) SlimAndSyncJdStorage(ctx context.Context, opts SlimAndSyncJdSto
 						skuDir := filepath.Join(skuPoolRoot, strconv.FormatInt(sku.ID, 10))
 						if ents, rErr := os.ReadDir(skuDir); rErr == nil {
 							for _, ent := range ents {
-								if !ent.IsDir() && strings.HasPrefix(ent.Name(), "multiview_") && strings.HasSuffix(strings.ToLower(ent.Name()), ".jpg") {
+								if !ent.IsDir() && strings.HasPrefix(ent.Name(), "multiview_") && !strings.HasPrefix(ent.Name(), "multiview_failed_") && strings.HasSuffix(strings.ToLower(ent.Name()), ".jpg") {
 									localPath = filepath.Join(skuDir, ent.Name())
 									break
 								}
@@ -948,7 +948,7 @@ func (s *Server) SlimAndSyncJdStorage(ctx context.Context, opts SlimAndSyncJdSto
 						skuDir := filepath.Join(skuPoolRoot, strconv.FormatInt(sku.ID, 10))
 						if ents, rErr := os.ReadDir(skuDir); rErr == nil {
 							for _, ent := range ents {
-								if !ent.IsDir() && strings.HasPrefix(ent.Name(), "multiview_") && strings.HasSuffix(strings.ToLower(ent.Name()), ".jpg") {
+								if !ent.IsDir() && strings.HasPrefix(ent.Name(), "multiview_") && !strings.HasPrefix(ent.Name(), "multiview_failed_") && strings.HasSuffix(strings.ToLower(ent.Name()), ".jpg") {
 									localPath = filepath.Join(skuDir, ent.Name())
 									break
 								}

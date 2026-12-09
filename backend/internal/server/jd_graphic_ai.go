@@ -19,16 +19,27 @@ import (
 )
 
 type resolvedJdGraphicAiConfig struct {
-	HasRecord        bool
-	AiEnabled        bool
-	ImageFilterModel string
-	CopywritingModel string
-	PromptGenModel   string
-	ImageModel       string
-	ImageRatio       string
-	ImageResolution  string
-	ImageQuality     string
-	ImageCustomSize  string
+	ProjectKey         string
+	TokenIsolationMode string
+	HasRecord          bool
+	AiEnabled          bool
+	ImageFilterModel   string
+	CopywritingModel   string
+	PromptGenModel     string
+	MultiviewModel     string
+	ImageModel         string
+	ImageRatio         string
+	ImageResolution    string
+	ImageQuality       string
+	ImageCustomSize    string
+	VideoModel         string
+	ChatSiteID         int64
+	ImageFilterSiteID  int64
+	CopywritingSiteID  int64
+	PromptGenSiteID    int64
+	MultiviewSiteID    int64
+	ImageSiteID        int64
+	VideoSiteID        int64
 }
 
 func (s *Server) resolveJdGraphicAiConfig() resolvedJdGraphicAiConfig {
@@ -41,20 +52,38 @@ func (s *Server) resolveJdProjectAiConfig(projectKey string) resolvedJdGraphicAi
 		pk = "jd_graphic"
 	}
 	cfg, _ := s.store.GetProjectAiConfig(pk)
+	defaultImageModel := "gpt-image-2"
+	if pk == "jd_graphic" {
+		defaultImageModel = "gemini-nano-banana-2.1-4k"
+	}
 	out := resolvedJdGraphicAiConfig{
+		ProjectKey:       pk,
 		ImageFilterModel: defaultJdImageFilterModel,
 		CopywritingModel: "glm-5.3-flash",
-		PromptGenModel:   "gemini-4-argon",
-		ImageModel:       "gpt-image-2",
+		PromptGenModel:   "glm-5.3-flash",
+		MultiviewModel:   defaultJdMultiviewModel,
+		ImageModel:       defaultImageModel,
 		ImageRatio:       "3:4",
 		ImageResolution:  "4K",
 		ImageQuality:     "high",
+		VideoModel:       "magi-2",
 	}
 	if cfg == nil {
 		return out
 	}
 	out.HasRecord = true
 	out.AiEnabled = cfg.AiEnabled
+	out.TokenIsolationMode = strings.ToLower(strings.TrimSpace(cfg.AiConfig.TokenIsolationMode))
+	out.ChatSiteID = cfg.AiConfig.ChatSiteID
+	out.ImageFilterSiteID = cfg.AiConfig.ImageFilterSiteID
+	out.CopywritingSiteID = cfg.AiConfig.CopywritingSiteID
+	if out.CopywritingSiteID == 0 && out.ChatSiteID > 0 {
+		out.CopywritingSiteID = out.ChatSiteID
+	}
+	out.PromptGenSiteID = cfg.AiConfig.PromptGenSiteID
+	out.MultiviewSiteID = cfg.AiConfig.MultiviewSiteID
+	out.ImageSiteID = cfg.AiConfig.ImageSiteID
+	out.VideoSiteID = cfg.AiConfig.VideoSiteID
 
 	baseChat := strings.TrimSpace(cfg.AiConfig.ChatModel)
 	if baseChat == "" {
@@ -71,6 +100,10 @@ func (s *Server) resolveJdProjectAiConfig(projectKey string) resolvedJdGraphicAi
 	if v := strings.TrimSpace(cfg.AiConfig.PromptGenModel); v != "" {
 		out.PromptGenModel = v
 	}
+	// 多视图锚点模型严格与正式生图 ImageModel 解耦，仅当显式配置 multiviewModel 时覆盖，默认保持 gpt-image-2
+	if v := strings.TrimSpace(cfg.AiConfig.MultiviewModel); v != "" {
+		out.MultiviewModel = v
+	}
 	if v := strings.TrimSpace(cfg.AiConfig.ImageModel); v != "" {
 		out.ImageModel = v
 	}
@@ -84,28 +117,121 @@ func (s *Server) resolveJdProjectAiConfig(projectKey string) resolvedJdGraphicAi
 		out.ImageQuality = v
 	}
 	out.ImageCustomSize = strings.TrimSpace(cfg.AiConfig.ImageCustomSize)
+	if v := strings.TrimSpace(cfg.AiConfig.VideoModel); v != "" {
+		out.VideoModel = v
+	}
 	return out
+}
+
+type jdStageRouteBinding struct {
+	Stage        string `json:"stage"`
+	StageLabel   string `json:"stageLabel"`
+	ModelID      string `json:"modelId"`
+	GroupFamily  string `json:"groupFamily"`
+	BoundSiteID  int64  `json:"boundSiteId,omitempty"`
+	Ready        bool   `json:"ready"`
+	SiteID       int64  `json:"siteId,omitempty"`
+	SiteName     string `json:"siteName,omitempty"`
+	GroupName    string `json:"groupName,omitempty"`
+	ScopeType    string `json:"scopeType,omitempty"`
+	APIKeyMasked string `json:"apiKeyMasked,omitempty"`
 }
 
 func (s *Server) handleGetJdGraphicAiStatus(w http.ResponseWriter, r *http.Request) {
 	claims := getClaims(r)
-	resolved := s.resolveJdGraphicAiConfig()
+	pk := strings.TrimSpace(r.URL.Query().Get("projectKey"))
+	if pk != "jd_video" {
+		pk = "jd_graphic"
+	}
+	resolved := s.resolveJdProjectAiConfig(pk)
 	sites, _ := s.store.ListAiProviderSites(true)
 	catalog, _ := s.store.ListAiModels()
+	rctx := aigateway.RouteMatchContext{
+		ProjectKey:         pk,
+		TokenIsolationMode: resolved.TokenIsolationMode,
+	}
 
-	isModelReady := func(modelID string) bool {
-		if modelID == "" {
-			return false
+	resolveStageRoute := func(stage, stageLabel, modelID string, stageSiteID int64) jdStageRouteBinding {
+		binding := jdStageRouteBinding{
+			Stage:       stage,
+			StageLabel:  stageLabel,
+			ModelID:     strings.TrimSpace(modelID),
+			GroupFamily: aigateway.InferModelGroupFamily(modelID),
+			BoundSiteID: stageSiteID,
 		}
-		canonical, meta := aigateway.CanonicalizeModelInput(modelID, catalog)
+		if binding.ModelID == "" {
+			return binding
+		}
+		canonical, meta := aigateway.CanonicalizeModelInput(binding.ModelID, catalog)
 		var aliases []string
 		var prefs []int64
 		if meta != nil {
 			aliases = meta.Aliases
 			prefs = meta.PreferredSiteIDs
 		}
-		return len(aigateway.MatchSitesForModelWithPrefs(sites, canonical, aliases, 0, prefs)) > 0
+		matched := aigateway.MatchSitesForModelWithContext(sites, canonical, aliases, stageSiteID, prefs, rctx)
+		if len(matched) > 0 {
+			top := matched[0]
+			binding.Ready = true
+			binding.SiteID = top.ID
+			binding.SiteName = top.Name
+			binding.GroupName = top.GroupName
+			binding.ScopeType = top.ScopeType
+			binding.APIKeyMasked = top.APIKeyMasked
+		}
+		return binding
 	}
+
+	filterBinding := resolveStageRoute("imageFilter", "智能筛图", resolved.ImageFilterModel, resolved.ImageFilterSiteID)
+	multiviewBinding := resolveStageRoute("multiview", "16:9 多视图", resolved.MultiviewModel, resolved.MultiviewSiteID)
+	promptBinding := resolveStageRoute("promptGen", "提示词编排", resolved.PromptGenModel, resolved.PromptGenSiteID)
+	imageBinding := resolveStageRoute("image", "成图/首帧生图", resolved.ImageModel, resolved.ImageSiteID)
+	copyBinding := resolveStageRoute("copywriting", "文案与质检", resolved.CopywritingModel, resolved.CopywritingSiteID)
+
+	routeBindings := []jdStageRouteBinding{
+		filterBinding,
+		multiviewBinding,
+		promptBinding,
+		imageBinding,
+		copyBinding,
+	}
+	var videoBinding *jdStageRouteBinding
+	if pk == "jd_video" {
+		vb := resolveStageRoute("video", "视频生成", resolved.VideoModel, resolved.VideoSiteID)
+		videoBinding = &vb
+		routeBindings = append(routeBindings, vb)
+	}
+
+	// 检测多个不同上游分组族的模型是否共用同一把非自建站点令牌，给出混用提醒
+	siteFamilyBuckets := make(map[int64]map[string][]string)
+	siteNamesByID := make(map[int64]string)
+	siteProtoByID := make(map[int64]string)
+	for _, st := range sites {
+		siteNamesByID[st.ID] = st.Name
+		siteProtoByID[st.ID] = aigateway.ResolveProtocol(st)
+	}
+	for _, rb := range routeBindings {
+		if !rb.Ready || rb.SiteID <= 0 || siteProtoByID[rb.SiteID] == "minimax_h3" {
+			continue
+		}
+		if siteFamilyBuckets[rb.SiteID] == nil {
+			siteFamilyBuckets[rb.SiteID] = make(map[string][]string)
+		}
+		siteFamilyBuckets[rb.SiteID][rb.GroupFamily] = append(siteFamilyBuckets[rb.SiteID][rb.GroupFamily], rb.StageLabel+"("+rb.ModelID+")")
+	}
+	var groupMixWarnings []string
+	for sid, famMap := range siteFamilyBuckets {
+		if len(famMap) <= 1 {
+			continue
+		}
+		parts := make([]string, 0, len(famMap))
+		for fam, stages := range famMap {
+			parts = append(parts, fmt.Sprintf("%s组[%s]", strings.ToUpper(fam), strings.Join(stages, "、")))
+		}
+		sort.Strings(parts)
+		groupMixWarnings = append(groupMixWarnings, fmt.Sprintf("渠道「%s」当前同时承接了不同模型分组：%s。建议按上游置顶分组拆分独立令牌，防止随机串组。", siteNamesByID[sid], strings.Join(parts, " + ")))
+	}
+	sort.Strings(groupMixWarnings)
 
 	allSkills, _ := s.store.ListCenterSkills()
 	jdSkills := make([]map[string]any, 0)
@@ -113,7 +239,7 @@ func (s *Server) handleGetJdGraphicAiStatus(w http.ResponseWriter, r *http.Reque
 		if !sk.Enabled || !canViewScopedItem(claims, sk.ScopeType, sk.ProjectKeys) {
 			continue
 		}
-		if !skillMatchesProjectContext(sk, "jd_graphic") {
+		if !skillMatchesProjectContext(sk, pk) {
 			continue
 		}
 		jdSkills = append(jdSkills, map[string]any{
@@ -133,27 +259,37 @@ func (s *Server) handleGetJdGraphicAiStatus(w http.ResponseWriter, r *http.Reque
 		engineLabel = fmt.Sprintf("已挂载 %d 个京东图文 Skill，可切换指定 Skill 驱动生成", len(jdSkills))
 	}
 
-	copyReady := isModelReady(resolved.CopywritingModel)
-	writeOK(w, map[string]any{
-		"aiEnabled":        resolved.AiEnabled,
-		"chatModel":        resolved.CopywritingModel,
-		"chatReady":        copyReady,
-		"imageFilterModel": resolved.ImageFilterModel,
-		"imageFilterReady": isModelReady(resolved.ImageFilterModel),
-		"copywritingModel": resolved.CopywritingModel,
-		"copywritingReady": copyReady,
-		"promptGenModel":   resolved.PromptGenModel,
-		"promptGenReady":   isModelReady(resolved.PromptGenModel),
-		"imageModel":       resolved.ImageModel,
-		"imageReady":       isModelReady(resolved.ImageModel),
-		"imageRatio":       resolved.ImageRatio,
-		"imageResolution":  resolved.ImageResolution,
-		"imageQuality":     resolved.ImageQuality,
-		"imageCustomSize":  resolved.ImageCustomSize,
-		"engineMode":       engineMode,
-		"engineLabel":      engineLabel,
-		"skills":           jdSkills,
-	})
+	resp := map[string]any{
+		"projectKey":         pk,
+		"tokenIsolationMode": resolved.TokenIsolationMode,
+		"aiEnabled":          resolved.AiEnabled,
+		"chatModel":          resolved.CopywritingModel,
+		"chatReady":          copyBinding.Ready,
+		"imageFilterModel":   resolved.ImageFilterModel,
+		"imageFilterReady":   filterBinding.Ready,
+		"copywritingModel":   resolved.CopywritingModel,
+		"copywritingReady":   copyBinding.Ready,
+		"promptGenModel":     resolved.PromptGenModel,
+		"promptGenReady":     promptBinding.Ready,
+		"multiviewModel":     resolved.MultiviewModel,
+		"multiviewReady":     multiviewBinding.Ready,
+		"imageModel":         resolved.ImageModel,
+		"imageReady":         imageBinding.Ready,
+		"imageRatio":         resolved.ImageRatio,
+		"imageResolution":    resolved.ImageResolution,
+		"imageQuality":       resolved.ImageQuality,
+		"imageCustomSize":    resolved.ImageCustomSize,
+		"routeBindings":      routeBindings,
+		"groupMixWarnings":   groupMixWarnings,
+		"engineMode":         engineMode,
+		"engineLabel":        engineLabel,
+		"skills":             jdSkills,
+	}
+	if videoBinding != nil {
+		resp["videoModel"] = resolved.VideoModel
+		resp["videoReady"] = videoBinding.Ready
+	}
+	writeOK(w, resp)
 }
 
 func (s *Server) resolveJdGraphicAssistSkill(skillID int64, defaultSkillCode, fallbackBody string) (string, *model.CenterSkill, error) {
@@ -426,9 +562,15 @@ func (s *Server) handlePlanJdSkuDirections(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if sku != nil && store.IsJdSkuManualSalvage(*sku) {
-		writeErr(w, http.StatusBadRequest, "该商品尚未匹配到当前 SKU 图片，请先在「人工回捞池」挑图确认后再策划")
-		return
+	if sku != nil {
+		if store.IsJdSkuImageFilterSalvage(*sku) {
+			writeErr(w, http.StatusBadRequest, "该商品尚未匹配到当前 SKU 图片，请先在「人工回捞池」挑图确认后再策划")
+			return
+		}
+		if store.IsJdSkuMultiviewFailedSalvage(*sku) {
+			writeErr(w, http.StatusBadRequest, "该商品多视图生成失败，请先在「人工回捞池」采用候选多视图或重新生成后再策划")
+			return
+		}
 	}
 	resolved := s.resolveJdGraphicAiConfig()
 	if resolved.HasRecord && !resolved.AiEnabled {
@@ -456,6 +598,7 @@ func (s *Server) handlePlanJdSkuDirections(w http.ResponseWriter, r *http.Reques
 		Model:        modelID,
 		SystemPrompt: sysPrompt,
 		Prompt:       userPrompt,
+		SiteID:       resolved.CopywritingSiteID,
 		ScopeType:    "project",
 		ProjectKey:   "jd_graphic",
 		CreatedBy:    actorName,
@@ -538,8 +681,12 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 
 	anchorText := "（未入池商品，请结合传入标题与规格人工复核）"
 	if sku != nil {
-		if store.IsJdSkuManualSalvage(*sku) {
+		if store.IsJdSkuImageFilterSalvage(*sku) {
 			writeErr(w, http.StatusBadRequest, "该商品尚未匹配到当前 SKU 图片，请先在「人工回捞池」挑图确认后再生成")
+			return
+		}
+		if store.IsJdSkuMultiviewFailedSalvage(*sku) {
+			writeErr(w, http.StatusBadRequest, "该商品多视图生成失败，请先在「人工回捞池」采用候选多视图或重新生成后再生成")
 			return
 		}
 		anchorText = buildJdSkuFactAnchorText(sku)
@@ -633,6 +780,7 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 				SystemPrompt: sysPrompt,
 				Prompt:       userPrompt,
 				Images:       resolvedImages,
+				SiteID:       resolved.CopywritingSiteID,
 				ScopeType:    "project",
 				ProjectKey:   "jd_graphic",
 				CreatedBy:    actorName,
@@ -694,6 +842,7 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 				SystemPrompt: copySysPrompt,
 				Prompt:       userPrompt,
 				Images:       resolvedImages,
+				SiteID:       resolved.CopywritingSiteID,
 				ScopeType:    "project",
 				ProjectKey:   "jd_graphic",
 				CreatedBy:    actorName,
@@ -707,6 +856,7 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 				SystemPrompt: promptSysPrompt,
 				Prompt:       userPrompt,
 				Images:       resolvedImages,
+				SiteID:       resolved.PromptGenSiteID,
 				ScopeType:    "project",
 				ProjectKey:   "jd_graphic",
 				CreatedBy:    actorName,
@@ -782,6 +932,7 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 			SystemPrompt: promptSysPrompt,
 			Prompt:       userPrompt,
 			Images:       resolvedImages,
+			SiteID:       resolved.PromptGenSiteID,
 			ScopeType:    "project",
 			ProjectKey:   "jd_graphic",
 			CreatedBy:    actorName,
@@ -845,6 +996,7 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 			Resolution:  imgRes,
 			Size:        imgCustomSize,
 			Quality:     imgQual,
+			SiteID:      resolved.ImageSiteID,
 			ScopeType:   "project",
 			ProjectKey:  "jd_graphic",
 			CreatedBy:   actorName,
@@ -898,6 +1050,7 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 			Model:        chatModel,
 			SystemPrompt: sysPrompt,
 			Prompt:       userPrompt,
+			SiteID:       resolved.CopywritingSiteID,
 			ScopeType:    "project",
 			ProjectKey:   "jd_graphic",
 			CreatedBy:    actorName,

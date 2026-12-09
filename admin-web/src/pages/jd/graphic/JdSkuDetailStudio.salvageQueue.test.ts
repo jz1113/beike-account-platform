@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { JdSkuPoolItem } from '@/services/manage/types';
 import { pickNextSalvageSku } from './JdSkuDetailStudio';
+import {
+  filterJdSalvageItemsBySource,
+  normalizeJdSalvageSourceFilter,
+  resolveJdSalvageQuickTargets,
+} from './jdSalvageHelpers';
 
 function makeSalvageSku(id: number): JdSkuPoolItem {
   return {
@@ -83,5 +88,83 @@ describe('pickNextSalvageSku 人工回捞自动跳转选品逻辑', () => {
     const fresh = [makeSalvageSku(10)];
     expect(pickNextSalvageSku(prev, fresh, 10)).toBeNull();
     expect(pickNextSalvageSku(prev, [], 10)).toBeNull();
+  });
+});
+
+function makeMultiviewFailedSku(
+  id: number,
+  extra?: Partial<JdSkuPoolItem>,
+): JdSkuPoolItem {
+  return {
+    ...makeSalvageSku(id),
+    imageFilter: { status: 'ai_filtered' },
+    multiview: {
+      status: 'failed',
+      hasSide: false,
+      hasBack: false,
+      error: '质检不通过',
+    },
+    ...extra,
+  };
+}
+
+describe('人工回捞来源过滤与快速按钮目标解析', () => {
+  it('规范化回捞来源子标签，非法值回退为 all', () => {
+    expect(normalizeJdSalvageSourceFilter(null)).toBe('all');
+    expect(normalizeJdSalvageSourceFilter('')).toBe('all');
+    expect(normalizeJdSalvageSourceFilter('unknown')).toBe('all');
+    expect(normalizeJdSalvageSourceFilter('multiview_failed')).toBe(
+      'multiview_failed',
+    );
+    expect(normalizeJdSalvageSourceFilter('image_filter')).toBe('image_filter');
+  });
+
+  it('按来源子标签准确过滤筛图零匹配与多视图失败项', () => {
+    const filterItem = makeSalvageSku(1);
+    const mvFailedItem = makeMultiviewFailedSku(2);
+    const bothItem = makeSalvageSku(3);
+    bothItem.multiview = { status: 'failed', hasSide: false, hasBack: false };
+    const list = [filterItem, mvFailedItem, bothItem];
+
+    expect(filterJdSalvageItemsBySource(list, 'all').map((it) => it.id)).toEqual(
+      [1, 2, 3],
+    );
+    expect(
+      filterJdSalvageItemsBySource(list, 'multiview_failed').map((it) => it.id),
+    ).toEqual([2]);
+    expect(
+      filterJdSalvageItemsBySource(list, 'image_filter').map((it) => it.id),
+    ).toEqual([1, 3]);
+  });
+
+  it('未勾选时取全量当前列表并仅将未运行的多视图失败项纳入重跑列表', () => {
+    const list = [
+      makeSalvageSku(101),
+      makeMultiviewFailedSku(102),
+      makeMultiviewFailedSku(103, { autoProducing: true }),
+      makeMultiviewFailedSku(104, {
+        multiview: { status: 'generating', hasSide: false, hasBack: false },
+      }),
+      makeMultiviewFailedSku(105),
+    ];
+
+    const res = resolveJdSalvageQuickTargets(list, []);
+    expect(res.salvageTargets.map((it) => it.id)).toEqual([
+      101, 102, 103, 104, 105,
+    ]);
+    expect(res.multiviewRetryIds).toEqual([102, 105]);
+  });
+
+  it('勾选子集时严格限定在勾选范围并保持列表首条跳转顺序', () => {
+    const list = [
+      makeSalvageSku(201),
+      makeMultiviewFailedSku(202),
+      makeSalvageSku(203),
+      makeMultiviewFailedSku(204),
+    ];
+
+    const res = resolveJdSalvageQuickTargets(list, [204, 201, 'bad']);
+    expect(res.salvageTargets.map((it) => it.id)).toEqual([201, 204]);
+    expect(res.multiviewRetryIds).toEqual([204]);
   });
 });

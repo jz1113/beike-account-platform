@@ -140,7 +140,7 @@ export const AI_CHANNEL_PRESETS: readonly AiChannelPreset[] = [
     protocolMode: 'minimax_cn',
     region: 'cn',
     allowAnyModel: false,
-    supportedModels: ['minimax-h3-image', 'minimax-h3-max'],
+    supportedModels: ['minimax-h3-image', 'minimax-h3-max', 'speech-2.8-hd'],
     priority: 90,
     remark: 'MiniMax 生图与视频官方直连通道',
   },
@@ -169,7 +169,13 @@ export const AI_CHANNEL_PRESETS: readonly AiChannelPreset[] = [
       'gemini-4-neon',
       'gemini-4-hydrogen',
       'gemini-4-argon',
+      'gemini-nano-banana-3-4k',
+      'gemini-nano-banana-3-2k',
+      'gemini-nano-banana-3',
       'gemini-nano-banana-2.1',
+      'gemini-nano-banana-2.1-2k',
+      'gemini-nano-banana-2.1-4k',
+      'gemini-3.1-flash-image-preview',
       'gemini-omni-1.2-flash',
     ],
     priority: 85,
@@ -255,16 +261,22 @@ export const AI_CHANNEL_PRESETS: readonly AiChannelPreset[] = [
   {
     key: 'minimax_h3',
     name: '英伟达自建',
-    subtitle: 'AutoDL / SSH 隧道 · 双模型 OpenAI /v1 推理（支持 LoRA）',
+    subtitle:
+      'AutoDL 统一云卡网关 · 4模型 OpenAI /v1 推理（支持 LoRA / 蒙版编辑）',
     baseUrl: 'http://127.0.0.1:6006',
     alternateHosts: ['seetacloud.com', 'autodl.com', 'autodl.pro'],
     protocolMode: 'minimax_h3',
     region: 'cn',
     allowAnyModel: false,
-    supportedModels: ['minimax-h3-image', 'qwen-image-2.1-turbo'],
+    supportedModels: [
+      'minimax-h3-image',
+      'moss-image-sft',
+      'qwen-image-2.1-turbo',
+      'flux.2-klein-4b',
+    ],
     priority: 135,
     remark:
-      'NVIDIA RTX PRO 6000 自建双模型推理服务（MiniMax-H3-Image :6006 & Qwen-Image-2.1-Turbo :6007），统一 OpenAI /v1/images 接口与原位 LoRA 热切换（免 API Key）',
+      'AutoDL 云卡统一绘图网关（单端口 :6006 / :8443，支持 MiniMax-H3-Image、MOSS-Image-SFT、Qwen-Image-2.1-Turbo、FLUX.2-klein-4B 四模型，OpenAI /v1/images 协议、/v1/loras 原位热切换与 Bearer Key 鉴权）',
   },
 ];
 

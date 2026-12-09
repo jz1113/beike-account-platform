@@ -61,8 +61,12 @@ func InvokeMultimodalChat(ctx context.Context, st *store.Store, req ChatInvokeRe
 	if err != nil {
 		return nil, err
 	}
-	candidates := MatchSitesForModelWithPrefs(sites, canonical, aliases, req.SiteID, modelPreferredSiteIDs)
+	rctx := ResolveRouteContextForProject(st, req.ProjectKey)
+	candidates := MatchSitesForModelWithContext(sites, canonical, aliases, req.SiteID, modelPreferredSiteIDs, rctx)
 	if len(candidates) == 0 {
+		if rctx.ProjectKey != "" && rctx.TokenIsolationMode == TokenIsolationStrict {
+			return nil, fmt.Errorf("项目「%s」已开启严格令牌隔离，未找到绑定该项目且支持多模态模型「%s」的专属分组令牌，请在「渠道与密钥」配置对应分组令牌并授权该项目", rctx.ProjectKey, canonical)
+		}
 		return nil, fmt.Errorf("未找到支持模型「%s」的已启用站点，请先在「外部模型接入」配置站点 URL 与 API Key", canonical)
 	}
 
@@ -86,7 +90,9 @@ func InvokeMultimodalChat(ctx context.Context, st *store.Store, req ChatInvokeRe
 	var lastErr error
 	var firstTransientErr error
 	var lastRaw string
+	lastSite := candidates[0]
 	for _, site := range candidates {
+		lastSite = site
 		proto := ResolveProtocol(site)
 		wireModel := ResolveWireModel(site, canonical)
 		endpoint, headers, body := buildChatWireRequest(site, proto, wireModel, finalMsgs, temp, req.MaxTokens)
@@ -139,7 +145,7 @@ func InvokeMultimodalChat(ctx context.Context, st *store.Store, req ChatInvokeRe
 			_ = st.InsertPullLog(model.PullLog{
 				Direction:  "outbound",
 				ScopeType:  scopeType,
-				Channel:    "外部模型-" + site.Name,
+				Channel:    FormatSiteChannelLabel(site),
 				Endpoint:   endpoint,
 				ModelName:  canonical,
 				TaskID:     taskID,
@@ -188,6 +194,9 @@ func InvokeMultimodalChat(ctx context.Context, st *store.Store, req ChatInvokeRe
 		ScopeType:    scopeType,
 		ProjectKey:   req.ProjectKey,
 		ModelID:      canonical,
+		SiteID:       lastSite.ID,
+		SiteName:     lastSite.Name,
+		SiteBaseURL:  lastSite.BaseURL,
 		Status:       "FAILED",
 		Progress:     "0%",
 		PEEnabled:    peEnabled,

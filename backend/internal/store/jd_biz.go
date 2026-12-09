@@ -827,6 +827,7 @@ func (s *Store) BackupAndPurgeJdGraphicContents() (backupPath string, deleted in
 		return backupPath, 0, dErr
 	}
 	deleted, _ = res.RowsAffected()
+	_, _ = s.db.Exec(`DELETE FROM jd_visual_asset_usage_events`)
 
 	for _, id := range ids {
 		s.removeJdContentUploadDir(id)

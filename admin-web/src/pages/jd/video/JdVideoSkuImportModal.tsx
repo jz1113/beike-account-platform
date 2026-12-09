@@ -281,7 +281,9 @@ export const JdVideoSkuImportModal: React.FC<JdVideoSkuImportModalProps> = ({
 
         <Text type="secondary" style={{ fontSize: 12 }}>
           支持 5 列或标准 6 列：一级分类 / 二级分类 / 三级分类 / 商品sku编号 /
-          Sku名称 / [可选]最大可制作（默认 1 条，单日上限 5 条；仅写入视频池）
+          Sku名称 / [可选]缺口（或缺少条数 / 还缺 / 待制作 / 最大可制作，亦支持
+          目标篇数+已产出篇数自动算差额；导入缺多少条即生成多少条，单日上限 5
+          条，显式缺 0 条自动跳过；仅写入视频池）
         </Text>
 
         <Tabs
@@ -337,8 +339,8 @@ export const JdVideoSkuImportModal: React.FC<JdVideoSkuImportModalProps> = ({
                     点击或拖拽视频每日分配表（如《12.05视频分配.xlsx》）到此区域
                   </p>
                   <p className="ant-upload-hint">
-                    支持自动识别文件名中的日期、=quot 公式编码剥离、超过 5
-                    条上限截断与 SOP 禁做预警
+                    支持自动识别文件名中的日期、缺口/还缺/待制作列及目标-已产差额（缺多少条即生成多少条，0
+                    缺口自动跳过）、=quot 公式编码剥离与超过 5 条上限截断
                   </p>
                 </Upload.Dragger>
               ),
@@ -421,6 +423,11 @@ export const JdVideoSkuImportModal: React.FC<JdVideoSkuImportModalProps> = ({
                   {previewData.clampedCount > 0 && (
                     <Tag color="orange" style={{ margin: 0 }}>
                       超 5 条限流修正 {previewData.clampedCount} 条
+                    </Tag>
+                  )}
+                  {(previewData.zeroShortfallSkipped || 0) > 0 && (
+                    <Tag color="default" style={{ margin: 0 }}>
+                      跳过不缺稿(0条) {previewData.zeroShortfallSkipped}
                     </Tag>
                   )}
                   {previewData.riskCount > 0 && (

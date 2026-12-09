@@ -80,6 +80,78 @@ func mergeUniqueModelIDs(groups ...[]string) []string {
 	return MergeUniqueModelIDs(groups...)
 }
 
+type cloudSelfHostModelSpec struct {
+	CanonicalID      string
+	AlignMultiple    int
+	MaxRefs          int
+	SupportsPicTags  bool
+	AllowOutpaintPad bool
+}
+
+var cloudSelfHostModelSpecs = map[string]cloudSelfHostModelSpec{
+	"minimax-h3-image": {
+		CanonicalID:      "minimax-h3-image",
+		AlignMultiple:    32,
+		MaxRefs:          16,
+		SupportsPicTags:  true,
+		AllowOutpaintPad: true,
+	},
+	"moss-image-sft": {
+		CanonicalID:   "moss-image-sft",
+		AlignMultiple: 16,
+		MaxRefs:       4,
+	},
+	"qwen-image-2.1-turbo": {
+		CanonicalID:   "qwen-image-2.1-turbo",
+		AlignMultiple: 16,
+		MaxRefs:       4,
+	},
+	"flux.2-klein-4b": {
+		CanonicalID:   "flux.2-klein-4b",
+		AlignMultiple: 16,
+		MaxRefs:       4,
+	},
+}
+
+// DefaultSelfHostModels 返回 AutoDL 云卡统一网关默认支持的 4 款图像模型 ID
+func DefaultSelfHostModels() []string {
+	return []string{
+		"minimax-h3-image",
+		"moss-image-sft",
+		"qwen-image-2.1-turbo",
+		"flux.2-klein-4b",
+	}
+}
+
+func isMiniMaxH3SelfHostModel(modelID string) bool {
+	lower := strings.ToLower(strings.TrimSpace(modelID))
+	return lower == "minimax-h3-image" ||
+		lower == "minimax-h3" ||
+		lower == "minimax_h3" ||
+		lower == "minimax" ||
+		lower == "minimaxai/minimax-h3-image" ||
+		strings.Contains(lower, "minimax-h3-image") ||
+		strings.Contains(lower, "minimaxai/minimax-h3-image")
+}
+
+func isMossSelfHostModel(modelID string) bool {
+	lower := strings.ToLower(strings.TrimSpace(modelID))
+	return lower == "moss" ||
+		lower == "moss-image" ||
+		lower == "moss-image-sft" ||
+		strings.Contains(lower, "moss-image")
+}
+
+func isFluxKleinSelfHostModel(modelID string) bool {
+	lower := strings.ToLower(strings.TrimSpace(modelID))
+	return lower == "flux.2-klein-4b" ||
+		lower == "flux2-klein-4b" ||
+		lower == "flux-klein-4b" ||
+		strings.Contains(lower, "flux.2-klein") ||
+		strings.Contains(lower, "flux2-klein") ||
+		strings.Contains(lower, "flux-klein")
+}
+
 func isQwenSelfHostModel(modelID string) bool {
 	lower := strings.ToLower(strings.TrimSpace(modelID))
 	return strings.Contains(lower, "qwen-image-2.1") ||
@@ -88,9 +160,43 @@ func isQwenSelfHostModel(modelID string) bool {
 		strings.Contains(lower, "qwen21")
 }
 
+func canonicalSelfHostModelID(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "minimax-h3-image"
+	}
+	switch {
+	case isMiniMaxH3SelfHostModel(trimmed):
+		return "minimax-h3-image"
+	case isMossSelfHostModel(trimmed):
+		return "moss-image-sft"
+	case isQwenSelfHostModel(trimmed):
+		return "qwen-image-2.1-turbo"
+	case isFluxKleinSelfHostModel(trimmed):
+		return "flux.2-klein-4b"
+	default:
+		return trimmed
+	}
+}
+
+func lookupSelfHostModelSpec(modelID string) cloudSelfHostModelSpec {
+	canon := canonicalSelfHostModelID(modelID)
+	if spec, ok := cloudSelfHostModelSpecs[canon]; ok {
+		return spec
+	}
+	return cloudSelfHostModelSpec{
+		CanonicalID:   canon,
+		AlignMultiple: 16,
+		MaxRefs:       4,
+	}
+}
+
 func isDefaultSelfHostModel(modelID string) bool {
 	lower := strings.ToLower(strings.TrimSpace(modelID))
-	return lower == "minimax-h3-image" || lower == "minimaxai/minimax-h3-image" || isQwenSelfHostModel(lower)
+	return isMiniMaxH3SelfHostModel(lower) ||
+		isMossSelfHostModel(lower) ||
+		isQwenSelfHostModel(lower) ||
+		isFluxKleinSelfHostModel(lower)
 }
 
 func isLoopbackHost(host string) bool {
@@ -131,12 +237,15 @@ func IsMiniMaxH3SelfHostBase(rawURL string) bool {
 	return isAutoDLCloudHost(host)
 }
 
-// resolveEffectiveSelfHostRoot 根据目标模型动态解析可用的英伟达自建推理根地址：
-// - Qwen-Image-2.1-Turbo 优先走 QWEN_IMAGE_SELFHOST_URL 或本机 :16007/:6007 隧道
-// - MiniMax-H3-Image 优先走 MINIMAX_H3_SELFHOST_URL 或本机 :16006/:6006 隧道
-// - 自定义非标准地址（如测试/私有反代端口）原样直连，不劫持端口
+// resolveEffectiveSelfHostRoot 根据目标模型与环境配置动态解析可用的 AutoDL 云卡网关根地址：
+// - 若显式配置了模型专属覆盖变量（QWEN_IMAGE_SELFHOST_URL / MINIMAX_H3_SELFHOST_URL）则优先直连
+// - 站点若显式配置了旧双端口 Qwen 隧道（:6007/:16007）或非标准测试/反代端口则原样保留不被劫持
+// - 统一网关变量（CLOUD_BASE_URL / CLOUD_GPU_BASE_URL / NVIDIA_SELFHOST_URL）与单端口 :6006/:16006 服务全部 4 款云卡模型
 func resolveEffectiveSelfHostRoot(baseURL, modelID string) string {
-	isQwen := isQwenSelfHostModel(modelID)
+	canon := canonicalSelfHostModelID(modelID)
+	isQwen := canon == "qwen-image-2.1-turbo"
+	isH3 := canon == "minimax-h3-image"
+
 	if isQwen {
 		for _, envKey := range []string{"QWEN_IMAGE_SELFHOST_URL", "QWEN_IMAGE_BASE_URL"} {
 			if envURL := strings.TrimSpace(os.Getenv(envKey)); envURL != "" {
@@ -145,7 +254,7 @@ func resolveEffectiveSelfHostRoot(baseURL, modelID string) string {
 				}
 			}
 		}
-	} else {
+	} else if isH3 {
 		if envURL := strings.TrimSpace(os.Getenv("MINIMAX_H3_SELFHOST_URL")); envURL != "" {
 			if root := normalizeRootURL(envURL); root != "" {
 				return root
@@ -155,61 +264,21 @@ func resolveEffectiveSelfHostRoot(baseURL, modelID string) string {
 
 	root := normalizeRootURL(baseURL)
 	baseU, baseErr := url.Parse(root)
-	if baseErr == nil && isQwen {
+	if baseErr == nil {
 		bHost := strings.ToLower(baseU.Hostname())
 		bPort := baseU.Port()
-		if isLoopbackHost(bHost) && (bPort == "6007" || bPort == "16007") {
+		if isQwen && isLoopbackHost(bHost) && (bPort == "6007" || bPort == "16007") {
+			return root
+		}
+		// 若配置的是非标准自建测试/反代端口，原样直连不被全局环境变量劫持
+		if bPort != "" && bPort != "6006" && bPort != "16006" && bPort != "6007" && bPort != "16007" && !isAutoDLCloudHost(bHost) {
 			return root
 		}
 	}
-	if baseErr == nil && !isQwen {
-		bHost := strings.ToLower(baseU.Hostname())
-		bPort := baseU.Port()
-		// 若配置的是非标准自建测试/反代端口，原样直连不被其它默认环境变量劫持
-		if bPort != "" && bPort != "6006" && bPort != "16006" && bPort != "6007" && bPort != "16007" && !isAutoDLCloudHost(bHost) {
-			if strings.TrimSpace(os.Getenv("NVIDIA_SELFHOST_URL")) == "" {
-				return root
-			}
-		}
-	}
 
-	if envURL := strings.TrimSpace(os.Getenv("NVIDIA_SELFHOST_URL")); envURL != "" {
-		if envRoot := normalizeRootURL(envURL); envRoot != "" {
-			if eu, eErr := url.Parse(envRoot); eErr == nil {
-				eHost := strings.ToLower(eu.Hostname())
-				ePort := eu.Port()
-				if isQwen {
-					// 防止 NVIDIA_SELFHOST_URL（通常指向 MiniMax-H3 的 :6006/:16006 或 AutoDL 主域名）劫持 Qwen :16007/:6007 端口探测
-					if isLoopbackHost(eHost) && (ePort == "6007" || ePort == "16007") {
-						return envRoot
-					}
-					if isAutoDLCloudHost(eHost) || (isLoopbackHost(eHost) && (ePort == "6006" || ePort == "16006")) {
-						if local := dialFirstLocalPort("16007", "6007"); local != "" {
-							return local
-						}
-						if isLoopbackHost(eHost) && (ePort == "6006" || ePort == "16006") {
-							if root != "" && baseErr == nil && !isLoopbackHost(strings.ToLower(baseU.Hostname())) && !isAutoDLCloudHost(strings.ToLower(baseU.Hostname())) {
-								return root
-							}
-							return "http://127.0.0.1:6007"
-						}
-					}
-					return envRoot
-				}
-				if isLoopbackHost(eHost) && (ePort == "6006" || ePort == "16006") {
-					return envRoot
-				}
-				if isAutoDLCloudHost(eHost) || (isLoopbackHost(eHost) && (ePort == "6007" || ePort == "16007")) {
-					if local := dialFirstLocalPort("16006", "6006"); local != "" {
-						return local
-					}
-					if isLoopbackHost(eHost) && (ePort == "6007" || ePort == "16007") {
-						if root != "" && baseErr == nil && !isLoopbackHost(strings.ToLower(baseU.Hostname())) && !isAutoDLCloudHost(strings.ToLower(baseU.Hostname())) {
-							return root
-						}
-						return "http://127.0.0.1:6006"
-					}
-				}
+	for _, envKey := range []string{"CLOUD_BASE_URL", "CLOUD_GPU_BASE_URL", "NVIDIA_SELFHOST_URL"} {
+		if envURL := strings.TrimSpace(os.Getenv(envKey)); envURL != "" {
+			if envRoot := normalizeRootURL(envURL); envRoot != "" {
 				return envRoot
 			}
 		}
@@ -220,21 +289,10 @@ func resolveEffectiveSelfHostRoot(baseURL, modelID string) string {
 	}
 	host := strings.ToLower(baseU.Hostname())
 	port := baseU.Port()
-	if isQwen {
-		if isLoopbackHost(host) && (port == "6007" || port == "16007") {
-			return root
-		}
-		if isAutoDLCloudHost(host) || (isLoopbackHost(host) && (port == "6006" || port == "16006")) {
-			if local := dialFirstLocalPort("16007", "6007"); local != "" {
-				return local
-			}
-		}
-		return root
-	}
 	if isLoopbackHost(host) && (port == "6006" || port == "16006") {
 		return root
 	}
-	if isAutoDLCloudHost(host) || (isLoopbackHost(host) && (port == "6007" || port == "16007")) {
+	if isAutoDLCloudHost(host) {
 		if local := dialFirstLocalPort("16006", "6006"); local != "" {
 			return local
 		}
@@ -283,11 +341,8 @@ func inferSelfHostModelIDsFromRaw(raw string) []string {
 	if low == "dall-e-3" || low == "dall-e-2" {
 		return nil
 	}
-	if isQwenSelfHostModel(low) {
-		return []string{"qwen-image-2.1-turbo"}
-	}
-	if strings.Contains(low, "minimax-h3-image") || strings.Contains(low, "minimax_h3") || strings.Contains(low, "minimaxai/minimax-h3-image") {
-		return []string{"minimax-h3-image"}
+	if isDefaultSelfHostModel(low) {
+		return []string{canonicalSelfHostModelID(low)}
 	}
 	return []string{s}
 }
@@ -305,7 +360,7 @@ func probeSingleSelfHostEndpoint(ctx context.Context, client *http.Client, root,
 			_ = mResp.Body.Close()
 			if mResp.StatusCode == http.StatusUnauthorized || mResp.StatusCode == http.StatusForbidden {
 				res.status = "error"
-				res.errMsg = fmt.Sprintf("鉴权失败 (HTTP %d)", mResp.StatusCode)
+				res.errMsg = fmt.Sprintf("鉴权失败 (HTTP %d)，请核对云端 api_keys.env 中的 Bearer Key", mResp.StatusCode)
 				return res
 			}
 			if mResp.StatusCode >= 200 && mResp.StatusCode < 300 {
@@ -324,7 +379,7 @@ func probeSingleSelfHostEndpoint(ctx context.Context, client *http.Client, root,
 		}
 	}
 
-	// 2. 探测 GET /health 获取 GPU 型号与运行态底模信息
+	// 2. 探测 GET /health 获取多卡 Workers 状态、GPU 型号与模型清单
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, root+"/health", nil)
 	if err != nil {
 		res.status = "error"
@@ -342,9 +397,9 @@ func probeSingleSelfHostEndpoint(ctx context.Context, client *http.Client, root,
 		}
 		res.status = "error"
 		if IsMiniMaxH3SelfHostBase(root) && strings.Contains(strings.ToLower(err.Error()), "connection refused") {
-			res.errMsg = "连接英伟达自建推理服务失败（本机 6006/6007 端口未监听，请先开启 AutoDL SSH 隧道；若暂不使用自建 GPU，关闭此渠道即可自动走聚合网关）: " + err.Error()
+			res.errMsg = "连接 AutoDL 云卡推理网关失败（本机 6006/16006 端口未监听，请先开启 SSH 隧道或部署云卡网关）: " + err.Error()
 		} else {
-			res.errMsg = "连接英伟达自建推理服务失败: " + err.Error()
+			res.errMsg = "连接 AutoDL 云卡推理网关失败: " + err.Error()
 		}
 		return res
 	}
@@ -369,12 +424,23 @@ func probeSingleSelfHostEndpoint(ctx context.Context, client *http.Client, root,
 
 	var health struct {
 		Status          string   `json:"status"`
+		MockBackend     bool     `json:"mock_backend"`
+		Models          []string `json:"models"`
 		Model           string   `json:"model"`
 		Backend         string   `json:"backend"`
 		H3Mode          string   `json:"h3_mode"`
 		ActiveLora      string   `json:"active_lora"`
 		ActiveLoraScale *float64 `json:"active_lora_scale"`
 		GPU             string   `json:"gpu"`
+		Workers         map[string]struct {
+			Status           string   `json:"status"`
+			WorkerName       string   `json:"worker_name"`
+			GPU              string   `json:"gpu"`
+			LoadedModels     []string `json:"loaded_models"`
+			ConfiguredModels []string `json:"configured_models"`
+			Inflight         int      `json:"inflight"`
+			Error            string   `json:"error"`
+		} `json:"workers"`
 	}
 	_ = json.Unmarshal(raw, &health)
 	if health.Status != "" && !strings.EqualFold(health.Status, "ok") {
@@ -382,11 +448,13 @@ func probeSingleSelfHostEndpoint(ctx context.Context, client *http.Client, root,
 		res.errMsg = "服务返回非 ok 状态: " + health.Status
 		return res
 	}
-	res.ok = true
-	res.status = "ok"
-	res.gpu = strings.TrimSpace(health.GPU)
 
 	models := v1Models
+	if len(models) == 0 && len(health.Models) > 0 {
+		for _, item := range health.Models {
+			models = MergeUniqueModelIDs(models, inferSelfHostModelIDsFromRaw(item))
+		}
+	}
 	if len(models) == 0 {
 		for _, hint := range []string{health.Model, health.Backend, health.H3Mode} {
 			if inferred := inferSelfHostModelIDsFromRaw(hint); len(inferred) > 0 {
@@ -395,25 +463,58 @@ func probeSingleSelfHostEndpoint(ctx context.Context, client *http.Client, root,
 		}
 	}
 	if len(models) == 0 {
-		models = []string{"minimax-h3-image"}
+		if len(health.Workers) > 0 {
+			models = DefaultSelfHostModels()
+		} else {
+			models = []string{"minimax-h3-image"}
+		}
 	}
 	res.models = models
 
-	// 仅在非纯 Qwen 端点时顺带查询 /loras
-	isPureQwen := len(models) == 1 && isQwenSelfHostModel(models[0])
-	if !isPureQwen {
-		if lorasResp, lErr := FetchMiniMaxH3Loras(ctx, root, apiKey); lErr == nil {
-			for _, item := range lorasResp.Loras {
-				if item.Alias != "" {
-					res.loraAliases = append(res.loraAliases, item.Alias)
-				}
+	var gpuList []string
+	if g := strings.TrimSpace(health.GPU); g != "" {
+		gpuList = append(gpuList, g)
+	}
+	totalWorkers := len(health.Workers)
+	onlineWorkers := 0
+	for _, w := range health.Workers {
+		if strings.EqualFold(w.Status, "ok") || strings.EqualFold(w.Status, "mock_ok") {
+			onlineWorkers++
+			if g := strings.TrimSpace(w.GPU); g != "" && !containsStringFold(gpuList, g) {
+				gpuList = append(gpuList, g)
+			}
+			for _, cm := range w.ConfiguredModels {
+				res.models = MergeUniqueModelIDs(res.models, inferSelfHostModelIDsFromRaw(cm))
+			}
+		}
+	}
+	if len(gpuList) > 0 {
+		if onlineWorkers > 1 {
+			res.gpu = fmt.Sprintf("%s (%d卡在线)", strings.Join(gpuList, " / "), onlineWorkers)
+		} else {
+			res.gpu = strings.Join(gpuList, " / ")
+		}
+	}
+	if totalWorkers > 0 && onlineWorkers == 0 && !health.MockBackend {
+		res.status = "warn"
+		res.errMsg = "云卡网关在线，但所有推理 Worker 均离线，请检查 GET /health 与 /root/autodl-tmp/logs/*.log"
+		return res
+	}
+
+	res.ok = true
+	res.status = "ok"
+
+	if lorasResp, lErr := FetchMiniMaxH3Loras(ctx, root, apiKey); lErr == nil {
+		for _, item := range lorasResp.Loras {
+			if item.Alias != "" {
+				res.loraAliases = append(res.loraAliases, item.Alias)
 			}
 		}
 	}
 	return res
 }
 
-// ProbeMiniMaxH3Site 无计费探测英伟达自建双模型服务（自动覆盖 /v1/models、/health、/loras 以及双端口 :6006/:6007）
+// ProbeMiniMaxH3Site 无计费探测 AutoDL 云卡统一绘图 API 网关（自动覆盖 /v1/models、/health、/v1/loras）
 func ProbeMiniMaxH3Site(ctx context.Context, baseURL, apiKey string) (string, string, []string) {
 	primary := resolveEffectiveH3Root(baseURL)
 	if primary == "" {
@@ -422,12 +523,19 @@ func ProbeMiniMaxH3Site(ctx context.Context, baseURL, apiKey string) (string, st
 
 	roots := []string{primary}
 	if IsMiniMaxH3SelfHostBase(baseURL) {
-		for _, candidate := range []string{
-			dialFirstLocalPort("16006", "6006"),
-			dialFirstLocalPort("16007", "6007"),
-		} {
-			if candidate != "" && !containsStringFold(roots, candidate) {
-				roots = append(roots, candidate)
+		u, parseErr := url.Parse(normalizeRootURL(baseURL))
+		explicitPort := ""
+		if parseErr == nil {
+			explicitPort = u.Port()
+		}
+		if explicitPort == "" || explicitPort == "6006" || explicitPort == "16006" || isAutoDLCloudHost(strings.ToLower(u.Hostname())) {
+			for _, candidate := range []string{
+				dialFirstLocalPort("16006", "6006"),
+				dialFirstLocalPort("16007", "6007"),
+			} {
+				if candidate != "" && !containsStringFold(roots, candidate) {
+					roots = append(roots, candidate)
+				}
 			}
 		}
 	}
@@ -462,7 +570,7 @@ func ProbeMiniMaxH3Site(ctx context.Context, baseURL, apiKey string) (string, st
 			return "warn", firstWarn, nil
 		}
 		if firstErrMsg == "" {
-			firstErrMsg = "英伟达自建推理服务未连通"
+			firstErrMsg = "AutoDL 云卡推理服务未连通"
 		}
 		return "error", firstErrMsg, nil
 	}
@@ -625,15 +733,30 @@ func FetchMiniMaxH3RuntimeStatus(ctx context.Context, baseURL, apiKey string) (*
 		return nil, nil, fmt.Errorf("云卡 /health 返回 HTTP %d", hResp.StatusCode)
 	}
 	var h struct {
-		Status       string  `json:"status"`
-		GPU          string  `json:"gpu"`
-		VramMode     string  `json:"vram_mode"`
-		ActiveLora   string  `json:"active_lora"`
-		TotalVramMiB float64 `json:"total_vram_mib"`
-		CurVramMiB   float64 `json:"current_vram_mib"`
-		PeakVramMiB  float64 `json:"peak_vram_mib"`
-		LastPeakMiB  float64 `json:"last_peak_vram_mib"`
-		QueuedJobs   int     `json:"queued_jobs"`
+		Status       string   `json:"status"`
+		MockBackend  bool     `json:"mock_backend"`
+		Models       []string `json:"models"`
+		GPU          string   `json:"gpu"`
+		VramMode     string   `json:"vram_mode"`
+		ActiveLora   string   `json:"active_lora"`
+		TotalVramMiB float64  `json:"total_vram_mib"`
+		CurVramMiB   float64  `json:"current_vram_mib"`
+		PeakVramMiB  float64  `json:"peak_vram_mib"`
+		LastPeakMiB  float64  `json:"last_peak_vram_mib"`
+		QueuedJobs   int      `json:"queued_jobs"`
+		Workers      map[string]struct {
+			Status           string   `json:"status"`
+			WorkerName       string   `json:"worker_name"`
+			GPU              string   `json:"gpu"`
+			LoadedModels     []string `json:"loaded_models"`
+			ConfiguredModels []string `json:"configured_models"`
+			Inflight         int      `json:"inflight"`
+			Completed        int      `json:"completed"`
+			ComfyAlive       bool     `json:"comfy_alive"`
+			VramUsedMB       float64  `json:"vram_used_mb"`
+			VramTotalMB      float64  `json:"vram_total_mb"`
+			Error            string   `json:"error"`
+		} `json:"workers"`
 	}
 	if err := json.Unmarshal(hRaw, &h); err != nil {
 		return nil, nil, err
@@ -642,53 +765,136 @@ func FetchMiniMaxH3RuntimeStatus(ctx context.Context, baseURL, apiKey string) (*
 	if h.LastPeakMiB > peak {
 		peak = h.LastPeakMiB
 	}
+	curVram := h.CurVramMiB
+	totalVram := h.TotalVramMiB
+	queued := h.QueuedJobs
+	gpuName := strings.TrimSpace(h.GPU)
+	stats := map[string]any{
+		"vramMode":   h.VramMode,
+		"activeLora": h.ActiveLora,
+	}
+	if len(h.Models) > 0 {
+		stats["models"] = h.Models
+	}
+	if len(h.Workers) > 0 {
+		var (
+			sumUsed       float64
+			sumTotal      float64
+			sumInflight   int
+			onlineWorkers int
+			gpuNames      []string
+			loadedModels  []string
+			workerList    []map[string]any
+		)
+		for workerURL, w := range h.Workers {
+			isWorkerOnline := strings.EqualFold(w.Status, "ok") || strings.EqualFold(w.Status, "mock_ok")
+			if isWorkerOnline {
+				onlineWorkers++
+				sumUsed += w.VramUsedMB
+				sumTotal += w.VramTotalMB
+				sumInflight += w.Inflight
+				if g := strings.TrimSpace(w.GPU); g != "" && !containsStringFold(gpuNames, g) {
+					gpuNames = append(gpuNames, g)
+				}
+				loadedModels = MergeUniqueModelIDs(loadedModels, w.LoadedModels)
+			}
+			workerList = append(workerList, map[string]any{
+				"url":              workerURL,
+				"name":             w.WorkerName,
+				"status":           w.Status,
+				"gpu":              w.GPU,
+				"loadedModels":     w.LoadedModels,
+				"configuredModels": w.ConfiguredModels,
+				"inflight":         w.Inflight,
+				"completed":        w.Completed,
+				"comfyAlive":       w.ComfyAlive,
+				"vramUsedMb":       w.VramUsedMB,
+				"vramTotalMb":      w.VramTotalMB,
+				"error":            w.Error,
+			})
+		}
+		if sumTotal > 0 {
+			curVram = sumUsed
+			totalVram = sumTotal
+		}
+		queued = sumInflight
+		if gpuName == "" && len(gpuNames) > 0 {
+			if onlineWorkers > 1 {
+				gpuName = fmt.Sprintf("%s (%d卡在线)", strings.Join(gpuNames, " / "), onlineWorkers)
+			} else {
+				gpuName = strings.Join(gpuNames, " / ")
+			}
+		}
+		stats["workers"] = workerList
+		stats["onlineWorkers"] = onlineWorkers
+		stats["totalWorkers"] = len(h.Workers)
+		stats["loadedModels"] = loadedModels
+	}
+
 	nodeStatus := "idle"
-	if h.CurVramMiB > 5000 || h.QueuedJobs > 0 {
+	if queued > 0 || (len(h.Workers) == 0 && curVram > 5000) {
 		nodeStatus = "running"
+	} else if len(h.Workers) > 0 && !h.MockBackend {
+		if onlineWorkers, ok := stats["onlineWorkers"].(int); ok && onlineWorkers == 0 {
+			nodeStatus = "error"
+		}
 	}
 	return &model.CloudGpuNodeStatus{
 		NodeID:       "autodl-5090",
-		NodeName:     "AutoDL RTX 5090 自建云卡",
-		GpuName:      h.GPU,
+		NodeName:     "AutoDL 云卡集群网关",
+		GpuName:      gpuName,
 		Endpoint:     root,
 		Status:       nodeStatus,
 		Online:       true,
-		VramUsedMiB:  h.CurVramMiB,
-		VramTotalMiB: h.TotalVramMiB,
+		VramUsedMiB:  curVram,
+		VramTotalMiB: totalVram,
 		PeakVramMiB:  peak,
-		QueuedJobs:   h.QueuedJobs,
-		Stats: map[string]any{
-			"vramMode":   h.VramMode,
-			"activeLora": h.ActiveLora,
-		},
-		SourceMode:  "direct_pull",
-		HeartbeatAt: now,
-		UpdatedAt:   now,
+		QueuedJobs:   queued,
+		Stats:        stats,
+		SourceMode:   "direct_pull",
+		HeartbeatAt:  now,
+		UpdatedAt:    now,
 	}, nil, nil
 }
 
-// FetchMiniMaxH3Loras 查询云端 /root/autodl-tmp/loras/ 目录下已安装的全部 LoRA
+// FetchMiniMaxH3Loras 查询云端 /root/autodl-tmp/loras/ 目录下已安装的全部 LoRA（优先 /v1/loras，404/405 降级 /loras）
 func FetchMiniMaxH3Loras(ctx context.Context, baseURL, apiKey string) (*MiniMaxH3LoraListResponse, error) {
 	root := resolveEffectiveH3Root(baseURL)
 	if root == "" {
-		return nil, errors.New("MiniMax-H3 服务地址为空")
+		return nil, errors.New("云卡服务地址为空")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, root+"/loras", nil)
-	if err != nil {
-		return nil, err
+	client := &http.Client{Timeout: 12 * time.Second, Transport: sharedGatewayTransport}
+	var (
+		raw        []byte
+		statusCode int
+	)
+	for _, ep := range []string{root + "/v1/loras", root + "/loras"} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ep, nil)
+		if err != nil {
+			return nil, err
+		}
+		applyOptionalH3Auth(req, apiKey)
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+		statusCode = resp.StatusCode
+		raw = body
+		if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+			return nil, fmt.Errorf("查询 LoRA 列表鉴权失败 (HTTP %d)，请核对云端 api_keys.env 中的 Bearer Key", statusCode)
+		}
+		if statusCode == http.StatusNotFound || statusCode == http.StatusMethodNotAllowed {
+			continue
+		}
+		break
 	}
-	applyOptionalH3Auth(req, apiKey)
-	resp, err := (&http.Client{Timeout: 12 * time.Second, Transport: sharedGatewayTransport}).Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("查询 LoRA 列表失败 (HTTP %d): %s", resp.StatusCode, truncateString(string(raw), 240))
+	if statusCode < 200 || statusCode >= 300 {
+		return nil, fmt.Errorf("查询 LoRA 列表失败 (HTTP %d): %s", statusCode, truncateString(string(raw), 240))
 	}
 	var parsed struct {
 		LoraRoot   string `json:"lora_root"`
@@ -741,76 +947,132 @@ func FetchMiniMaxH3Loras(ctx context.Context, baseURL, apiKey string) (*MiniMaxH
 	return out, nil
 }
 
-// ResolveMiniMaxH3Dimensions 根据画幅比例、分辨率档位或自定义尺寸计算 64 倍数宽高与可选最小面积
+const (
+	cloudSelfHostMaxEdge   = 3840
+	cloudSelfHostMinPixels = 262144
+	cloudSelfHostMaxPixels = 8294400
+	cloudSelfHostMaxAspect = 3.5
+)
+
+var cloudSelfHostAspectPresets = map[string]map[string][2]int{
+	"1K": {
+		"3:4":  {960, 1280},
+		"4:3":  {1280, 960},
+		"16:9": {1536, 864},
+		"9:16": {864, 1536},
+		"1:1":  {1024, 1024},
+		"3:2":  {1536, 1024},
+		"2:3":  {1024, 1536},
+		"21:9": {1536, 656},
+		"9:21": {656, 1536},
+	},
+	"2K": {
+		"3:4":  {1536, 2048},
+		"4:3":  {2048, 1536},
+		"16:9": {2048, 1152},
+		"9:16": {1152, 2048},
+		"1:1":  {2048, 2048},
+		"3:2":  {2304, 1536},
+		"2:3":  {1536, 2304},
+		"21:9": {2560, 1088},
+		"9:21": {1088, 2560},
+	},
+	"4K": {
+		"3:4":  {2400, 3200},
+		"4:3":  {3200, 2400},
+		"16:9": {3840, 2160},
+		"9:16": {2160, 3840},
+		"1:1":  {2880, 2880},
+		"3:2":  {3456, 2304},
+		"2:3":  {2304, 3456},
+		"21:9": {3840, 1648},
+		"9:21": {1648, 3840},
+	},
+}
+
+func alignDimToMultiple(v, multiple int) int {
+	if multiple <= 1 {
+		return v
+	}
+	r := ((v + multiple - 1) / multiple) * multiple
+	if r < multiple {
+		return multiple
+	}
+	return r
+}
+
+// ResolveCloudSelfHostDimensions 严格按云卡 API 2.2 映射表与模型步长（32px/16px）解析宽高并校验像素上限
+func ResolveCloudSelfHostDimensions(modelID, aspect, resolution, customSize string) (int, int, error) {
+	spec := lookupSelfHostModelSpec(modelID)
+	multiple := spec.AlignMultiple
+	if multiple <= 0 {
+		multiple = 16
+	}
+
+	var w, h int
+	isCustomSize := false
+	rawSize := strings.ToLower(strings.TrimSpace(customSize))
+	if rawSize != "" && rawSize != "auto" {
+		wStr, hStr, ok := strings.Cut(rawSize, "x")
+		if !ok {
+			return 0, 0, fmt.Errorf("size 格式无效 %q，请使用 WIDTHxHEIGHT（如 2400x3200）或 auto", customSize)
+		}
+		pw, errW := strconv.Atoi(strings.TrimSpace(wStr))
+		ph, errH := strconv.Atoi(strings.TrimSpace(hStr))
+		if errW != nil || errH != nil || pw <= 0 || ph <= 0 {
+			return 0, 0, fmt.Errorf("size 格式无效 %q，请使用 WIDTHxHEIGHT（如 2400x3200）", customSize)
+		}
+		w, h = pw, ph
+		isCustomSize = true
+	} else {
+		tier := strings.ToUpper(strings.TrimSpace(resolution))
+		if tier == "" {
+			tier = "2K"
+		}
+		tierMap, ok := cloudSelfHostAspectPresets[tier]
+		if !ok {
+			tierMap = cloudSelfHostAspectPresets["2K"]
+		}
+		asp := strings.TrimSpace(aspect)
+		if asp == "" || strings.EqualFold(asp, "auto") || strings.EqualFold(asp, "smart") {
+			asp = "1:1"
+		}
+		pair, ok := tierMap[asp]
+		if !ok {
+			pair = tierMap["1:1"]
+		}
+		w, h = pair[0], pair[1]
+	}
+
+	maxSide := max(w, h)
+	minSide := max(1, min(w, h))
+	if maxSide > cloudSelfHostMaxEdge {
+		return 0, 0, fmt.Errorf("分辨率 %dx%d 超过单边上限 %dpx", w, h, cloudSelfHostMaxEdge)
+	}
+	pixels := int64(w) * int64(h)
+	if pixels > cloudSelfHostMaxPixels || pixels < cloudSelfHostMinPixels {
+		return 0, 0, fmt.Errorf("分辨率 %dx%d (%d 像素) 超出有效范围 [%d .. %d]（注意 1:1 最高 4K 请用 2880x2880）", w, h, pixels, cloudSelfHostMinPixels, cloudSelfHostMaxPixels)
+	}
+	if float64(maxSide)/float64(minSide) > cloudSelfHostMaxAspect {
+		return 0, 0, fmt.Errorf("分辨率 %dx%d 长短比超过 3.5:1 限制", w, h)
+	}
+
+	if !isCustomSize {
+		return w, h, nil
+	}
+	wAl := alignDimToMultiple(w, multiple)
+	hAl := alignDimToMultiple(h, multiple)
+	if int64(wAl)*int64(hAl) > cloudSelfHostMaxPixels {
+		wAl = max(multiple, (w/multiple)*multiple)
+		hAl = max(multiple, (h/multiple)*multiple)
+	}
+	return wAl, hAl, nil
+}
+
+// ResolveMiniMaxH3Dimensions 根据画幅比例、分辨率档位或自定义尺寸计算云卡兼容宽高与可选最小面积
 func ResolveMiniMaxH3Dimensions(aspect, resolution, customSize string, explicitMinArea *int) (int, int, *int) {
-	round64 := func(v int64) int {
-		if v < 512 {
-			return 512
-		}
-		if v > 4096 {
-			return 4096
-		}
-		r := ((v + 32) / 64) * 64
-		if r < 512 {
-			return 512
-		}
-		if r > 4096 {
-			return 4096
-		}
-		return int(r)
-	}
-
-	if wStr, hStr, ok := strings.Cut(strings.ToLower(strings.TrimSpace(customSize)), "x"); ok {
-		w, errW := strconv.ParseInt(strings.TrimSpace(wStr), 10, 64)
-		h, errH := strconv.ParseInt(strings.TrimSpace(hStr), 10, 64)
-		if errW == nil && errH == nil && w >= 256 && h >= 256 && w <= 4096 && h <= 4096 {
-			return round64(w), round64(h), explicitMinArea
-		}
-	}
-
-	tier := strings.ToUpper(strings.TrimSpace(resolution))
-	if tier == "" {
-		tier = "2K"
-	}
-	asp := strings.TrimSpace(aspect)
-	if asp == "" || asp == "auto" || asp == "smart" {
-		asp = "1:1"
-	}
-
-	table := map[string]map[string][2]int{
-		"1K": {
-			"1:1":  {1024, 1024},
-			"3:4":  {896, 1152},
-			"4:3":  {1152, 896},
-			"16:9": {1344, 768},
-			"9:16": {768, 1344},
-			"3:2":  {1216, 832},
-			"2:3":  {832, 1216},
-			"21:9": {1536, 640},
-		},
-		"2K": {
-			"1:1":  {1536, 1536},
-			"3:4":  {1344, 1792},
-			"4:3":  {1792, 1344},
-			"16:9": {2048, 1152},
-			"9:16": {1152, 2048},
-			"3:2":  {1792, 1216},
-			"2:3":  {1216, 1792},
-			"21:9": {2304, 960},
-		},
-		"4K": {
-			"1:1":  {2880, 2880},
-			"3:4":  {2400, 3200},
-			"4:3":  {3200, 2400},
-			"16:9": {2688, 1536},
-			"9:16": {1536, 2688},
-			"3:2":  {2432, 1600},
-			"2:3":  {1600, 2432},
-			"21:9": {3072, 1280},
-		},
-	}
-
 	var minArea *int
+	tier := strings.ToUpper(strings.TrimSpace(resolution))
 	if explicitMinArea != nil && *explicitMinArea > 0 {
 		v := *explicitMinArea
 		minArea = &v
@@ -819,16 +1081,25 @@ func ResolveMiniMaxH3Dimensions(aspect, resolution, customSize string, explicitM
 		minArea = &v
 	}
 
-	if tierMap, ok := table[tier]; ok {
-		if pair, ok := tierMap[asp]; ok {
-			return pair[0], pair[1], minArea
+	if w, h, err := ResolveCloudSelfHostDimensions("minimax-h3-image", aspect, resolution, customSize); err == nil {
+		return w, h, minArea
+	}
+
+	// 兼容极端旧自定义尺寸输入，安全夹紧并对齐 32px
+	if wStr, hStr, ok := strings.Cut(strings.ToLower(strings.TrimSpace(customSize)), "x"); ok {
+		pw, errW := strconv.Atoi(strings.TrimSpace(wStr))
+		ph, errH := strconv.Atoi(strings.TrimSpace(hStr))
+		if errW == nil && errH == nil && pw >= 256 && ph >= 256 {
+			cw := min(cloudSelfHostMaxEdge, alignDimToMultiple(pw, 32))
+			ch := min(cloudSelfHostMaxEdge, alignDimToMultiple(ph, 32))
+			for int64(cw)*int64(ch) > cloudSelfHostMaxPixels && cw >= 512 && ch >= 512 {
+				cw = max(512, cw-32)
+				ch = max(512, ch-32)
+			}
+			return cw, ch, minArea
 		}
-		return tierMap["1:1"][0], tierMap["1:1"][1], minArea
 	}
-	if pair, ok := table["2K"][asp]; ok {
-		return pair[0], pair[1], minArea
-	}
-	return 1536, 1536, minArea
+	return 2048, 2048, minArea
 }
 
 var h3PictureMentionRe = regexp.MustCompile(`(?i)(?:@?(?:图片|图|image)\s*(\d+))`)
@@ -899,6 +1170,14 @@ func resolveH3Seed(seed *int64) int64 {
 func parseH3ErrorBody(status int, raw []byte) string {
 	var parsed map[string]any
 	if json.Unmarshal(raw, &parsed) == nil && parsed != nil {
+		if errObj, ok := parsed["error"].(map[string]any); ok {
+			if msg := firstNonEmptyString(errObj, "message", "msg", "detail"); msg != "" {
+				if status == http.StatusRequestEntityTooLarge {
+					return "上传图像体积过大（建议长边缩至 <= 2048px）: " + msg
+				}
+				return msg
+			}
+		}
 		if detailList, ok := parsed["detail"].([]any); ok && len(detailList) > 0 {
 			msgs := make([]string, 0, len(detailList))
 			for _, item := range detailList {
@@ -918,6 +1197,9 @@ func parseH3ErrorBody(status int, raw []byte) string {
 		if msg := ExtractUpstreamError(parsed, raw, status); msg != "" {
 			return msg
 		}
+	}
+	if status == http.StatusRequestEntityTooLarge {
+		return "上传图像体积过大 (HTTP 413)，请将长边缩至 <= 2048px 后重试"
 	}
 	return fmt.Sprintf("HTTP %d: %s", status, truncateString(string(raw), 240))
 }
@@ -1137,6 +1419,20 @@ func parseOpenAISelfHostImages(ctx context.Context, dataDir, root, apiKey string
 				u = strings.TrimRight(root, "/") + u
 			}
 			localURL, dlErr := fetchSelfHostImageToOutputs(ctx, dataDir, u, apiKey)
+			if dlErr != nil && root != "" {
+				if pu, pErr := url.Parse(u); pErr == nil &&
+					(isLoopbackHost(pu.Hostname()) || strings.EqualFold(pu.Hostname(), "0.0.0.0")) &&
+					(strings.HasPrefix(pu.Path, "/v1/files/") || strings.HasPrefix(pu.Path, "/v1/images/files/")) {
+					if effParsed, eErr := url.Parse(root); eErr == nil && effParsed.Host != "" && effParsed.Host != pu.Host {
+						copied := *pu
+						copied.Scheme = effParsed.Scheme
+						copied.Host = effParsed.Host
+						if retryURL, retryErr := fetchSelfHostImageToOutputs(ctx, dataDir, copied.String(), apiKey); retryErr == nil && retryURL != "" {
+							localURL, dlErr = retryURL, nil
+						}
+					}
+				}
+			}
 			if dlErr != nil {
 				return nil, "", dlErr
 			}
@@ -1149,9 +1445,104 @@ func parseOpenAISelfHostImages(ctx context.Context, dataDir, root, apiKey string
 	return saved, "", nil
 }
 
-// SubmitSelfHostImage 调用英伟达自建双模型推理服务（MiniMax-H3-Image :6006 & Qwen-Image-2.1-Turbo :6007）：
-// 优先走统一 OpenAI 标准接口 POST /v1/images/generations（文生图/图生图一体 + 可选 async=true 异步队列），
-// 若远端为旧版未升级接口（返回 404/405）则自动无感降级调用原生 POST /generate 与 POST /edit。
+func appendSelfHostAsyncQuery(endpoint string, wantAsync bool, webhook string) string {
+	q := url.Values{}
+	if wantAsync {
+		q.Set("async", "true")
+	}
+	if wh := strings.TrimSpace(webhook); wh != "" {
+		q.Set("webhook", wh)
+	}
+	if len(q) == 0 {
+		return endpoint
+	}
+	return endpoint + "?" + q.Encode()
+}
+
+func resolveSelfHostExtraString(extra map[string]any, keys ...string) string {
+	if extra == nil {
+		return ""
+	}
+	for _, k := range keys {
+		if raw, ok := extra[k]; ok && raw != nil {
+			if s := strings.TrimSpace(fmt.Sprint(raw)); s != "" && s != "<nil>" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func resolveSelfHostExtraInt(extra map[string]any, keys ...string) *int {
+	if extra == nil {
+		return nil
+	}
+	for _, k := range keys {
+		raw, ok := extra[k]
+		if !ok || raw == nil {
+			continue
+		}
+		switch v := raw.(type) {
+		case int:
+			return &v
+		case int64:
+			iv := int(v)
+			return &iv
+		case float64:
+			iv := int(v)
+			return &iv
+		case json.Number:
+			if iv64, err := v.Int64(); err == nil {
+				iv := int(iv64)
+				return &iv
+			}
+		case string:
+			if iv, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+				return &iv
+			}
+		}
+	}
+	return nil
+}
+
+func resolveSelfHostExtraFloat(extra map[string]any, keys ...string) *float64 {
+	if extra == nil {
+		return nil
+	}
+	for _, k := range keys {
+		raw, ok := extra[k]
+		if !ok || raw == nil {
+			continue
+		}
+		switch v := raw.(type) {
+		case float64:
+			return &v
+		case float32:
+			fv := float64(v)
+			return &fv
+		case int:
+			fv := float64(v)
+			return &fv
+		case int64:
+			fv := float64(v)
+			return &fv
+		case json.Number:
+			if fv, err := v.Float64(); err == nil {
+				return &fv
+			}
+		case string:
+			if fv, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+				return &fv
+			}
+		}
+	}
+	return nil
+}
+
+// SubmitSelfHostImage 调用 AutoDL 云卡统一绘图 API 网关（单端口 :6006 / :8443，支持 4 大模型）：
+// - 文生图 / URL 或 DataURI 图生图：POST /v1/images/generations（JSON，"image" 数组）
+// - 蒙版局部重绘：POST /v1/images/edits（multipart/form-data，同名多张 "image" + "mask"）
+// - 若远端为旧版未升级服务（返回 404/405）则自动无感降级调用原生 POST /generate 与 POST /edit
 func SubmitSelfHostImage(
 	ctx context.Context,
 	st *store.Store,
@@ -1161,44 +1552,104 @@ func SubmitSelfHostImage(
 	aspect string,
 	wireModel string,
 ) (urls []string, upstreamTaskID string, pollURL string, endpoint string, reqSummary map[string]any, respSummary map[string]any, statusCode int, err error) {
-	effectiveModel := strings.TrimSpace(wireModel)
-	if effectiveModel == "" {
-		effectiveModel = strings.TrimSpace(req.Model)
+	rawModel := strings.TrimSpace(wireModel)
+	if rawModel == "" {
+		rawModel = strings.TrimSpace(req.Model)
 	}
-	if effectiveModel == "" {
-		effectiveModel = "minimax-h3-image"
+	if rawModel == "" {
+		rawModel = "minimax-h3-image"
 	}
-	isQwen := isQwenSelfHostModel(effectiveModel)
+	spec := lookupSelfHostModelSpec(rawModel)
+	effectiveModel := spec.CanonicalID
+	isH3 := effectiveModel == "minimax-h3-image"
 
 	root := resolveEffectiveSelfHostRoot(site.BaseURL, effectiveModel)
 	if root == "" {
-		return nil, "", "", "", nil, nil, 0, errors.New("英伟达自建推理站点地址无效")
+		return nil, "", "", "", nil, nil, 0, errors.New("AutoDL 云卡推理站点地址无效")
 	}
 
-	resTier := strings.TrimSpace(req.Resolution)
-	if resTier == "" && isQwen {
-		resTier = "1K"
+	resTier := strings.ToUpper(strings.TrimSpace(req.Resolution))
+	if resTier == "" {
+		resTier = "2K"
 	}
-	var explicitMinArea *int
-	if !isQwen {
-		explicitMinArea = req.MinGenerationArea
+	aspectNorm := strings.TrimSpace(aspect)
+	if aspectNorm == "" || strings.EqualFold(aspectNorm, "auto") || strings.EqualFold(aspectNorm, "smart") {
+		aspectNorm = "1:1"
 	}
-	width, height, minArea := ResolveMiniMaxH3Dimensions(aspect, resTier, req.Size, explicitMinArea)
-	if isQwen {
-		minArea = nil
+	width, height, dimErr := ResolveCloudSelfHostDimensions(effectiveModel, aspectNorm, resTier, req.Size)
+	if dimErr != nil {
+		return nil, "", "", root + "/v1/images/generations", nil, nil, 400, dimErr
 	}
+	var minArea *int
+	if isH3 {
+		if req.MinGenerationArea != nil && *req.MinGenerationArea > 0 {
+			v := *req.MinGenerationArea
+			minArea = &v
+		} else if resTier == "1K" {
+			v := 1048576
+			minArea = &v
+		}
+	}
+
+	nCount := req.N
+	if nCount <= 0 {
+		if extraN := resolveSelfHostExtraInt(req.Extra, "n"); extraN != nil {
+			nCount = *extraN
+		}
+	}
+	if nCount < 1 {
+		nCount = 1
+	} else if nCount > 10 {
+		nCount = 10
+	}
+
+	outFmt := strings.ToLower(strings.TrimSpace(req.OutputFormat))
+	if outFmt == "" {
+		outFmt = strings.ToLower(resolveSelfHostExtraString(req.Extra, "output_format", "outputFormat"))
+	}
+	if outFmt == "jpg" {
+		outFmt = "jpeg"
+	}
+	if outFmt != "png" && outFmt != "jpeg" && outFmt != "webp" {
+		outFmt = "png"
+	}
+
+	negPrompt := strings.TrimSpace(req.NegativePrompt)
+	if negPrompt == "" {
+		negPrompt = resolveSelfHostExtraString(req.Extra, "negative_prompt", "negativePrompt")
+	}
+	guidanceScale := req.GuidanceScale
+	if guidanceScale == nil {
+		guidanceScale = resolveSelfHostExtraFloat(req.Extra, "guidance_scale", "guidanceScale", "true_cfg_scale")
+	}
+	numSteps := req.NumInferenceSteps
+	if numSteps == nil {
+		numSteps = resolveSelfHostExtraInt(req.Extra, "num_inference_steps", "numInferenceSteps")
+	}
+	webhook := strings.TrimSpace(req.Webhook)
+	if webhook == "" {
+		webhook = resolveSelfHostExtraString(req.Extra, "webhook")
+	}
+	maskRef := strings.TrimSpace(req.Mask)
+	if maskRef == "" {
+		maskRef = resolveSelfHostExtraString(req.Extra, "mask")
+	}
+
 	seed := resolveH3Seed(req.Seed)
 	lora := strings.TrimSpace(req.Lora)
 	loraScale := resolveH3LoraScale(req.LoraScale)
 	refs := cleanStringList(req.Refs)
+	if spec.MaxRefs > 0 && len(refs) > spec.MaxRefs {
+		refs = refs[:spec.MaxRefs]
+	}
 	wantAsync := req.Async != nil && *req.Async
 
 	effectivePrompt := strings.TrimSpace(finalPrompt)
-	if len(refs) > 0 && !isQwen {
+	if len(refs) > 0 && spec.SupportsPicTags {
 		effectivePrompt = NormalizeMiniMaxH3EditPrompt(effectivePrompt, len(refs))
 	}
 
-	// 预加载参考图字节流（供 OpenAI JSON Data URI 与降级 multipart 共用，避免重复下载）
+	// 预加载参考图字节流（供 OpenAI JSON Data URI、/v1/images/edits 及降级 /edit 共用）
 	type loadedRef struct {
 		raw      []byte
 		mimeType string
@@ -1213,7 +1664,7 @@ func SubmitSelfHostImage(
 		if loadErr != nil {
 			return nil, "", "", root + "/v1/images/generations", nil, nil, 400, fmt.Errorf("第 %d 张参考图读取失败: %w", idx+1, loadErr)
 		}
-		if !isQwen && len(refs) == 1 && (strings.EqualFold(req.TaskType, "outpaint") || strings.EqualFold(loraForm, "outpaint")) {
+		if spec.AllowOutpaintPad && maskRef == "" && len(refs) == 1 && (strings.EqualFold(req.TaskType, "outpaint") || strings.EqualFold(loraForm, "outpaint")) {
 			if padded, paddedMime, ok := buildGrayOutpaintCanvas(imgBytes, width, height); ok {
 				imgBytes, mimeType = padded, paddedMime
 			}
@@ -1221,50 +1672,162 @@ func SubmitSelfHostImage(
 		loadedRefs = append(loadedRefs, loadedRef{raw: imgBytes, mimeType: mimeType})
 	}
 
-	client := &http.Client{Timeout: 300 * time.Second, Transport: sharedGatewayTransport}
-
-	// ── 1. 优先尝试新版统一 OpenAI DALL-E 接口：POST /v1/images/generations
-	v1Endpoint := root + "/v1/images/generations"
-	if wantAsync {
-		v1Endpoint += "?async=true"
+	var loadedMask *loadedRef
+	if maskRef != "" && len(loadedRefs) > 0 {
+		mBytes, mMime, mErr := loadH3RefImageBytes(ctx, st.DataDir(), maskRef)
+		if mErr != nil {
+			return nil, "", "", root + "/v1/images/edits", nil, nil, 400, fmt.Errorf("蒙版图片读取失败: %w", mErr)
+		}
+		loadedMask = &loadedRef{raw: mBytes, mimeType: mMime}
 	}
+
+	respFmt := "b64_json"
+	if wantAsync {
+		respFmt = "url"
+	}
+	sizeStr := fmt.Sprintf("%dx%d", width, height)
+	client := &http.Client{Timeout: 360 * time.Second, Transport: sharedGatewayTransport}
+
+	// ── 1A. 若传入蒙版（mask + image）：优先走 POST /v1/images/edits (multipart/form-data)
+	if loadedMask != nil && len(loadedRefs) > 0 {
+		editsEndpoint := appendSelfHostAsyncQuery(root+"/v1/images/edits", wantAsync, webhook)
+		var buf bytes.Buffer
+		writer := multipart.NewWriter(&buf)
+		_ = writer.WriteField("model", effectiveModel)
+		_ = writer.WriteField("prompt", effectivePrompt)
+		_ = writer.WriteField("size", sizeStr)
+		_ = writer.WriteField("aspect_ratio", aspectNorm)
+		_ = writer.WriteField("image_size", resTier)
+		_ = writer.WriteField("n", strconv.Itoa(nCount))
+		_ = writer.WriteField("response_format", respFmt)
+		_ = writer.WriteField("output_format", outFmt)
+		_ = writer.WriteField("seed", strconv.FormatInt(seed, 10))
+		if negPrompt != "" {
+			_ = writer.WriteField("negative_prompt", negPrompt)
+		}
+		if guidanceScale != nil {
+			_ = writer.WriteField("guidance_scale", strconv.FormatFloat(*guidanceScale, 'f', -1, 64))
+		}
+		if numSteps != nil && *numSteps > 0 {
+			_ = writer.WriteField("num_inference_steps", strconv.Itoa(*numSteps))
+		}
+		if loraForm != "none" {
+			_ = writer.WriteField("lora", loraForm)
+			_ = writer.WriteField("lora_scale", strconv.FormatFloat(loraScale, 'f', -1, 64))
+		}
+		for idx, item := range loadedRefs {
+			ext := ".png"
+			if strings.Contains(item.mimeType, "jpeg") || strings.Contains(item.mimeType, "jpg") {
+				ext = ".jpg"
+			} else if strings.Contains(item.mimeType, "webp") {
+				ext = ".webp"
+			}
+			hdr := make(textproto.MIMEHeader)
+			hdr.Set("Content-Disposition", fmt.Sprintf(`form-data; name="image"; filename="image_%d%s"`, idx+1, ext))
+			hdr.Set("Content-Type", item.mimeType)
+			part, pErr := writer.CreatePart(hdr)
+			if pErr != nil {
+				return nil, "", "", editsEndpoint, nil, nil, 500, pErr
+			}
+			if _, wErr := part.Write(item.raw); wErr != nil {
+				return nil, "", "", editsEndpoint, nil, nil, 500, wErr
+			}
+		}
+		mHdr := make(textproto.MIMEHeader)
+		mHdr.Set("Content-Disposition", `form-data; name="mask"; filename="mask.png"`)
+		mHdr.Set("Content-Type", loadedMask.mimeType)
+		mPart, mpErr := writer.CreatePart(mHdr)
+		if mpErr != nil {
+			return nil, "", "", editsEndpoint, nil, nil, 500, mpErr
+		}
+		if _, mwErr := mPart.Write(loadedMask.raw); mwErr != nil {
+			return nil, "", "", editsEndpoint, nil, nil, 500, mwErr
+		}
+		_ = writer.Close()
+
+		editsSummary := map[string]any{
+			"model":     effectiveModel,
+			"prompt":    effectivePrompt,
+			"size":      sizeStr,
+			"n":         nCount,
+			"seed":      seed,
+			"ref_count": len(loadedRefs),
+			"has_mask":  true,
+			"async":     wantAsync,
+		}
+		eReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, editsEndpoint, &buf)
+		if reqErr == nil {
+			eReq.Header.Set("Content-Type", writer.FormDataContentType())
+			applyOptionalH3Auth(eReq, site.APIKey)
+			eResp, doErr := client.Do(eReq)
+			if doErr != nil {
+				return nil, "", "", editsEndpoint, editsSummary, nil, 0, doErr
+			}
+			eRaw, readErr := io.ReadAll(io.LimitReader(eResp.Body, 96<<20))
+			_ = eResp.Body.Close()
+			if readErr != nil {
+				return nil, "", "", editsEndpoint, editsSummary, nil, eResp.StatusCode, readErr
+			}
+			if eResp.StatusCode != http.StatusNotFound && eResp.StatusCode != http.StatusMethodNotAllowed {
+				if eResp.StatusCode < 200 || eResp.StatusCode >= 300 {
+					return nil, "", "", editsEndpoint, editsSummary, map[string]any{"raw": truncateString(string(eRaw), 1000)}, eResp.StatusCode, errors.New(parseH3ErrorBody(eResp.StatusCode, eRaw))
+				}
+				var parsed map[string]any
+				if json.Unmarshal(eRaw, &parsed) != nil {
+					return nil, "", "", editsEndpoint, editsSummary, map[string]any{"raw": truncateString(string(eRaw), 1000)}, eResp.StatusCode, errors.New("自建 /v1/images/edits 接口返回非 JSON 响应")
+				}
+				savedURLs, upTaskID, parseErr := parseOpenAISelfHostImages(ctx, st.DataDir(), root, site.APIKey, parsed)
+				if parseErr != nil {
+					return nil, "", "", editsEndpoint, editsSummary, map[string]any{"raw": truncateString(string(eRaw), 1000)}, eResp.StatusCode, parseErr
+				}
+				if upTaskID != "" && len(savedURLs) == 0 {
+					pURL := root + "/v1/images/tasks/" + url.PathEscape(upTaskID)
+					respSummary = map[string]any{"status": eResp.StatusCode, "task_id": upTaskID, "poll": pURL, "model": effectiveModel}
+					return nil, upTaskID, pURL, editsEndpoint, editsSummary, respSummary, eResp.StatusCode, nil
+				}
+				respSummary = map[string]any{"status": eResp.StatusCode, "protocol": "openai_v1_edits", "model": effectiveModel, "output_urls": savedURLs}
+				return savedURLs, "", "", editsEndpoint, editsSummary, respSummary, eResp.StatusCode, nil
+			}
+		}
+	}
+
+	// ── 1B. 优先尝试新版统一 OpenAI Images 接口：POST /v1/images/generations
+	v1Endpoint := appendSelfHostAsyncQuery(root+"/v1/images/generations", wantAsync, webhook)
 	v1Payload := map[string]any{
 		"model":           effectiveModel,
 		"prompt":          effectivePrompt,
-		"size":            fmt.Sprintf("%dx%d", width, height),
-		"width":           width,
-		"height":          height,
-		"n":               1,
+		"size":            sizeStr,
+		"aspect_ratio":    aspectNorm,
+		"image_size":      resTier,
+		"n":               nCount,
+		"response_format": respFmt,
+		"output_format":   outFmt,
 		"seed":            seed,
-		"output_format":   "png",
-		"response_format": "b64_json",
 	}
-	if wantAsync {
-		v1Payload["async"] = true
-		v1Payload["response_format"] = "url"
+	if negPrompt != "" {
+		v1Payload["negative_prompt"] = negPrompt
 	}
-	if q := strings.TrimSpace(req.Quality); q != "" {
-		v1Payload["quality"] = q
+	if guidanceScale != nil {
+		v1Payload["guidance_scale"] = *guidanceScale
+	}
+	if numSteps != nil && *numSteps > 0 {
+		v1Payload["num_inference_steps"] = *numSteps
 	}
 	if len(loadedRefs) > 0 {
 		refURIs := make([]string, 0, len(loadedRefs))
 		for _, item := range loadedRefs {
 			refURIs = append(refURIs, fmt.Sprintf("data:%s;base64,%s", item.mimeType, base64.StdEncoding.EncodeToString(item.raw)))
 		}
-		v1Payload["images"] = refURIs
+		v1Payload["image"] = refURIs
 	}
-	if !isQwen {
-		var loraVal any = nil
-		if loraForm != "none" {
-			loraVal = loraForm
-		}
-		v1Payload["lora"] = loraVal
-		v1Payload["lora_scale"] = loraScale
-		if minArea != nil {
-			v1Payload["min_generation_area"] = *minArea
-		}
-	} else if req.Extra != nil {
-		for _, key := range []string{"negative_prompt", "true_cfg_scale", "num_inference_steps", "sigmas", "output_resolution", "use_kv_cache"} {
+	var loraVal any = nil
+	if loraForm != "none" {
+		loraVal = loraForm
+	}
+	v1Payload["lora"] = loraVal
+	v1Payload["lora_scale"] = loraScale
+	if req.Extra != nil {
+		for _, key := range []string{"sigmas", "output_resolution", "use_kv_cache"} {
 			if val, exists := req.Extra[key]; exists && val != nil {
 				v1Payload[key] = val
 			}
@@ -1272,17 +1835,17 @@ func SubmitSelfHostImage(
 	}
 
 	v1Summary := map[string]any{
-		"model":     effectiveModel,
-		"prompt":    effectivePrompt,
-		"width":     width,
-		"height":    height,
-		"seed":      seed,
-		"ref_count": len(loadedRefs),
-		"async":     wantAsync,
-	}
-	if !isQwen {
-		v1Summary["lora"] = v1Payload["lora"]
-		v1Summary["lora_scale"] = loraScale
+		"model":        effectiveModel,
+		"prompt":       effectivePrompt,
+		"size":         sizeStr,
+		"aspect_ratio": aspectNorm,
+		"image_size":   resTier,
+		"n":            nCount,
+		"seed":         seed,
+		"ref_count":    len(loadedRefs),
+		"async":        wantAsync,
+		"lora":         v1Payload["lora"],
+		"lora_scale":   loraScale,
 	}
 
 	v1Body, _ := json.Marshal(v1Payload)
@@ -1342,7 +1905,7 @@ func SubmitSelfHostImage(
 			"height": height,
 			"seed":   seed,
 		}
-		if !isQwen {
+		if isH3 {
 			var loraVal any = nil
 			if loraForm != "none" {
 				loraVal = loraForm
@@ -1368,7 +1931,7 @@ func SubmitSelfHostImage(
 		_ = writer.WriteField("width", strconv.Itoa(width))
 		_ = writer.WriteField("height", strconv.Itoa(height))
 		_ = writer.WriteField("seed", strconv.FormatInt(seed, 10))
-		if !isQwen {
+		if isH3 {
 			_ = writer.WriteField("lora", loraForm)
 			_ = writer.WriteField("lora_scale", strconv.FormatFloat(loraScale, 'f', -1, 64))
 			if minArea != nil {
@@ -1402,7 +1965,7 @@ func SubmitSelfHostImage(
 			"seed":      seed,
 			"ref_count": len(loadedRefs),
 		}
-		if !isQwen {
+		if isH3 {
 			reqSummary["lora"] = loraForm
 			reqSummary["lora_scale"] = loraScale
 		}

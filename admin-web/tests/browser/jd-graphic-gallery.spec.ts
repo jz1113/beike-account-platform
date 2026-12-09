@@ -873,8 +873,12 @@ test('京东图文采集画廊与左右分栏质检工作台正常渲染无报�
   await page.getByText('制作池', { exact: true }).click();
   await expect(page).toHaveURL(/tab=production/);
   await expect(page.getByText('全部就绪')).toBeVisible();
-  await expect(page.getByRole('button', { name: /批量自动制作/ })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /打包过审 ZIP/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /批量自动制作/ })).toHaveCount(
+    0,
+  );
+  await expect(page.getByRole('button', { name: /打包过审 ZIP/ })).toHaveCount(
+    0,
+  );
   await expect(page.getByRole('button', { name: /导出表格/ })).toHaveCount(0);
 
   await page.getByText('待制作', { exact: true }).click();

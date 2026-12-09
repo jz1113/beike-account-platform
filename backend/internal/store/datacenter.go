@@ -758,6 +758,7 @@ func isEmptyProjectAiMediaConfig(cfg model.ProjectAiMediaConfig) bool {
 		strings.TrimSpace(cfg.ImageFilterModel) == "" &&
 		strings.TrimSpace(cfg.CopywritingModel) == "" &&
 		strings.TrimSpace(cfg.PromptGenModel) == "" &&
+		strings.TrimSpace(cfg.MultiviewModel) == "" &&
 		strings.TrimSpace(cfg.ImageModel) == "" &&
 		strings.TrimSpace(cfg.ImageResolution) == "" &&
 		strings.TrimSpace(cfg.ImageAspectRatio) == "" &&
@@ -765,16 +766,35 @@ func isEmptyProjectAiMediaConfig(cfg model.ProjectAiMediaConfig) bool {
 		strings.TrimSpace(cfg.VideoModel) == "" &&
 		strings.TrimSpace(cfg.VideoResolution) == "" &&
 		strings.TrimSpace(cfg.VideoAspectRatio) == "" &&
+		strings.TrimSpace(cfg.TokenIsolationMode) == "" &&
+		cfg.ChatSiteID == 0 &&
+		cfg.ImageFilterSiteID == 0 &&
+		cfg.CopywritingSiteID == 0 &&
+		cfg.PromptGenSiteID == 0 &&
+		cfg.MultiviewSiteID == 0 &&
+		cfg.ImageSiteID == 0 &&
+		cfg.VideoSiteID == 0 &&
 		cfg.VideoDuration == 0
 }
 
 // normalizeProjectAiMediaConfig 规整项目默认 AI 模型、分辨率与画幅规格（magi-2 自动锁定 1080P）
 func normalizeProjectAiMediaConfig(cfg model.ProjectAiMediaConfig) model.ProjectAiMediaConfig {
+	isolationMode := strings.ToLower(strings.TrimSpace(cfg.TokenIsolationMode))
+	if isolationMode != "strict" && isolationMode != "fallback_same_group" {
+		isolationMode = ""
+	}
+	clampSiteID := func(id int64) int64 {
+		if id < 0 {
+			return 0
+		}
+		return id
+	}
 	out := model.ProjectAiMediaConfig{
 		ChatModel:             strings.TrimSpace(cfg.ChatModel),
 		ImageFilterModel:      strings.TrimSpace(cfg.ImageFilterModel),
 		CopywritingModel:      strings.TrimSpace(cfg.CopywritingModel),
 		PromptGenModel:        strings.TrimSpace(cfg.PromptGenModel),
+		MultiviewModel:        strings.TrimSpace(cfg.MultiviewModel),
 		ImageModel:            strings.TrimSpace(cfg.ImageModel),
 		ImageResolution:       strings.ToUpper(strings.TrimSpace(cfg.ImageResolution)),
 		ImageAspectRatio:      strings.TrimSpace(cfg.ImageAspectRatio),
@@ -786,6 +806,14 @@ func normalizeProjectAiMediaConfig(cfg model.ProjectAiMediaConfig) model.Project
 		VideoDuration:         cfg.VideoDuration,
 		VideoAudio:            cfg.VideoAudio,
 		CreativeStudioEnabled: cfg.CreativeStudioEnabled,
+		TokenIsolationMode:    isolationMode,
+		ChatSiteID:            clampSiteID(cfg.ChatSiteID),
+		ImageFilterSiteID:     clampSiteID(cfg.ImageFilterSiteID),
+		CopywritingSiteID:     clampSiteID(cfg.CopywritingSiteID),
+		PromptGenSiteID:       clampSiteID(cfg.PromptGenSiteID),
+		MultiviewSiteID:       clampSiteID(cfg.MultiviewSiteID),
+		ImageSiteID:           clampSiteID(cfg.ImageSiteID),
+		VideoSiteID:           clampSiteID(cfg.VideoSiteID),
 	}
 	if out.ChatModel == "" && out.CopywritingModel != "" {
 		out.ChatModel = out.CopywritingModel
@@ -832,8 +860,9 @@ func (s *Store) ensureDefaultProjectAiCapabilities() {
 				ChatModel:        "glm-5.3-flash",
 				ImageFilterModel: "glm-5.3-flash",
 				CopywritingModel: "glm-5.3-flash",
-				PromptGenModel:   "gemini-4-argon",
-				ImageModel:       "gpt-image-2",
+				PromptGenModel:   "glm-5.3-flash",
+				MultiviewModel:   "gpt-image-2",
+				ImageModel:       "gemini-nano-banana-2.1-4k",
 				ImageResolution:  "4K",
 				ImageAspectRatio: "3:4",
 				ImageQuality:     "high",
@@ -845,6 +874,7 @@ func (s *Store) ensureDefaultProjectAiCapabilities() {
 			cfg: model.ProjectAiMediaConfig{
 				ChatModel:        "glm-5.3-flash",
 				ImageFilterModel: "glm-5.3-flash",
+				MultiviewModel:   "gpt-image-2",
 				ImageModel:       "gpt-image-2.6-sunburst",
 				ImageResolution:  "2K",
 				ImageAspectRatio: "9:16",

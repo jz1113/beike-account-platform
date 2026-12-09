@@ -164,8 +164,9 @@ export const PromptBarControlsRow = React.memo(function PromptBarControlsRow(pro
   const menuOpen = anyDropdownOpen || localMenuOpen || media.showAtMenu;
   const activeLora = prefs.image.lora?.trim() || '';
   const activeLoraScale = prefs.image.loraScale ?? 1.0;
-  const showActiveLoraChip = !isAgent && !isVideo && !isAudio && /h3-image/i.test(modelSourceId || selectedModelId) && Boolean(activeLora);
-  const h3Routes = imageModels.filter((m) => /h3-image/i.test(m.upstreamId || m.id));
+  const isCloudLoraModel = /(?:h3-image|moss-image|qwen-image-2[.-]1|flux\.?2-klein)/i;
+  const showActiveLoraChip = !isAgent && !isVideo && !isAudio && isCloudLoraModel.test(modelSourceId || selectedModelId) && Boolean(activeLora);
+  const h3Routes = imageModels.filter((m) => isCloudLoraModel.test(m.upstreamId || m.id));
   const h3Route = h3Routes.find((m) => isPlatformCloudRoute(m.id))
     || h3Routes.find((m) => isMiniMaxH3SelfHostUrl(getModelCredentials(m.id).baseUrl))
     || h3Routes[0];
@@ -179,7 +180,7 @@ export const PromptBarControlsRow = React.memo(function PromptBarControlsRow(pro
     };
     savePromptPreferences(nextPrefs);
     if (quickGenMode !== 'image') handleModeSwitch('image');
-    if (h3Route && quickModel !== h3Route.id) setQuickModel(h3Route.id);
+    if (h3Route && !isCloudLoraModel.test(modelSourceId || selectedModelId) && quickModel !== h3Route.id) setQuickModel(h3Route.id);
     if (examplePrompt) promptBar.readState().setQuickPrompt(examplePrompt);
     richInputRef.current?.focus();
   };

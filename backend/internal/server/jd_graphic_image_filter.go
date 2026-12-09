@@ -1281,17 +1281,12 @@ func (s *Server) FilterOneJdSkuWithAIForProject(ctx context.Context, projectKey 
 		"{{fact_anchor_text}}", factAnchor,
 	).Replace(tpl)
 
+	resolved := s.resolveJdProjectAiConfig(projectKey)
 	targetModel := strings.TrimSpace(requestedModel)
 	if targetModel == "" {
-		if projectKey == "jd_video" {
-			if cfg, _ := s.store.GetProjectAiConfig("jd_video"); cfg != nil {
-				targetModel = strings.TrimSpace(cfg.AiConfig.ImageFilterModel)
-			}
-			if targetModel == "" {
-				targetModel = defaultJdImageFilterModel
-			}
-		} else {
-			targetModel = s.resolveJdGraphicAiConfig().ImageFilterModel
+		targetModel = resolved.ImageFilterModel
+		if targetModel == "" {
+			targetModel = defaultJdImageFilterModel
 		}
 	}
 	temp := 0.1
@@ -1302,6 +1297,7 @@ func (s *Server) FilterOneJdSkuWithAIForProject(ctx context.Context, projectKey 
 		Images:       []string{sheetDataURI},
 		Temperature:  &temp,
 		MaxTokens:    6144,
+		SiteID:       resolved.ImageFilterSiteID,
 		ScopeType:    "project",
 		ProjectKey:   projectKey,
 		DisablePE:    true,

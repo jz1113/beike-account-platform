@@ -270,7 +270,9 @@ function renderFormattedPromptContent(
                 <Tooltip
                   key={`ref-${partKey}`}
                   title={
-                    refMeta ? `图片 ${refNo} · ${refMeta.label}` : `图片 ${refNo}`
+                    refMeta
+                      ? `图片 ${refNo} · ${refMeta.label}`
+                      : `图片 ${refNo}`
                   }
                 >
                   <span
@@ -530,7 +532,9 @@ function renderCleanPromptDocument(
           );
         }
 
-        const shotMatch = seg.match(/^([1-4][.、]\s*[^：:\n]{2,120}[：:])\s*(.+)$/);
+        const shotMatch = seg.match(
+          /^([1-4][.、]\s*[^：:\n]{2,120}[：:])\s*(.+)$/,
+        );
         if (shotMatch) {
           const [, shotHeader, shotBody] = shotMatch;
           return (
@@ -879,7 +883,10 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
         });
         nextIdx += 4;
       }
-      if (envUrl || shotsPlan.some((s) => Boolean(s.zoomedEnvUrl || s.envUrl))) {
+      if (
+        envUrl ||
+        shotsPlan.some((s) => Boolean(s.zoomedEnvUrl || s.envUrl))
+      ) {
         list.push({
           tag: `@图${nextIdx}～@图${nextIdx + 3}`,
           label: `${envTitle} (左上/右上/左下/右下)`,
@@ -968,8 +975,10 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
     }
     if (effectiveTab === 'grid') {
       const has4Poses =
-        shotsPlan.slice(0, 4).filter((s) => Boolean(s.recomposedPoseUrl || s.poseUrl))
-          .length === 4;
+        shotsPlan
+          .slice(0, 4)
+          .filter((s) => Boolean(s.recomposedPoseUrl || s.poseUrl)).length ===
+        4;
       const hasEnvs =
         Boolean(envUrl) ||
         shotsPlan.some((s) => Boolean(s.zoomedEnvUrl || s.envUrl));
@@ -1094,7 +1103,8 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
           rawZoomed.length >= 4 && nonEmptyEnvs.length >= 4
             ? rawZoomed.slice(0, 4)
             : [0, 1, 2, 3].map(
-                (qIdx) => rawZoomed[qIdx] || nonEmptyEnvs[qIdx % nonEmptyEnvs.length],
+                (qIdx) =>
+                  rawZoomed[qIdx] || nonEmptyEnvs[qIdx % nonEmptyEnvs.length],
               );
         const envStart = nextIdx;
         groups.push({
@@ -1306,46 +1316,129 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
           </Space>
         </Flex>
 
-        {visibleRefGroups.length > 0 && (() => {
-          const hasAnyQuadGroup = visibleRefGroups.some(
-            (g) => g.layout === 'quad_2x2' && g.items.length === 4,
-          );
-          const groupTargetH = hasAnyQuadGroup ? 132 : 80;
-          const multiviewW = Math.round((groupTargetH * 16) / 9);
-          const singleW = Math.round((groupTargetH * 3) / 4);
-          return (
-            <JdImagePreviewGroup rawUrls={cleanPreviewUrls}>
-              <Flex gap={12} wrap="wrap" align="center">
-                {visibleRefGroups.map((group) => {
-                  const isLineDraft = Boolean(group.isLineDraft);
-                  const isQuadGroup =
-                    group.layout === 'quad_2x2' && group.items.length === 4;
-                  if (isQuadGroup) {
+        {visibleRefGroups.length > 0 &&
+          (() => {
+            const hasAnyQuadGroup = visibleRefGroups.some(
+              (g) => g.layout === 'quad_2x2' && g.items.length === 4,
+            );
+            const groupTargetH = hasAnyQuadGroup ? 132 : 80;
+            const multiviewW = Math.round((groupTargetH * 16) / 9);
+            const singleW = Math.round((groupTargetH * 3) / 4);
+            return (
+              <JdImagePreviewGroup rawUrls={cleanPreviewUrls}>
+                <Flex gap={12} wrap="wrap" align="center">
+                  {visibleRefGroups.map((group) => {
+                    const isLineDraft = Boolean(group.isLineDraft);
+                    const isQuadGroup =
+                      group.layout === 'quad_2x2' && group.items.length === 4;
+                    if (isQuadGroup) {
+                      return (
+                        <div
+                          key={group.key}
+                          title={group.title}
+                          style={{
+                            display: 'grid',
+                            gridTemplateColumns: 'repeat(2, 48px)',
+                            gap: 4,
+                            flexShrink: 0,
+                          }}
+                        >
+                          {group.items.map((item) => {
+                            const thumbUrl = item.urls[0] || '';
+                            return (
+                              <div
+                                key={`clean-ref-quad-${item.index}`}
+                                style={{
+                                  position: 'relative',
+                                  width: 48,
+                                  height: 64,
+                                  borderRadius: 6,
+                                  overflow: 'hidden',
+                                  background: thumbUrl
+                                    ? '#ffffff'
+                                    : token.colorFillQuaternary,
+                                }}
+                              >
+                                {thumbUrl ? (
+                                  <JdGridPreviewImage
+                                    rawUrl={thumbUrl}
+                                    priority="low"
+                                    alt={item.label}
+                                    width="100%"
+                                    height="100%"
+                                    style={{
+                                      objectFit: isLineDraft
+                                        ? 'contain'
+                                        : 'cover',
+                                      background: '#ffffff',
+                                      filter: isLineDraft
+                                        ? 'contrast(1.35)'
+                                        : undefined,
+                                    }}
+                                  />
+                                ) : (
+                                  <Flex
+                                    align="center"
+                                    justify="center"
+                                    style={{
+                                      width: '100%',
+                                      height: '100%',
+                                      fontSize: 11,
+                                      color: token.colorTextTertiary,
+                                    }}
+                                  >
+                                    图{item.index}
+                                  </Flex>
+                                )}
+                                <span
+                                  style={{
+                                    position: 'absolute',
+                                    top: 3,
+                                    left: 3,
+                                    width: 15,
+                                    height: 15,
+                                    borderRadius: 999,
+                                    background: 'rgba(15, 23, 42, 0.72)',
+                                    color: '#ffffff',
+                                    fontSize: 9.5,
+                                    fontWeight: 600,
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    pointerEvents: 'none',
+                                  }}
+                                >
+                                  {item.index}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    }
                     return (
-                      <div
+                      <Flex
                         key={group.key}
                         title={group.title}
-                        style={{
-                          display: 'grid',
-                          gridTemplateColumns: 'repeat(2, 48px)',
-                          gap: 4,
-                          flexShrink: 0,
-                        }}
+                        gap={8}
+                        align="center"
                       >
                         {group.items.map((item) => {
                           const thumbUrl = item.urls[0] || '';
+                          const isMultiview = item.index === 1;
                           return (
                             <div
-                              key={`clean-ref-quad-${item.index}`}
+                              key={`clean-ref-single-${item.index}`}
                               style={{
                                 position: 'relative',
-                                width: 48,
-                                height: 64,
+                                width: isMultiview ? multiviewW : singleW,
+                                height: groupTargetH,
                                 borderRadius: 6,
                                 overflow: 'hidden',
                                 background: thumbUrl
                                   ? '#ffffff'
                                   : token.colorFillQuaternary,
+                                flexShrink: 0,
                               }}
                             >
                               {thumbUrl ? (
@@ -1356,9 +1449,10 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
                                   width="100%"
                                   height="100%"
                                   style={{
-                                    objectFit: isLineDraft
-                                      ? 'contain'
-                                      : 'cover',
+                                    objectFit:
+                                      isMultiview || isLineDraft
+                                        ? 'contain'
+                                        : 'cover',
                                     background: '#ffffff',
                                     filter: isLineDraft
                                       ? 'contrast(1.35)'
@@ -1382,14 +1476,14 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
                               <span
                                 style={{
                                   position: 'absolute',
-                                  top: 3,
-                                  left: 3,
-                                  width: 15,
-                                  height: 15,
+                                  top: 4,
+                                  left: 4,
+                                  width: 16,
+                                  height: 16,
                                   borderRadius: 999,
                                   background: 'rgba(15, 23, 42, 0.72)',
                                   color: '#ffffff',
-                                  fontSize: 9.5,
+                                  fontSize: 10,
                                   fontWeight: 600,
                                   display: 'inline-flex',
                                   alignItems: 'center',
@@ -1402,96 +1496,13 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
                             </div>
                           );
                         })}
-                      </div>
+                      </Flex>
                     );
-                  }
-                  return (
-                    <Flex
-                      key={group.key}
-                      title={group.title}
-                      gap={8}
-                      align="center"
-                    >
-                      {group.items.map((item) => {
-                        const thumbUrl = item.urls[0] || '';
-                        const isMultiview = item.index === 1;
-                        return (
-                          <div
-                            key={`clean-ref-single-${item.index}`}
-                            style={{
-                              position: 'relative',
-                              width: isMultiview ? multiviewW : singleW,
-                              height: groupTargetH,
-                              borderRadius: 6,
-                              overflow: 'hidden',
-                              background: thumbUrl
-                                ? '#ffffff'
-                                : token.colorFillQuaternary,
-                              flexShrink: 0,
-                            }}
-                          >
-                            {thumbUrl ? (
-                              <JdGridPreviewImage
-                                rawUrl={thumbUrl}
-                                priority="low"
-                                alt={item.label}
-                                width="100%"
-                                height="100%"
-                                style={{
-                                  objectFit:
-                                    isMultiview || isLineDraft
-                                      ? 'contain'
-                                      : 'cover',
-                                  background: '#ffffff',
-                                  filter: isLineDraft
-                                    ? 'contrast(1.35)'
-                                    : undefined,
-                                }}
-                              />
-                            ) : (
-                              <Flex
-                                align="center"
-                                justify="center"
-                                style={{
-                                  width: '100%',
-                                  height: '100%',
-                                  fontSize: 11,
-                                  color: token.colorTextTertiary,
-                                }}
-                              >
-                                图{item.index}
-                              </Flex>
-                            )}
-                            <span
-                              style={{
-                                position: 'absolute',
-                                top: 4,
-                                left: 4,
-                                width: 16,
-                                height: 16,
-                                borderRadius: 999,
-                                background: 'rgba(15, 23, 42, 0.72)',
-                                color: '#ffffff',
-                                fontSize: 10,
-                                fontWeight: 600,
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                pointerEvents: 'none',
-                              }}
-                            >
-                              {item.index}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </Flex>
-                  );
-                })}
-              </Flex>
-            </JdImagePreviewGroup>
-          );
-        })()}
+                  })}
+                </Flex>
+              </JdImagePreviewGroup>
+            );
+          })()}
 
         {isLoading ? (
           <Skeleton active paragraph={{ rows: 6 }} title={false} />

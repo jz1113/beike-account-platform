@@ -13,13 +13,15 @@ import (
 
 // JdVisualAssetTagPatch 描述单个资产或整组空镜的标签与状态更新请求。
 type JdVisualAssetTagPatch struct {
-	PosePool    string `json:"posePool"`
-	SceneUsage  string `json:"sceneUsage"`
-	SpaceEnv    string `json:"spaceEnv"`
-	SeasonTag   string `json:"seasonTag"`
-	AssetStatus string `json:"assetStatus"`
-	AdjustNote  string `json:"adjustNote"`
-	HasNote     bool   `json:"hasNote"`
+	PosePool     string `json:"posePool"`
+	PoseCategory string `json:"poseCategory"`
+	SceneUsage   string `json:"sceneUsage"`
+	CarrierType  string `json:"carrierType"`
+	SpaceEnv     string `json:"spaceEnv"`
+	SeasonTag    string `json:"seasonTag"`
+	AssetStatus  string `json:"assetStatus"`
+	AdjustNote   string `json:"adjustNote"`
+	HasNote      bool   `json:"hasNote"`
 }
 
 func scanJdAuditFeedback(scanner interface{ Scan(dest ...any) error }) (model.JdAuditFeedback, error) {
@@ -438,8 +440,16 @@ func applyVisualMetaTagPatch(meta map[string]any, patch JdVisualAssetTagPatch) (
 	if meta == nil {
 		meta = make(map[string]any)
 	}
+	if pc := strings.ToLower(strings.TrimSpace(patch.PoseCategory)); pc != "" {
+		meta["pose_category"] = pc
+		applyPoseCategoryMetaSync(meta, pc)
+	}
 	if pp := strings.ToUpper(strings.TrimSpace(patch.PosePool)); pp != "" {
 		meta["pose_pool"] = pp
+	}
+	if ct := strings.ToLower(strings.TrimSpace(patch.CarrierType)); ct != "" {
+		meta["carrier_type"] = ct
+		applyCarrierTypeMetaSync(meta, ct)
 	}
 	if su := strings.ToLower(strings.TrimSpace(patch.SceneUsage)); su != "" {
 		meta["scene_usage"] = su
@@ -469,33 +479,146 @@ func applyVisualMetaTagPatch(meta map[string]any, patch JdVisualAssetTagPatch) (
 	return needEnableToggle, targetEnabled
 }
 
-// UpdateJdVisualAssetMetaTags 更新单条视觉资产（动作池 / 3 维标签 / 待调整状态）并刷新系统快照。
+func applyPoseCategoryMetaSync(meta map[string]any, poseCategory string) {
+	curPool, _ := meta["pose_pool"].(string)
+	curPool = strings.ToUpper(strings.TrimSpace(curPool))
+	curZone, _ := meta["body_zone"].(string)
+	curScale, _ := meta["shot_scale"].(string)
+	curSlot, _ := meta["slot"].(string)
+	curPlace, _ := meta["placement"].(string)
+
+	switch poseCategory {
+	case "human_full":
+		meta["pose_pool"] = "WEAR_FULL"
+		meta["requires_seating"] = false
+		meta["product_mode"] = "wearable"
+		if curZone == "" || curZone == "footwear" || curZone == "object" {
+			meta["body_zone"] = "full_body"
+		}
+		if curScale == "" || curScale == "SEATED_FULL" || curScale == "LOW_ANGLE_SHOE" {
+			meta["shot_scale"] = "FULL_BODY"
+		}
+		if curSlot == "DYNAMIC_SEATED" || curSlot == "HALF_BODY" {
+			meta["slot"] = "FULL_BODY"
+		}
+		if curPlace == "wear_seat" || curPlace == "flatlay" || curPlace == "floor_stand" {
+			meta["placement"] = "wear_stand"
+		}
+	case "human_seated":
+		meta["pose_pool"] = "WEAR_FULL"
+		meta["requires_seating"] = true
+		meta["product_mode"] = "wearable"
+		meta["slot"] = "DYNAMIC_SEATED"
+		meta["shot_scale"] = "SEATED_FULL"
+		meta["placement"] = "wear_seat"
+	case "human_upper":
+		meta["pose_pool"] = "WEAR_UPPER"
+		meta["requires_seating"] = false
+		meta["product_mode"] = "wearable"
+		meta["slot"] = "HALF_BODY"
+		if curZone == "" || curZone == "footwear" || curZone == "object" {
+			meta["body_zone"] = "upper_body"
+		}
+		if curScale == "" || curScale == "FULL_BODY" || curScale == "SEATED_FULL" || curScale == "LOW_ANGLE_SHOE" || curScale == "MACRO_DETAIL" {
+			meta["shot_scale"] = "CHEST_HALF"
+		}
+		if curPlace == "wear_seat" || curPlace == "flatlay" || curPlace == "floor_stand" {
+			meta["placement"] = "wear_stand"
+		}
+	case "detail_closeup":
+		meta["pose_pool"] = "WEAR_UPPER"
+		meta["requires_seating"] = false
+		meta["product_mode"] = "wearable"
+		meta["slot"] = "HALF_BODY"
+		meta["body_zone"] = "upper_body"
+		meta["shot_scale"] = "MACRO_DETAIL"
+		meta["pose_family"] = "touch_garment"
+		meta["placement"] = "wear_stand"
+	case "footwear_legs":
+		meta["pose_pool"] = "WEAR_FOOT"
+		meta["requires_seating"] = false
+		meta["product_mode"] = "wearable"
+		meta["body_zone"] = "footwear"
+		meta["shot_scale"] = "LOW_ANGLE_SHOE"
+		if curPlace == "wear_seat" || curPlace == "flatlay" || curPlace == "floor_stand" {
+			meta["placement"] = "wear_stand"
+		}
+	case "still_layout", "handheld_closeup", "floor_layout":
+		meta["requires_seating"] = false
+		meta["product_mode"] = "object"
+		meta["body_zone"] = "object"
+		if curPool != "STILL_PAIR" && curPool != "STILL_ITEM" {
+			meta["pose_pool"] = "STILL_ITEM"
+		}
+		if poseCategory == "floor_layout" {
+			meta["placement"] = "floor_stand"
+		} else {
+			meta["placement"] = "flatlay"
+		}
+	}
+}
+
+func applyCarrierTypeMetaSync(meta map[string]any, carrierType string) {
+	switch carrierType {
+	case "human_space":
+		meta["scene_usage"] = "human"
+		meta["product_mode"] = "wearable"
+		if curPlace, _ := meta["placement"].(string); curPlace == "flatlay" || curPlace == "floor_stand" {
+			meta["placement"] = ""
+		}
+	case "tabletop", "handheld_bg":
+		meta["scene_usage"] = "still"
+		meta["product_mode"] = "object"
+		meta["placement"] = "flatlay"
+	case "floor_surface":
+		meta["scene_usage"] = "still"
+		meta["product_mode"] = "object"
+		meta["placement"] = "floor_stand"
+	}
+}
+
+func buildPatchedVisualAssetRowFields(it model.JdVisualAssetItem, patch JdVisualAssetTagPatch) (slot string, productMode string, enabledInt int, metaJSON string, err error) {
+	meta := unmarshalVisualMeta(it.MetaJSON)
+	if meta == nil {
+		meta = make(map[string]any)
+	}
+	needEnableToggle, targetEnabled := applyVisualMetaTagPatch(meta, patch)
+	newEnabled := it.Enabled
+	if needEnableToggle {
+		newEnabled = targetEnabled
+	}
+	if newEnabled {
+		enabledInt = 1
+	}
+	slot = it.Slot
+	if s := jsonMapString(meta, "slot"); s != "" {
+		slot = s
+	}
+	productMode = it.ProductMode
+	if pm := jsonMapString(meta, "product_mode"); pm != "" {
+		productMode = strings.ToLower(pm)
+	}
+	mb, mErr := json.Marshal(meta)
+	if mErr != nil {
+		return "", "", 0, "", mErr
+	}
+	return slot, productMode, enabledInt, string(mb), nil
+}
+
+// UpdateJdVisualAssetMetaTags 更新单条视觉资产（动作池 / 分类 / 3 维标签 / 待调整状态）并刷新系统快照。
 func (s *Store) UpdateJdVisualAssetMetaTags(id int64, patch JdVisualAssetTagPatch) (*model.JdVisualAssetItem, error) {
 	cur, err := s.GetJdVisualAsset(id)
 	if err != nil || cur == nil {
 		return nil, err
 	}
-	meta := unmarshalVisualMeta(cur.MetaJSON)
-	if meta == nil {
-		meta = make(map[string]any)
-	}
-	needEnableToggle, targetEnabled := applyVisualMetaTagPatch(meta, patch)
-	newEnabled := cur.Enabled
-	if needEnableToggle {
-		newEnabled = targetEnabled
-	}
-	enInt := 0
-	if newEnabled {
-		enInt = 1
-	}
-	mb, err := json.Marshal(meta)
+	newSlot, newProdMode, enInt, metaStr, err := buildPatchedVisualAssetRowFields(*cur, patch)
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now().Unix()
 	if _, err := s.db.Exec(
-		`UPDATE jd_visual_assets SET meta_json = ?, enabled = ?, updated_at = ? WHERE id = ?`,
-		string(mb), enInt, now, id,
+		`UPDATE jd_visual_assets SET slot = ?, product_mode = ?, meta_json = ?, enabled = ?, updated_at = ? WHERE id = ?`,
+		newSlot, newProdMode, metaStr, enInt, now, id,
 	); err != nil {
 		return nil, err
 	}
@@ -543,26 +666,13 @@ func (s *Store) UpdateJdVisualSceneGroupMetaTags(sceneGroupID string, patch JdVi
 
 	var updated int64
 	for _, it := range targets {
-		meta := unmarshalVisualMeta(it.MetaJSON)
-		if meta == nil {
-			meta = make(map[string]any)
-		}
-		needEnableToggle, targetEnabled := applyVisualMetaTagPatch(meta, patch)
-		newEnabled := it.Enabled
-		if needEnableToggle {
-			newEnabled = targetEnabled
-		}
-		enInt := 0
-		if newEnabled {
-			enInt = 1
-		}
-		mb, mErr := json.Marshal(meta)
+		newSlot, newProdMode, enInt, metaStr, mErr := buildPatchedVisualAssetRowFields(it, patch)
 		if mErr != nil {
 			return 0, mErr
 		}
 		res, uErr := tx.Exec(
-			`UPDATE jd_visual_assets SET meta_json = ?, enabled = ?, updated_at = ? WHERE id = ?`,
-			string(mb), enInt, now, it.ID,
+			`UPDATE jd_visual_assets SET slot = ?, product_mode = ?, meta_json = ?, enabled = ?, updated_at = ? WHERE id = ?`,
+			newSlot, newProdMode, metaStr, enInt, now, it.ID,
 		)
 		if uErr != nil {
 			return 0, uErr
@@ -664,6 +774,7 @@ func (s *Store) RecordJdVisualAssetAuditOutcome(
 		meta["excellent_count"] = excCnt
 		meta["reject_count"] = rejCnt
 		meta["single_delete_count"] = delCnt
+		snapshotDirty = true
 
 		newEnabled := it.Enabled
 		negCnt := rejCnt + delCnt
@@ -701,6 +812,7 @@ func (s *Store) RecordJdVisualAssetAuditOutcome(
 	if err := tx.Commit(); err != nil {
 		return autoPausedUIDs, err
 	}
+	s.InvalidateJdVisualAssetStatsCache()
 	if snapshotDirty {
 		_, _ = s.RefreshJdVisualAssetsSnapshot()
 	}

@@ -206,6 +206,7 @@ export function channelDirectory(
   const rows: DirectoryRow[] = [];
   const seenSiteIds = new Set<number>();
   const uniqueSites = sites.filter((site) => {
+    if (site.scopeType === 'project') return false;
     if (seenSiteIds.has(site.id)) return false;
     seenSiteIds.add(site.id);
     return true;

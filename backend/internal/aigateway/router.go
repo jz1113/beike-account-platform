@@ -12,7 +12,105 @@ import (
 	"time"
 
 	"meituan-novel-backend/internal/model"
+	"meituan-novel-backend/internal/store"
 )
+
+const (
+	TokenIsolationDefault           = ""
+	TokenIsolationStrict            = "strict"
+	TokenIsolationFallbackSameGroup = "fallback_same_group"
+)
+
+// RouteMatchContext 描述当前调用的项目隔离与分组路由上下文
+type RouteMatchContext struct {
+	ProjectKey         string
+	TokenIsolationMode string
+}
+
+// SiteAllowsProject 判断站点是否允许服务目标项目（并返回是否属于项目专享令牌）
+func SiteAllowsProject(site model.AiProviderSite, projectKey string) (allowed bool, isProjectDedicated bool) {
+	if !strings.EqualFold(strings.TrimSpace(site.ScopeType), "project") {
+		return true, false
+	}
+	pk := strings.TrimSpace(projectKey)
+	if pk == "" {
+		return false, true
+	}
+	for _, k := range site.ProjectKeys {
+		if strings.EqualFold(strings.TrimSpace(k), pk) {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+// ResolveRouteContextForProject 从项目 AI 配置中读取项目隔离策略
+func ResolveRouteContextForProject(st *store.Store, projectKey string) RouteMatchContext {
+	pk := strings.TrimSpace(projectKey)
+	if pk == "" || strings.EqualFold(pk, "global") {
+		return RouteMatchContext{}
+	}
+	ctx := RouteMatchContext{ProjectKey: pk}
+	if st == nil {
+		return ctx
+	}
+	if cfg, err := st.GetProjectAiConfig(pk); err == nil && cfg != nil {
+		mode := strings.ToLower(strings.TrimSpace(cfg.AiConfig.TokenIsolationMode))
+		if mode == TokenIsolationStrict || mode == TokenIsolationFallbackSameGroup {
+			ctx.TokenIsolationMode = mode
+		}
+	}
+	return ctx
+}
+
+// FormatSiteChannelLabel 返回带上游置顶分组标签的渠道名称（便于账单与日志核对）
+func FormatSiteChannelLabel(site model.AiProviderSite) string {
+	name := strings.TrimSpace(site.Name)
+	if name == "" {
+		name = "未知渠道"
+	}
+	if g := strings.TrimSpace(site.GroupName); g != "" {
+		return "外部模型-" + name + "[" + g + "]"
+	}
+	return "外部模型-" + name
+}
+
+// InferModelGroupFamily 推断模型所属的上游厂商/计费分组族（用于检测跨分组共用令牌）
+func InferModelGroupFamily(modelID string) string {
+	low := strings.ToLower(strings.TrimSpace(modelID))
+	switch {
+	case low == "":
+		return "other"
+	case strings.Contains(low, "gpt") || strings.HasPrefix(low, "o1") || strings.HasPrefix(low, "o3") || strings.HasPrefix(low, "o4"):
+		return "gpt"
+	case strings.Contains(low, "gemini") || strings.Contains(low, "nano-banana"):
+		return "gemini"
+	case strings.Contains(low, "claude"):
+		return "claude"
+	case strings.Contains(low, "glm"):
+		return "glm"
+	case strings.Contains(low, "qwen") || strings.Contains(low, "wan"):
+		return "qwen"
+	case strings.Contains(low, "doubao") || strings.Contains(low, "seedream") || strings.Contains(low, "seedance"):
+		return "doubao"
+	case strings.Contains(low, "deepseek"):
+		return "deepseek"
+	case strings.Contains(low, "minimax"):
+		return "minimax"
+	case strings.Contains(low, "magi"):
+		return "sandai"
+	case strings.Contains(low, "grok"):
+		return "grok"
+	case strings.Contains(low, "kimi"):
+		return "kimi"
+	case strings.Contains(low, "vidu"):
+		return "vidu"
+	case strings.Contains(low, "kling"):
+		return "kling"
+	default:
+		return "other"
+	}
+}
 
 // ResolveProtocol 根据站点配置和 BaseURL 自动推断底层通信协议
 func ResolveProtocol(site model.AiProviderSite) string {
@@ -139,18 +237,43 @@ func MatchSitesForModel(sites []model.AiProviderSite, canonical string, aliases 
 
 // MatchSitesForModelWithPrefs 按请求指定站点、健康状态与模型级优先渠道顺位返回候选站点列表（保留后续站点作故障回退）
 func MatchSitesForModelWithPrefs(sites []model.AiProviderSite, canonical string, aliases []string, reqPreferredSiteID int64, modelPreferredSiteIDs []int64) []model.AiProviderSite {
+	return MatchSitesForModelWithContext(sites, canonical, aliases, reqPreferredSiteID, modelPreferredSiteIDs, RouteMatchContext{})
+}
+
+// MatchSitesForModelWithContext 按项目隔离策略、分组白名单锁定、健康状态与优先顺位返回候选站点列表
+func MatchSitesForModelWithContext(sites []model.AiProviderSite, canonical string, aliases []string, reqPreferredSiteID int64, modelPreferredSiteIDs []int64, rctx RouteMatchContext) []model.AiProviderSite {
 	family := VideoFamily(canonical)
+	projectKey := strings.TrimSpace(rctx.ProjectKey)
+	isolationMode := strings.ToLower(strings.TrimSpace(rctx.TokenIsolationMode))
+
 	var exactMatched []model.AiProviderSite
 	var wildcardMatched []model.AiProviderSite
 	var explicitSite *model.AiProviderSite
+	dedicatedMap := make(map[int64]bool)
 
 	for _, s := range sites {
 		if !s.Enabled {
 			continue
 		}
+		allowed, isDedicated := SiteAllowsProject(s, projectKey)
+		if !allowed {
+			continue
+		}
+		if !isDedicated && projectKey != "" && isolationMode == TokenIsolationStrict {
+			// 严格项目隔离模式：禁止任何非本项目专属的全局/公共站点进入候选
+			continue
+		}
+		dedicatedMap[s.ID] = isDedicated
+
 		proto := ResolveProtocol(s)
 		hasCred := strings.TrimSpace(s.APIKey) != "" || proto == "minimax_h3"
-		if reqPreferredSiteID > 0 && s.ID == reqPreferredSiteID && hasCred {
+		allowWildcard := s.AllowAnyModel && !s.LockModels
+		if !isDedicated && projectKey != "" && isolationMode == TokenIsolationFallbackSameGroup {
+			// 柔性同分组回退模式：全局站点必须显式支持该模型或为专用协议站点，禁止回退到混合通配令牌
+			allowWildcard = false
+		}
+
+		if reqPreferredSiteID > 0 && s.ID == reqPreferredSiteID && hasCred && !s.LockModels {
 			copied := s
 			explicitSite = &copied
 		}
@@ -197,7 +320,7 @@ func MatchSitesForModelWithPrefs(sites []model.AiProviderSite, canonical string,
 			exactMatched = append(exactMatched, s)
 			continue
 		}
-		if s.AllowAnyModel {
+		if allowWildcard {
 			// magi-2 优先走 sandai_cn；其他模型走任意聚合站
 			if family == "sandai" && proto == "openai_relay" {
 				continue
@@ -208,6 +331,7 @@ func MatchSitesForModelWithPrefs(sites []model.AiProviderSite, canonical string,
 
 	type rankedSite struct {
 		site      model.AiProviderSite
+		dedicated bool
 		exact     bool
 		healthy   bool
 		prefIndex int
@@ -234,6 +358,7 @@ func MatchSitesForModelWithPrefs(sites []model.AiProviderSite, canonical string,
 		}
 		combined = append(combined, rankedSite{
 			site:      s,
+			dedicated: dedicatedMap[s.ID],
 			exact:     exact,
 			healthy:   !strings.EqualFold(strings.TrimSpace(s.LastCheckStatus), "error"),
 			prefIndex: idx,
@@ -262,6 +387,12 @@ func MatchSitesForModelWithPrefs(sites []model.AiProviderSite, canonical string,
 		}
 		if a.healthy != b.healthy {
 			if a.healthy {
+				return -1
+			}
+			return 1
+		}
+		if a.dedicated != b.dedicated {
+			if a.dedicated {
 				return -1
 			}
 			return 1

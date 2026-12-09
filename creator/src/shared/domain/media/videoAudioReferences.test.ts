@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { imageCapabilities, imageModelSupportsChannel, isDashScopeBase, isNativeDashscopeImageModel } from './imageCapabilities';
+import { imageCapabilities, imageModelSupportsChannel, isDashScopeBase, isNativeDashscopeImageModel, resolveProviderImageSize } from './imageCapabilities';
 import { isMiniMaxH3SelfHostBase } from './videoChannels';
 import { getVideoModelById } from './video';
 import { referenceAudioAllowed, videoInputIssue, videoResolutionOptions } from './videoCapabilities';
@@ -188,26 +188,54 @@ describe('imageCapabilities', () => {
     expect(isMiniMaxH3SelfHostBase('https://api.openai.com/v1')).toBe(false);
 
     expect(imageModelSupportsChannel('qwen-image-2.1-turbo', 'https://u1.autodl.com:6007', 'minimax_h3')).toBe(true);
+    expect(imageModelSupportsChannel('moss-image-sft', 'https://u1.seetacloud.com:8443', 'minimax_h3')).toBe(true);
+    expect(imageModelSupportsChannel('flux.2-klein-4b', 'http://127.0.0.1:6006', 'minimax_h3')).toBe(true);
     expect(imageModelSupportsChannel('qwen-image-2.1-turbo', 'https://api.example.com/v1', 'nvidia_selfhost')).toBe(true);
     expect(imageModelSupportsChannel('qwen-image-2.1-turbo', 'https://api.openai.com/v1', 'openai')).toBe(false);
 
     expect(imageCapabilities('qwen-image-2.1-turbo', 'nvidia_selfhost', 'https://u1.seetacloud.com:8443')).toMatchObject({
-      resolutions: ['1K', '2K'],
-      strength: 'none',
-      sendsQuality: false,
-      supportsCustomSize: true,
-    });
-    expect(imageCapabilities('minimax-h3-image', 'minimax_h3')).toMatchObject({
-      resolutions: ['1K', '2K'],
+      resolutions: ['1K', '2K', '4K'],
       strength: 'none',
       sendsQuality: false,
       supportsLora: true,
       supportsCustomSize: true,
+      maxReferenceImages: 4,
+    });
+    expect(imageCapabilities('moss-image-sft', 'minimax_h3')).toMatchObject({
+      resolutions: ['1K', '2K', '4K'],
+      strength: 'none',
+      sendsQuality: false,
+      supportsLora: true,
+      supportsCustomSize: true,
+      maxReferenceImages: 4,
+    });
+    expect(imageCapabilities('flux.2-klein-4b', 'minimax_h3')).toMatchObject({
+      resolutions: ['1K', '2K', '4K'],
+      strength: 'none',
+      sendsQuality: false,
+      supportsLora: true,
+      supportsCustomSize: true,
+      maxReferenceImages: 4,
+    });
+    expect(imageCapabilities('minimax-h3-image', 'minimax_h3')).toMatchObject({
+      resolutions: ['1K', '2K', '4K'],
+      strength: 'none',
+      sendsQuality: false,
+      supportsLora: true,
+      supportsCustomSize: true,
+      maxReferenceImages: 16,
     });
     expect(imageCapabilities('qwen-image-2.1-turbo')).toMatchObject({
       resolutions: ['1K', '2K'],
       strength: 'prompt-extend',
       rewrite: 'toggle',
     });
+
+    for (const m of ['minimax-h3-image', 'moss-image-sft', 'qwen-image-2.1-turbo', 'flux.2-klein-4b']) {
+      expect(resolveProviderImageSize(m, '3:4', 'high')).toBe('2400x3200');
+      expect(resolveProviderImageSize(m, '1:1', 'high')).toBe('2880x2880');
+      expect(resolveProviderImageSize(m, '3:4', 'medium')).toBe('1536x2048');
+      expect(resolveProviderImageSize(m, '3:4', 'low')).toBe('960x1280');
+    }
   });
 });

@@ -6,6 +6,7 @@ import {
   convertRawCostToCnyYuan,
   estimateStepUsageCost,
   isModelSelfHostedByDefault,
+  isSelfHostedChannel,
   type PricingModelItemDTO,
   type PricingSettingDTO,
   simulateSandboxPricing,
@@ -285,6 +286,22 @@ describe('aiPriceCalculator 核心计价测算引擎', () => {
     expect(qwenRes.costSource).toBe('self_hosted_free');
     expect(qwenRes.batchPoints).toBe(0);
     expect(qwenRes.batchSavedPoints).toBe(3);
+
+    for (const modelId of [
+      'minimax-h3-image',
+      'moss-image-sft',
+      'qwen-image-2.1-turbo',
+      'flux.2-klein-4b',
+    ]) {
+      expect(isSelfHostedChannel(undefined, modelId)).toBe(true);
+      expect(
+        isModelSelfHostedByDefault({
+          ...SAMPLE_MODELS[3],
+          modelId,
+          channelMargins: [],
+        }),
+      ).toBe(true);
+    }
   });
 
   it('区分企业实扣优先与零售积分扣费两种模式', () => {

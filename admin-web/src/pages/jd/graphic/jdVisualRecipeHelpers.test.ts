@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { getRouteBadgeMeta } from './JdSkuVisualRecipeCard';
+import {
+  getNoPosePlaceholderMeta,
+  getRouteBadgeMeta,
+} from './JdSkuVisualRecipeCard';
+import {
+  resolvePoseCategory,
+  resolveSceneCarrierType,
+} from './jdVisualAssetLibraryMeta';
 import {
   BODY_ZONE_OPTIONS,
   cleanSceneDisplayTitle,
@@ -160,6 +167,26 @@ describe('jdVisualRecipeHelpers', () => {
     expect(getRouteBadgeMeta('wearable-9ref')).toEqual({
       label: '九图精控',
       color: 'blue',
+    });
+    expect(getRouteBadgeMeta('wearable-elastic-6ref')).toEqual({
+      label: '6图弹性',
+      color: 'cyan',
+    });
+    expect(getRouteBadgeMeta('wearable-elastic-7ref')).toEqual({
+      label: '7图弹性（2线稿+1自由+1微距）',
+      color: 'cyan',
+    });
+    expect(getRouteBadgeMeta('wearable-elastic-8ref')).toEqual({
+      label: '8图弹性（3线稿+1微距）',
+      color: 'cyan',
+    });
+    expect(getRouteBadgeMeta('wearable-plan_a')).toEqual({
+      label: '8图弹性（3线稿+1微距）',
+      color: 'cyan',
+    });
+    expect(getRouteBadgeMeta('wearable-plan_b')).toEqual({
+      label: '7图弹性（2线稿+1自由+1微距）',
+      color: 'cyan',
     });
     expect(getRouteBadgeMeta('wearable-5ref')).toEqual({
       label: '五图精控',
@@ -713,12 +740,14 @@ describe('jdVisualRecipeHelpers', () => {
     expect(plan[0].spaceType).toBe('outdoor_nature');
   });
 
-  it('sanitizeVisualAssetFiltersForKind 正确保留/清理 5 池、3 维空镜与健康状态筛选项', () => {
+  it('sanitizeVisualAssetFiltersForKind 正确保留/清理 7 分类动作、4 载体 3 维空镜与健康状态筛选项', () => {
     const withNewFilters = {
       ...DEFAULT_VISUAL_ASSET_FILTERS,
       kindFilter: 'pose_single',
       posePoolFilter: 'WEAR_FULL',
+      poseCategoryFilter: 'human_seated',
       sceneUsageFilter: 'human',
+      carrierTypeFilter: 'tabletop',
       spaceEnvFilter: 'outdoor',
       seasonTagFilter: 'all_season',
       assetStatusFilter: 'needs_adjust' as const,
@@ -730,15 +759,22 @@ describe('jdVisualRecipeHelpers', () => {
       'pose_single',
     );
     expect(keepPose.posePoolFilter).toBe('WEAR_FULL');
+    expect(keepPose.poseCategoryFilter).toBe('human_seated');
     expect(keepPose.sceneUsageFilter).toBe('ALL');
+    expect(keepPose.carrierTypeFilter).toBe('ALL');
     expect(keepPose.spaceEnvFilter).toBe('ALL');
     expect(keepPose.seasonTagFilter).toBe('ALL');
     expect(keepPose.assetStatusFilter).toBe('needs_adjust');
     expect(keepPose.usageFilter).toBe('unused');
 
-    const toEnv = sanitizeVisualAssetFiltersForKind(withNewFilters, 'env_sheet');
+    const toEnv = sanitizeVisualAssetFiltersForKind(
+      withNewFilters,
+      'env_sheet',
+    );
     expect(toEnv.posePoolFilter).toBe('ALL');
+    expect(toEnv.poseCategoryFilter).toBe('ALL');
     expect(toEnv.sceneUsageFilter).toBe('human');
+    expect(toEnv.carrierTypeFilter).toBe('tabletop');
     expect(toEnv.spaceEnvFilter).toBe('outdoor');
     expect(toEnv.seasonTagFilter).toBe('all_season');
     expect(toEnv.assetStatusFilter).toBe('needs_adjust');
@@ -748,6 +784,242 @@ describe('jdVisualRecipeHelpers', () => {
       withNewFilters,
       'color_harmony',
     );
+    expect(toColor.poseCategoryFilter).toBe('ALL');
+    expect(toColor.carrierTypeFilter).toBe('ALL');
     expect(toColor.usageFilter).toBe('ALL');
+    expect(toColor.sortBy).toBe('default');
+
+    const rejectedSorted = sanitizeVisualAssetFiltersForKind(
+      {
+        ...DEFAULT_VISUAL_ASSET_FILTERS,
+        usageFilter: 'rejected',
+        sortBy: 'reject_desc',
+      },
+      'env_sheet',
+    );
+    expect(rejectedSorted.usageFilter).toBe('rejected');
+    expect(rejectedSorted.sortBy).toBe('reject_desc');
+
+    const clearedForPersona = sanitizeVisualAssetFiltersForKind(
+      rejectedSorted,
+      'persona_card',
+    );
+    expect(clearedForPersona.usageFilter).toBe('ALL');
+    expect(clearedForPersona.sortBy).toBe('default');
+  });
+
+  it('resolvePoseCategory 与 resolveSceneCarrierType 兼容直传字段、metaJson 与旧字段回退', () => {
+    expect(
+      resolvePoseCategory({
+        poseCategory: 'human_seated',
+        posePool: 'WEAR_FULL',
+      }),
+    ).toBe('human_seated');
+    expect(
+      resolvePoseCategory({
+        posePool: 'WEAR_FULL',
+        shotScale: 'SEATED_FULL',
+        metaJson: JSON.stringify({ requires_seating: true }),
+      }),
+    ).toBe('human_seated');
+    expect(
+      resolvePoseCategory({
+        posePool: 'WEAR_FOOT',
+        bodyZone: 'footwear',
+      }),
+    ).toBe('footwear_legs');
+    expect(
+      resolvePoseCategory({
+        posePool: 'WEAR_UPPER',
+        shotScale: 'MACRO_DETAIL',
+        productMode: 'wearable',
+      }),
+    ).toBe('detail_closeup');
+    expect(
+      resolvePoseCategory({
+        posePool: 'STILL_ITEM',
+        productMode: 'object',
+      }),
+    ).toBe('still_layout');
+
+    expect(
+      resolveSceneCarrierType({
+        carrierType: 'floor_surface',
+        sceneUsage: 'still',
+      }),
+    ).toBe('floor_surface');
+    expect(
+      resolveSceneCarrierType({
+        sceneUsage: 'still',
+        productMode: 'object',
+        metaJson: JSON.stringify({ placement: 'floor_stand' }),
+      }),
+    ).toBe('floor_surface');
+    expect(
+      resolveSceneCarrierType({
+        sceneUsage: 'still',
+        productMode: 'object',
+      }),
+    ).toBe('tabletop');
+    expect(
+      resolveSceneCarrierType({
+        sceneUsage: 'human',
+        productMode: 'wearable',
+      }),
+    ).toBe('human_space');
+  });
+
+  it('弹性 1/2/3 线稿（use_pose_ref=false 在第 1 格且 selected.pose_urls 为紧凑数组）绝不错位复制第 2/3 格线稿', () => {
+    // 场景 1：7图弹性（2线稿+1自由+1微距），第 1 格自由抓拍 use_pose_ref=false，第 4 格微距 use_pose_ref=false
+    const plan7ref = extractNormalizedShotsPlan({
+      shots_plan: [
+        {
+          shot_index: 1,
+          shot_scale: 'FULL_BODY',
+          shot_label: '全身穿搭',
+          use_pose_ref: false,
+          pose_uid: 'stale-uid-should-clear',
+          pose_url: '/api/jd/graphic/visual-assets/files/pose_single/stale.png',
+          recomposed_pose_url:
+            '/api/jd/graphic/visual-assets/files/composed/stale_recomposed.png',
+        },
+        {
+          shot_index: 2,
+          shot_scale: 'THREE_QUARTER',
+          shot_label: '七分全身',
+          use_pose_ref: true,
+          pose_uid: 'pose:P2',
+          pose_url: '/api/jd/graphic/visual-assets/files/pose_single/p2.png',
+          recomposed_pose_url:
+            '/api/jd/graphic/visual-assets/files/composed/p2_recomposed.png',
+        },
+        {
+          shot_index: 3,
+          shot_scale: 'LOW_ANGLE_SHOE',
+          shot_label: '低机位拍鞋',
+          use_pose_ref: true,
+          pose_uid: 'pose:P3',
+          pose_url: '/api/jd/graphic/visual-assets/files/pose_single/p3.png',
+        },
+        {
+          shot_index: 4,
+          shot_scale: 'MACRO_DETAIL',
+          shot_label: '细节微距',
+          use_pose_ref: false,
+        },
+      ],
+      selected_assets: {
+        pose_urls: [
+          '/api/jd/graphic/visual-assets/files/pose_single/p2.png',
+          '/api/jd/graphic/visual-assets/files/pose_single/p3.png',
+        ],
+        poses: [
+          {
+            assetUid: 'pose:P2',
+            fileUrl: '/api/jd/graphic/visual-assets/files/pose_single/p2.png',
+          },
+          {
+            assetUid: 'pose:P3',
+            fileUrl: '/api/jd/graphic/visual-assets/files/pose_single/p3.png',
+          },
+        ],
+      },
+    });
+
+    expect(plan7ref).toHaveLength(4);
+    expect(plan7ref[0].usePoseRef).toBe(false);
+    expect(plan7ref[0].poseUrl).toBe('');
+    expect(plan7ref[0].recomposedPoseUrl).toBe('');
+    expect(plan7ref[0].poseUid).toBe('');
+    expect(plan7ref[1].usePoseRef).toBe(true);
+    expect(plan7ref[1].poseUrl).toContain('p2.png');
+    expect(plan7ref[1].recomposedPoseUrl).toContain('p2_recomposed.png');
+    expect(plan7ref[2].usePoseRef).toBe(true);
+    expect(plan7ref[2].poseUrl).toContain('p3.png');
+    expect(plan7ref[3].usePoseRef).toBe(false);
+    expect(plan7ref[3].poseUrl).toBe('');
+    expect(plan7ref[3].recomposedPoseUrl).toBe('');
+    expect(plan7ref[3].poseUid).toBe('');
+
+    // 场景 2：6图弹性（仅 1 线稿），第 1 格无线稿且未传 use_pose_ref（兼容旧数据），compact pose_urls (<4) 绝不按 idx 兜底
+    const plan6refLegacy = extractNormalizedShotsPlan({
+      shots_plan: [
+        { shot_index: 1, shot_scale: 'FULL_BODY', shot_label: '全身穿搭' },
+        {
+          shot_index: 2,
+          shot_scale: 'THREE_QUARTER',
+          shot_label: '七分全身',
+          pose_uid: 'pose:ONLY_ONE',
+          pose_url: '/api/jd/graphic/visual-assets/files/pose_single/only1.png',
+        },
+        { shot_index: 3, shot_scale: 'CHEST_HALF', shot_label: '胸上半身' },
+        { shot_index: 4, shot_scale: 'MACRO_DETAIL', shot_label: '细节微距' },
+      ],
+      selected_assets: {
+        pose_urls: ['/api/jd/graphic/visual-assets/files/pose_single/only1.png'],
+        poses: [
+          {
+            assetUid: 'pose:ONLY_ONE',
+            fileUrl:
+              '/api/jd/graphic/visual-assets/files/pose_single/only1.png',
+          },
+        ],
+      },
+    });
+    expect(plan6refLegacy[0].usePoseRef).toBeUndefined();
+    expect(plan6refLegacy[0].poseUrl).toBe('');
+    expect(plan6refLegacy[0].poseUid).toBe('');
+    expect(plan6refLegacy[1].poseUrl).toContain('only1.png');
+    expect(plan6refLegacy[2].poseUrl).toBe('');
+    expect(plan6refLegacy[3].poseUrl).toBe('');
+
+    // 场景 3：老版满 4 线稿数据（use_pose_ref 未定义且 selected.pose_urls.length >= 4）仍兼容按 idx 兜底
+    const legacyFull4 = extractNormalizedShotsPlan({
+      shots_plan: [
+        { shot_index: 1, shot_scale: 'FULL_BODY' },
+        { shot_index: 2, shot_scale: 'THREE_QUARTER' },
+        { shot_index: 3, shot_scale: 'CHEST_HALF' },
+        { shot_index: 4, shot_scale: 'MACRO_DETAIL' },
+      ],
+      selected_assets: {
+        pose_urls: [
+          '/api/jd/graphic/visual-assets/files/pose_single/legacy1.png',
+          '/api/jd/graphic/visual-assets/files/pose_single/legacy2.png',
+          '/api/jd/graphic/visual-assets/files/pose_single/legacy3.png',
+          '/api/jd/graphic/visual-assets/files/pose_single/legacy4.png',
+        ],
+      },
+    });
+    expect(legacyFull4.map((s) => s.poseUrl)).toEqual([
+      '/api/jd/graphic/visual-assets/files/pose_single/legacy1.png',
+      '/api/jd/graphic/visual-assets/files/pose_single/legacy2.png',
+      '/api/jd/graphic/visual-assets/files/pose_single/legacy3.png',
+      '/api/jd/graphic/visual-assets/files/pose_single/legacy4.png',
+    ]);
+  });
+
+  it('getNoPosePlaceholderMeta 按景别区分细节微距与自由抓拍占位文案', () => {
+    for (const scale of [
+      'MACRO_DETAIL',
+      'HAND_DETAIL',
+      'OBJ_MACRO',
+      'OBJ_HAND',
+    ]) {
+      expect(getNoPosePlaceholderMeta(scale)).toEqual({
+        title: '细节微距',
+        subtitle: '免线稿直拍',
+        isDetail: true,
+      });
+    }
+    expect(getNoPosePlaceholderMeta('FULL_BODY')).toEqual({
+      title: '自由抓拍',
+      subtitle: '无线稿发挥',
+      isDetail: false,
+    });
+    expect(getNoPosePlaceholderMeta('')).toEqual({
+      title: '自由抓拍',
+      subtitle: '无线稿发挥',
+      isDetail: false,
+    });
   });
 });

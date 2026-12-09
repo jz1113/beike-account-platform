@@ -13,7 +13,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	"image/png"
-	"io"
+	"log"
 	"math"
 	"net/http"
 	"os"
@@ -656,8 +656,13 @@ func buildJdMultiviewPlan(items []model.JdSkuPoolItem, categoryLevel string, per
 }
 
 func (s *Server) pickJdMultiviewImageModel(configuredModel string) string {
+	return s.pickJdMultiviewImageModelForProject("jd_graphic", configuredModel)
+}
+
+func (s *Server) pickJdMultiviewImageModelForProject(projectKey, configuredModel string) string {
 	catalog, _ := s.store.ListAiModels()
 	sites, _ := s.store.ListAiProviderSites(true)
+	rctx := aigateway.ResolveRouteContextForProject(s.store, projectKey)
 	isReady := func(modelID string) (string, bool) {
 		if strings.TrimSpace(modelID) == "" || len(sites) == 0 {
 			return "", false
@@ -669,7 +674,7 @@ func (s *Server) pickJdMultiviewImageModel(configuredModel string) string {
 			aliases = meta.Aliases
 			prefs = meta.PreferredSiteIDs
 		}
-		return canonical, len(aigateway.MatchSitesForModelWithPrefs(sites, canonical, aliases, 0, prefs)) > 0
+		return canonical, len(aigateway.MatchSitesForModelWithContext(sites, canonical, aliases, 0, prefs, rctx)) > 0
 	}
 
 	if c := strings.TrimSpace(configuredModel); c != "" && c != "seedream-v5.5" {
@@ -680,10 +685,43 @@ func (s *Server) pickJdMultiviewImageModel(configuredModel string) string {
 	if canon, ok := isReady(defaultJdMultiviewModel); ok {
 		return canon
 	}
+	if canon, ok := isReady("gpt-image-2.6-sunburst"); ok {
+		return canon
+	}
 	if strings.TrimSpace(configuredModel) != "" {
 		return strings.TrimSpace(configuredModel)
 	}
 	return defaultJdMultiviewModel
+}
+
+func (s *Server) pickJdMultiviewVlmModel(configuredModel string) string {
+	return s.pickJdMultiviewVlmModelForProject("jd_graphic", configuredModel)
+}
+
+func (s *Server) pickJdMultiviewVlmModelForProject(projectKey, configuredModel string) string {
+	catalog, _ := s.store.ListAiModels()
+	sites, _ := s.store.ListAiProviderSites(true)
+	rctx := aigateway.ResolveRouteContextForProject(s.store, projectKey)
+	candidates := []string{strings.TrimSpace(configuredModel), "glm-5.3-flash", "gpt-6.2-sol", "qwen3.8-max", "gemini-4-argon"}
+	for _, c := range candidates {
+		if c == "" {
+			continue
+		}
+		if len(sites) == 0 {
+			return c
+		}
+		canonical, meta := aigateway.CanonicalizeModelInput(c, catalog)
+		var aliases []string
+		var prefs []int64
+		if meta != nil {
+			aliases = meta.Aliases
+			prefs = meta.PreferredSiteIDs
+		}
+		if len(aigateway.MatchSitesForModelWithContext(sites, canonical, aliases, 0, prefs, rctx)) > 0 {
+			return canonical
+		}
+	}
+	return "glm-5.3-flash"
 }
 
 func upgradeJdCandidateURLTo1440(rawURL string) string {
@@ -1094,6 +1132,15 @@ func prepareJdMultiviewPromptData(spec *jdMultiviewSpec, sku model.JdSkuPoolItem
 		frontDesc = itemName + " 正面 0° 完整立体主视图"
 	}
 	if hasPositiveMarkings {
+		frontExplicitPlain := false
+		for _, kw := range []string{"纯素", "无标", "无Logo", "无logo", "无额外文字", "无文字"} {
+			if strings.Contains(frontDesc, kw) {
+				frontExplicitPlain = true
+				break
+			}
+		}
+		backOnlyMark := (strings.Contains(combinedMarkFacts, "后袋") || strings.Contains(combinedMarkFacts, "后臀") || strings.Contains(combinedMarkFacts, "后背") || strings.Contains(combinedMarkFacts, "背面")) &&
+			!strings.Contains(combinedMarkFacts, "前") && !strings.Contains(combinedMarkFacts, "胸") && !strings.Contains(combinedMarkFacts, "正面")
 		hasLogoMention := false
 		for _, kw := range []string{"Logo", "logo", "LOGO", "标", "刺绣", "印花", "丝印", "字母", "徽章", "铭牌", "字样", "品名"} {
 			if strings.Contains(frontDesc, kw) {
@@ -1101,7 +1148,7 @@ func prepareJdMultiviewPromptData(spec *jdMultiviewSpec, sku model.JdSkuPoolItem
 				break
 			}
 		}
-		if !hasLogoMention {
+		if !hasLogoMention && !frontExplicitPlain && !backOnlyMark {
 			frontDesc += "（原位原比例清晰保留：" + combinedMarkFacts + "）"
 		}
 	}
@@ -1157,7 +1204,7 @@ func prepareJdMultiviewPromptData(spec *jdMultiviewSpec, sku model.JdSkuPoolItem
 		if spec.HasSide && sideDesc != "" {
 			upperViews = []string{
 				"1. 正面 0° 主视图：" + frontDesc,
-				"2. 侧面 90° 视图：" + sideDesc,
+				"2. 侧面 90° 纯正侧视图（仅展示单一主侧面 90° 轮廓，严禁为展示后臀口袋或双侧非对称图案而旋转出背面视角，其余局部细节统一置于下区微距格）：" + sideDesc,
 			}
 		} else if angle45Desc != "" {
 			upperViews = []string{
@@ -1402,12 +1449,17 @@ func (s *Server) analyzeSkuForMultiviewSpec(
 		"{{fact_anchor_text}}", factAnchor,
 	).Replace(tpl)
 
+	resolved := s.resolveJdProjectAiConfig(projectKey)
+	promptSiteID := resolved.PromptGenSiteID
+	if promptSiteID == 0 {
+		promptSiteID = resolved.ChatSiteID
+	}
 	var resp *aigateway.ChatInvokeResponse
 	var invokeErr error
 	for attempt := 0; attempt <= 1; attempt++ {
 		callModel := promptGenModel
-		if attempt > 0 && !strings.EqualFold(callModel, "gemini-4-argon") && s.isJdAiModelReady("gemini-4-argon") {
-			callModel = "gemini-4-argon"
+		if attempt > 0 && !strings.EqualFold(callModel, "glm-5.3-flash") && s.isJdProjectAiModelReady(projectKey, "glm-5.3-flash") {
+			callModel = "glm-5.3-flash"
 		}
 		resp, invokeErr = aigateway.InvokeMultimodalChat(ctx, s.store, aigateway.ChatInvokeRequest{
 			Model:        callModel,
@@ -1415,6 +1467,7 @@ func (s *Server) analyzeSkuForMultiviewSpec(
 			Prompt:       userPrompt,
 			Images:       refImages,
 			MaxTokens:    6144,
+			SiteID:       promptSiteID,
 			ScopeType:    "project",
 			ProjectKey:   projectKey,
 			DisablePE:    true,
@@ -1525,24 +1578,9 @@ func (s *Server) downloadImageAsPNGBytes(ctx context.Context, skuPoolID int64, r
 		}
 		rawBytes, img = b, decImg
 	} else {
-		if err := ValidateSafeExternalEndpoint(rawURL, false); err != nil {
-			return nil, fmt.Errorf("结果图 URL 安全校验失败：%w", err)
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-		if err != nil {
-			return nil, err
-		}
-		resp, err := jdImageHTTPClient.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode >= 400 {
-			return nil, fmt.Errorf("下载结果图失败：HTTP %d", resp.StatusCode)
-		}
-		b, err := io.ReadAll(io.LimitReader(resp.Body, 40<<20))
-		if err != nil {
-			return nil, err
+		b, dlErr := doJdGeneratedImageDownload(ctx, rawURL, 64<<20)
+		if dlErr != nil {
+			return nil, dlErr
 		}
 		decImg, _, decErr := image.Decode(bytes.NewReader(b))
 		if decErr != nil {
@@ -1608,12 +1646,39 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 		}
 	}
 
+	var prevFailedPreviewURL string
+	if sku.Multiview != nil && strings.EqualFold(strings.TrimSpace(sku.Multiview.Status), "failed") {
+		prevFailedPreviewURL = strings.TrimSpace(sku.Multiview.URL)
+	}
+
 	var mv model.JdSkuMultiview
 	if execState.Multiview != nil {
 		mv = *execState.Multiview
 	}
 
+	var rawBytes []byte
+	var decodedImg image.Image
+	var lastCandidateBytes []byte
+	var lastCandidateImg image.Image
+
 	failAndSave := func(cause error, postTransient bool) (*model.JdSkuMultiview, error, bool) {
+		candidateBytes := rawBytes
+		candidateImg := decodedImg
+		if len(candidateBytes) == 0 && len(lastCandidateBytes) > 0 {
+			candidateBytes = lastCandidateBytes
+			candidateImg = lastCandidateImg
+		}
+		if len(candidateBytes) > 0 {
+			if previewURL := s.persistJdMultiviewFailedPreview(sku.ID, candidateBytes, candidateImg); previewURL != "" {
+				mv.URL = previewURL
+			}
+		}
+		if strings.TrimSpace(mv.URL) == "" && execState.DoneTask != nil && execState.DoneTask.Status == "SUCCEEDED" && len(execState.DoneTask.ResultURLs) > 0 {
+			mv.URL = strings.TrimSpace(execState.DoneTask.ResultURLs[0])
+		}
+		if strings.TrimSpace(mv.URL) == "" && prevFailedPreviewURL != "" {
+			mv.URL = prevFailedPreviewURL
+		}
 		mv.Status = "failed"
 		mv.Error = cause.Error()
 		mv.UpdatedAt = time.Now().UnixMilli()
@@ -1629,15 +1694,21 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 	var hasSide, hasBack bool
 	var summaryText, mvLogoFact, mvProductTextFact string
 	var mvHasVisibleLogo *bool
-	var rawBytes []byte
-	var decodedImg image.Image
 	var qaHealedOnce bool
+
+	desiredImageModel := s.pickJdMultiviewImageModelForProject(projectKey, resolved.MultiviewModel)
+	isFailedRetryNeedingFresh := sku.Multiview != nil && strings.EqualFold(strings.TrimSpace(sku.Multiview.Status), "failed") &&
+		(strings.Contains(sku.Multiview.Error, "成图质检未通过") ||
+			strings.Contains(sku.Multiview.Error, "实证视角违规") ||
+			strings.Contains(sku.Multiview.Error, "has_back=false") ||
+			strings.Contains(strings.ToLower(sku.Multiview.Error), "content safety"))
 
 	for qaRound := 0; qaRound < 2; qaRound++ {
 		if qaRound > 0 || !execState.Submitted {
-			if qaRound == 0 && !req.ForceRegeneratePrompt && sku.Multiview != nil && strings.TrimSpace(sku.Multiview.TaskID) != "" {
+			if qaRound == 0 && !req.ForceRegeneratePrompt && !isFailedRetryNeedingFresh && sku.Multiview != nil && strings.TrimSpace(sku.Multiview.TaskID) != "" {
 				if existingTask, tErr := s.store.GetAiTask(strings.TrimSpace(sku.Multiview.TaskID)); tErr == nil && existingTask != nil {
-					if existingTask.Status == "RUNNING" || existingTask.Status == "PENDING" || (existingTask.Status == "SUCCEEDED" && len(existingTask.ResultURLs) > 0) {
+					sameEngine := strings.TrimSpace(existingTask.ModelID) == "" || strings.EqualFold(strings.TrimSpace(existingTask.ModelID), desiredImageModel)
+					if sameEngine && (existingTask.Status == "RUNNING" || existingTask.Status == "PENDING" || (existingTask.Status == "SUCCEEDED" && len(existingTask.ResultURLs) > 0)) {
 						mv = *sku.Multiview
 						mv.Status = "generating"
 						mv.Error = ""
@@ -1658,16 +1729,24 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 				}
 			}
 			if qaRound == 0 {
-				promptGenModel = strings.TrimSpace(resolved.PromptGenModel)
-				if promptGenModel == "" {
-					promptGenModel = "gemini-4-argon"
+				promptGenModel = s.pickJdMultiviewVlmModelForProject(projectKey, resolved.PromptGenModel)
+				oldPromptModel := ""
+				if sku.Multiview != nil {
+					oldPromptModel = strings.TrimSpace(sku.Multiview.Model)
 				}
+				samePromptEngine := oldPromptModel == "" ||
+					strings.EqualFold(oldPromptModel, desiredImageModel) ||
+					(aigateway.IsGptImageModel(oldPromptModel) && aigateway.IsGptImageModel(desiredImageModel))
 				canReuseFailedPrompt := !req.ForceRegeneratePrompt &&
+					!isFailedRetryNeedingFresh &&
+					samePromptEngine &&
 					sku.Multiview != nil &&
 					sku.Multiview.Status != "ready" &&
 					strings.TrimSpace(sku.Multiview.Prompt) != "" &&
 					normalizeJdMultiviewLabelMode(sku.Multiview.LabelMode) == labelMode &&
 					!strings.Contains(sku.Multiview.Summary, "建议重新生成") &&
+					!strings.Contains(sku.Multiview.Error, "实证视角违规") &&
+					!strings.Contains(sku.Multiview.Error, "has_back=false") &&
 					!strings.Contains(sku.Multiview.Prompt, "SKU编号：") &&
 					!strings.Contains(sku.Multiview.Prompt, "全图严格无字纯白净板")
 
@@ -1748,7 +1827,7 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 			}
 
 			if imageModel == "" {
-				imageModel = s.pickJdMultiviewImageModel(resolved.ImageModel)
+				imageModel = desiredImageModel
 				sizeParam = ""
 				qualityParam = "high"
 				if aigateway.IsGptImageModel(imageModel) {
@@ -1796,6 +1875,7 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 				Size:         sizeParam,
 				Quality:      qualityParam,
 				Refs:         refImages,
+				SiteID:       resolved.MultiviewSiteID,
 				ScopeType:    "project",
 				ProjectKey:   projectKey,
 				DisablePE:    true,
@@ -1840,10 +1920,14 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 		if dlErr != nil {
 			return failAndSave(dlErr, true)
 		}
+		lastCandidateBytes = rawBytes
 
 		var techDefect string
 		var techErr error
 		decodedImg, techErr = verifyJdMultiviewOutputBytes(rawBytes)
+		if decodedImg != nil {
+			lastCandidateImg = decodedImg
+		}
 		if techErr != nil {
 			techDefect = techErr.Error()
 		}
@@ -1856,18 +1940,15 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 					refImages = loadedRefs
 				}
 			}
-			auditModel := strings.TrimSpace(promptGenModel)
-			if auditModel == "" {
-				auditModel = strings.TrimSpace(resolved.PromptGenModel)
+			auditModel := s.pickJdMultiviewVlmModelForProject(projectKey, firstNonEmptySkillText(promptGenModel, resolved.PromptGenModel))
+			genDataURI, compactErr := compactRawImageForVision(rawBytes, 1440)
+			if compactErr != nil || strings.TrimSpace(genDataURI) == "" {
+				genMime := http.DetectContentType(rawBytes)
+				if !strings.HasPrefix(genMime, "image/") {
+					genMime = "image/png"
+				}
+				genDataURI = "data:" + genMime + ";base64," + base64.StdEncoding.EncodeToString(rawBytes)
 			}
-			if auditModel == "" {
-				auditModel = "gemini-4-argon"
-			}
-			genMime := http.DetectContentType(rawBytes)
-			if !strings.HasPrefix(genMime, "image/") {
-				genMime = "image/png"
-			}
-			genDataURI := "data:" + genMime + ";base64," + base64.StdEncoding.EncodeToString(rawBytes)
 			if len(mv.VerifiedViews) > 0 && len(verifiedViews) == 0 {
 				verifiedViews = mv.VerifiedViews
 				hasBack = mv.HasBack
@@ -1918,6 +1999,8 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 			execState.Submitted = false
 			execState.Task = nil
 			execState.DoneTask = nil
+			rawBytes = nil
+			decodedImg = nil
 			continue
 		}
 		return failAndSave(fmt.Errorf("成图质检未通过（纠偏重绘后仍不合格）：%s", combinedDefect), false)
@@ -1976,6 +2059,282 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 	return &mv, nil, false
 }
 
+// persistJdMultiviewFailedPreview 将质检/终审失败时已产出的候选多视图保留落盘为 multiview_failed_*.jpg，供人工回捞池直观审阅。
+func (s *Server) persistJdMultiviewFailedPreview(skuID int64, rawBytes []byte, decodedImg image.Image) string {
+	if s == nil || s.store == nil || skuID <= 0 || len(rawBytes) == 0 {
+		return ""
+	}
+	if decodedImg == nil {
+		decodedImg, _, _ = image.Decode(bytes.NewReader(rawBytes))
+	}
+	if decodedImg == nil {
+		return ""
+	}
+	outBytes := rawBytes
+	fileExt := ".png"
+	if ct := strings.ToLower(http.DetectContentType(rawBytes)); strings.Contains(ct, "jpeg") {
+		fileExt = ".jpg"
+	} else if strings.Contains(ct, "webp") {
+		fileExt = ".webp"
+	}
+	if jpgBytes, encErr := encodePhotoAsHighQualityJPEG(decodedImg, DefaultJdPhotoJPEGQuality); encErr == nil && len(jpgBytes) > 0 {
+		outBytes = jpgBytes
+		fileExt = ".jpg"
+	}
+	sum := sha256.Sum256(outBytes)
+	hash8 := hex.EncodeToString(sum[:])[:8]
+	fileName := fmt.Sprintf("multiview_failed_%s%s", hash8, fileExt)
+	skuDir := filepath.Join(s.store.DataDir(), "jd_sku_pool", strconv.FormatInt(skuID, 10))
+	fullPath := filepath.Join(skuDir, fileName)
+	if err := writeFileAtomicBytes(fullPath, outBytes); err != nil {
+		return ""
+	}
+	if oldEntries, rErr := os.ReadDir(skuDir); rErr == nil {
+		for _, ent := range oldEntries {
+			if !ent.IsDir() && strings.HasPrefix(ent.Name(), "multiview_failed_") && ent.Name() != fileName {
+				_ = os.Remove(filepath.Join(skuDir, ent.Name()))
+			}
+		}
+	}
+	s.touchJdLocalAssetCache(fullPath)
+	return fmt.Sprintf("/api/jd/graphic/sku-files/%d/%s", skuID, fileName)
+}
+
+// enrichOneFailedMultiviewPreviewURL 为“failed 且 url 为空但已有成功 AiTask”的历史失败记录临时补充可预览成图地址（只读不写库）。
+func (s *Server) enrichOneFailedMultiviewPreviewURL(it *model.JdSkuPoolItem) {
+	if s == nil || s.store == nil || it == nil || it.Multiview == nil {
+		return
+	}
+	if !strings.EqualFold(strings.TrimSpace(it.Multiview.Status), "failed") || strings.TrimSpace(it.Multiview.URL) != "" {
+		return
+	}
+	taskID := strings.TrimSpace(it.Multiview.TaskID)
+	if taskID == "" {
+		return
+	}
+	task, err := s.store.GetAiTask(taskID)
+	if err != nil || task == nil || task.Status != "SUCCEEDED" || len(task.ResultURLs) == 0 {
+		return
+	}
+	u := strings.TrimSpace(task.ResultURLs[0])
+	if u == "" {
+		return
+	}
+	mvCopy := *it.Multiview
+	mvCopy.URL = u
+	it.Multiview = &mvCopy
+}
+
+func (s *Server) enrichFailedMultiviewPreviewURLs(items []model.JdSkuPoolItem) {
+	if s == nil || s.store == nil || len(items) == 0 {
+		return
+	}
+	for i := range items {
+		if items[i].Multiview != nil &&
+			strings.EqualFold(strings.TrimSpace(items[i].Multiview.Status), "failed") &&
+			strings.TrimSpace(items[i].Multiview.URL) == "" &&
+			strings.TrimSpace(items[i].Multiview.TaskID) != "" {
+			s.enrichOneFailedMultiviewPreviewURL(&items[i])
+		}
+	}
+}
+
+// backfillFailedJdMultiviewPreviewsOnStartup 在后台为历史失败多视图且已有 SUCCEEDED 成图任务的记录 0 元拉回本地预览图（绝不触发重新生图）。
+func (s *Server) backfillFailedJdMultiviewPreviewsOnStartup() {
+	if s == nil || s.store == nil {
+		return
+	}
+	items, err := s.store.ListAllJdSkuMultiviews()
+	if err != nil {
+		return
+	}
+	backfilled := 0
+	for _, it := range items {
+		if it.Multiview == nil || !strings.EqualFold(strings.TrimSpace(it.Multiview.Status), "failed") {
+			continue
+		}
+		if strings.TrimSpace(it.Multiview.URL) != "" || strings.TrimSpace(it.Multiview.TaskID) == "" {
+			continue
+		}
+		task, tErr := s.store.GetAiTask(strings.TrimSpace(it.Multiview.TaskID))
+		if tErr != nil || task == nil || task.Status != "SUCCEEDED" || len(task.ResultURLs) == 0 {
+			continue
+		}
+		dlCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		rawBytes, dlErr := s.downloadImageAsPNGBytes(dlCtx, it.ID, task.ResultURLs[0])
+		cancel()
+		if dlErr != nil || len(rawBytes) == 0 {
+			continue
+		}
+		previewURL := s.persistJdMultiviewFailedPreview(it.ID, rawBytes, nil)
+		if previewURL == "" {
+			continue
+		}
+		latest, gErr := s.store.GetJdSkuPoolItem(it.ID)
+		if gErr != nil || latest == nil || latest.Multiview == nil {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(latest.Multiview.Status), "failed") || strings.TrimSpace(latest.Multiview.URL) != "" {
+			continue
+		}
+		mv := *latest.Multiview
+		mv.URL = previewURL
+		if uErr := s.store.UpdateJdSkuMultiview(it.ID, &mv); uErr == nil {
+			backfilled++
+		}
+	}
+	if backfilled > 0 {
+		log.Printf("[jd_multiview] 启动异步 0 元回填 %d 个历史失败多视图的候选预览图", backfilled)
+	}
+}
+
+// POST /api/jd/graphic/skus/{id}/multiview/accept 人工回捞采用已生成的失败多视图，置为 ready 返回制作池（0 元不重绘）。
+func (s *Server) handleAcceptJdSkuMultiview(w http.ResponseWriter, r *http.Request) {
+	s.acceptJdSkuMultiviewByBiz(w, r, "graphic")
+}
+
+func (s *Server) acceptJdSkuMultiviewByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	bizType = store.NormalizeJdSkuBizType(bizType)
+	projectKey := "jd_graphic"
+	if bizType == "video" {
+		projectKey = "jd_video"
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, http.StatusBadRequest, "无效的 SKU 记录 ID")
+		return
+	}
+
+	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
+	sku, err := s.store.GetJdSkuPoolItem(id)
+	if err != nil || sku == nil || store.NormalizeJdSkuBizType(sku.BizType) != bizType {
+		writeErr(w, http.StatusNotFound, "SKU 记录不存在")
+		return
+	}
+	if isSupplier && sku.OrgID != orgID {
+		writeErr(w, http.StatusForbidden, "无权操作其他机构的 SKU")
+		return
+	}
+
+	queryOrg := int64(0)
+	if isSupplier {
+		queryOrg = orgID
+	}
+	if isJdSkuMultiviewReady(*sku) {
+		detail, _ := s.store.GetJdSkuPoolWithItemsByBiz(bizType, queryOrg, id, "")
+		writeOK(w, map[string]any{
+			"multiview": sku.Multiview,
+			"detail":    detail,
+		})
+		return
+	}
+	if sku.Multiview == nil {
+		writeErr(w, http.StatusBadRequest, "该商品尚无多视图记录，请先生成多视图")
+		return
+	}
+
+	var rawBytes []byte
+	skuDir := filepath.Join(s.store.DataDir(), "jd_sku_pool", strconv.FormatInt(sku.ID, 10))
+	curURL := strings.TrimSpace(sku.Multiview.URL)
+	if strings.HasPrefix(curURL, "/api/jd/graphic/sku-files/") {
+		localPath := filepath.Join(skuDir, filepath.Base(curURL))
+		if b, rErr := os.ReadFile(localPath); rErr == nil && len(b) > 0 {
+			rawBytes = b
+		}
+	}
+	if len(rawBytes) == 0 && isHTTPURL(curURL) {
+		if b, dlErr := s.downloadImageAsPNGBytes(r.Context(), sku.ID, curURL); dlErr == nil && len(b) > 0 {
+			rawBytes = b
+		}
+	}
+	if len(rawBytes) == 0 && strings.TrimSpace(sku.Multiview.TaskID) != "" {
+		if task, tErr := s.store.GetAiTask(strings.TrimSpace(sku.Multiview.TaskID)); tErr == nil && task != nil && task.Status == "SUCCEEDED" && len(task.ResultURLs) > 0 {
+			if b, dlErr := s.downloadImageAsPNGBytes(r.Context(), sku.ID, task.ResultURLs[0]); dlErr == nil && len(b) > 0 {
+				rawBytes = b
+			}
+		}
+	}
+	if len(rawBytes) == 0 {
+		writeErr(w, http.StatusBadRequest, "该商品未产出可用的多视图成图，请重新生成或放弃删除")
+		return
+	}
+
+	decodedImg, _, decErr := image.Decode(bytes.NewReader(rawBytes))
+	if decErr != nil || decodedImg == nil {
+		writeErr(w, http.StatusBadRequest, "多视图成图文件损坏或无法解码，请重新生成或放弃删除")
+		return
+	}
+
+	outBytes := rawBytes
+	contentType := "image/png"
+	fileExt := ".png"
+	if jpgBytes, encErr := encodePhotoAsHighQualityJPEG(decodedImg, DefaultJdPhotoJPEGQuality); encErr == nil && len(jpgBytes) > 0 {
+		outBytes = jpgBytes
+		contentType = "image/jpeg"
+		fileExt = ".jpg"
+	}
+
+	sum := sha256.Sum256(outBytes)
+	hash8 := hex.EncodeToString(sum[:])[:8]
+	fileName := fmt.Sprintf("multiview_%s%s", hash8, fileExt)
+	fullPath := filepath.Join(skuDir, fileName)
+	if err := writeFileAtomicBytes(fullPath, outBytes); err != nil {
+		writeErr(w, http.StatusInternalServerError, "落盘多视图文件失败："+err.Error())
+		return
+	}
+	if oldEntries, rErr := os.ReadDir(skuDir); rErr == nil {
+		for _, ent := range oldEntries {
+			if !ent.IsDir() && strings.HasPrefix(ent.Name(), "multiview_") && ent.Name() != fileName {
+				_ = os.Remove(filepath.Join(skuDir, ent.Name()))
+			}
+		}
+	}
+
+	localURL := fmt.Sprintf("/api/jd/graphic/sku-files/%d/%s", sku.ID, fileName)
+	mvFolder, mvRelKey := s.resolveJdSkuMultiviewCloudLocation(sku.ID, sku.SkuID, fileName)
+	finalURL, _, _, upErr := s.uploadDeterministicJdObject(r.Context(), mvFolder, mvRelKey, contentType, outBytes, localURL)
+	if upErr != nil {
+		writeErr(w, http.StatusBadGateway, "上传多视图成图失败："+upErr.Error())
+		return
+	}
+	s.touchJdLocalAssetCache(fullPath)
+	s.maybeEnforceJdLocalAssetCacheQuotaAsync()
+
+	mv := *sku.Multiview
+	mv.Status = "ready"
+	mv.URL = finalURL
+	mv.Error = ""
+	mv.UpdatedAt = time.Now().UnixMilli()
+	if strings.TrimSpace(actorName) != "" {
+		mv.UpdatedBy = actorName
+	}
+	if mv.Summary == "" {
+		mv.Summary = "人工回捞核准采用"
+	} else if !strings.Contains(mv.Summary, "人工回捞核准采用") {
+		mv.Summary += "；人工回捞核准采用"
+	}
+	if err := s.store.UpdateJdSkuMultiview(sku.ID, &mv); err != nil {
+		writeErr(w, http.StatusInternalServerError, "更新多视图状态失败："+err.Error())
+		return
+	}
+
+	detail, _ := s.store.GetJdSkuPoolWithItemsByBiz(bizType, queryOrg, id, "")
+	s.store.RecordBizLog(
+		projectKey,
+		orgID,
+		orgName,
+		uid,
+		actorName,
+		"人工采用多视图",
+		sku.SkuName,
+		fmt.Sprintf("SKU=%s · 人工回捞核准采用返回制作池", sku.SkuID),
+	)
+	writeOK(w, map[string]any{
+		"multiview": &mv,
+		"detail":    detail,
+	})
+}
+
 func stripJdMultiviewQARetrySuffix(prompt string) string {
 	s := strings.TrimSpace(prompt)
 	if idx := strings.Index(s, "\n\n【成图质检纠偏重绘硬指令"); idx >= 0 {
@@ -2002,7 +2361,8 @@ func verifyJdMultiviewOutputBytes(rawBytes []byte) (image.Image, error) {
 		return nil, fmt.Errorf("成图比例非 16:9（%.3f）", ratio)
 	}
 
-	sampleCorner := func(x0, y0, x1, y1 int) (lumaSum, spreadSum float64, cnt int) {
+	sampleBox := func(x0, y0, x1, y1 int) (meanLuma, meanSpread float64, cnt int) {
+		var lumaSum, spreadSum float64
 		for y := y0; y < y1; y++ {
 			for x := x0; x < x1; x++ {
 				r, g, bl, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
@@ -2014,6 +2374,10 @@ func verifyJdMultiviewOutputBytes(rawBytes []byte) (image.Image, error) {
 				cnt++
 			}
 		}
+		if cnt > 0 {
+			meanLuma = lumaSum / float64(cnt)
+			meanSpread = spreadSum / float64(cnt)
+		}
 		return
 	}
 	cw := 16
@@ -2024,28 +2388,66 @@ func verifyJdMultiviewOutputBytes(rawBytes []byte) (image.Image, error) {
 	if h < ch {
 		ch = h
 	}
-	boxes := [][4]int{
+	yMid := int(float64(h) * 0.26)
+	if yMid+ch > h {
+		yMid = h - ch
+	}
+	if yMid < 0 {
+		yMid = 0
+	}
+	upperBoxes := [][4]int{
 		{0, 0, cw, ch},
 		{w - cw, 0, w, ch},
-		{0, h - ch, cw, h},
-		{w - cw, h - ch, w, h},
+		{0, yMid, cw, yMid + ch},
+		{w - cw, yMid, w, yMid + ch},
 	}
-	var totalLuma, totalSpread float64
-	var totalCnt int
-	for _, bx := range boxes {
-		l, sp, c := sampleCorner(bx[0], bx[1], bx[2], bx[3])
-		totalLuma += l
-		totalSpread += sp
-		totalCnt += c
-	}
-	if totalCnt > 0 {
-		meanLuma := totalLuma / float64(totalCnt)
-		meanSpread := totalSpread / float64(totalCnt)
-		if meanLuma < 215.0 {
-			return nil, fmt.Errorf("成图背景偏暗非纯白（luma=%.1f）", meanLuma)
+	var upperLumaSum, upperSpreadSum, upperMinLuma float64
+	upperMinLuma = 255.0
+	var upperCnt int
+	for _, bx := range upperBoxes {
+		l, sp, c := sampleBox(bx[0], bx[1], bx[2], bx[3])
+		if c > 0 {
+			upperLumaSum += l * float64(c)
+			upperSpreadSum += sp * float64(c)
+			upperCnt += c
+			if l < upperMinLuma {
+				upperMinLuma = l
+			}
 		}
-		if meanSpread > 22.0 {
-			return nil, fmt.Errorf("成图背景偏黄或偏色（spread=%.1f）", meanSpread)
+	}
+	upperCleanWhite := false
+	if upperCnt > 0 {
+		upperMeanLuma := upperLumaSum / float64(upperCnt)
+		upperMeanSpread := upperSpreadSum / float64(upperCnt)
+		if upperMeanLuma >= 238.0 && upperMeanSpread <= 12.0 && upperMinLuma >= 225.0 {
+			upperCleanWhite = true
+		}
+	}
+
+	if !upperCleanWhite {
+		boxes := [][4]int{
+			{0, 0, cw, ch},
+			{w - cw, 0, w, ch},
+			{0, h - ch, cw, h},
+			{w - cw, h - ch, w, h},
+		}
+		var totalLuma, totalSpread float64
+		var totalCnt int
+		for _, bx := range boxes {
+			l, sp, c := sampleBox(bx[0], bx[1], bx[2], bx[3])
+			totalLuma += l * float64(c)
+			totalSpread += sp * float64(c)
+			totalCnt += c
+		}
+		if totalCnt > 0 {
+			meanLuma := totalLuma / float64(totalCnt)
+			meanSpread := totalSpread / float64(totalCnt)
+			if meanLuma < 215.0 {
+				return nil, fmt.Errorf("成图背景偏暗非纯白（luma=%.1f）", meanLuma)
+			}
+			if meanSpread > 22.0 {
+				return nil, fmt.Errorf("成图背景偏黄或偏色（spread=%.1f）", meanSpread)
+			}
 		}
 	}
 
@@ -2132,6 +2534,11 @@ func (s *Server) auditJdMultiviewWithVLM(
 	for i := 0; i < len(refImages) && i < 2; i++ {
 		images = append(images, refImages[i])
 	}
+	resolved := s.resolveJdProjectAiConfig(projectKey)
+	auditSiteID := resolved.PromptGenSiteID
+	if auditSiteID == 0 {
+		auditSiteID = resolved.ChatSiteID
+	}
 	temp := 0.1
 	resp, err := aigateway.InvokeMultimodalChat(ctx, s.store, aigateway.ChatInvokeRequest{
 		Model:        auditModel,
@@ -2139,6 +2546,7 @@ func (s *Server) auditJdMultiviewWithVLM(
 		Images:       images,
 		Temperature:  &temp,
 		MaxTokens:    1024,
+		SiteID:       auditSiteID,
 		ScopeType:    "project",
 		ProjectKey:   projectKey,
 		DisablePE:    true,
@@ -2364,7 +2772,10 @@ func (s *Server) startJdMultiviewJobByBiz(w http.ResponseWriter, r *http.Request
 			return
 		}
 		for _, it := range list {
-			if idSet[it.ID] && len(store.EffectiveJdSkuImages(&it)) > 0 && !store.IsJdSkuManualSalvage(it) {
+			if idSet[it.ID] && len(store.EffectiveJdSkuImages(&it)) > 0 && !store.IsJdSkuImageFilterSalvage(it) {
+				if !req.ForceRegeneratePrompt && isJdSkuMultiviewReady(it) {
+					continue
+				}
 				targets = append(targets, it)
 			}
 		}
@@ -2408,11 +2819,8 @@ func (s *Server) startJdMultiviewJobByBiz(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	imageModel := s.pickJdMultiviewImageModel(resolved.ImageModel)
-	promptGenModel := strings.TrimSpace(resolved.PromptGenModel)
-	if promptGenModel == "" {
-		promptGenModel = "gemini-4-argon"
-	}
+	imageModel := s.pickJdMultiviewImageModelForProject(projectKey, resolved.MultiviewModel)
+	promptGenModel := s.pickJdMultiviewVlmModelForProject(projectKey, resolved.PromptGenModel)
 
 	st := s.getJdMultiviewJobStateByBiz(bizType)
 	st.mu.Lock()
@@ -2661,4 +3069,32 @@ func (s *Server) runJdMultiviewJobForProject(
 		}()
 	}
 	wg.Wait()
+}
+
+// recoverStuckJdMultiviewsOnStartup 在服务启动时把遗留的 generating 多视图标记为可重试失败态，完整保留 TaskID 以便 0 元断点续传。
+func (s *Server) recoverStuckJdMultiviewsOnStartup() {
+	if s == nil || s.store == nil {
+		return
+	}
+	items, err := s.store.ListAllJdSkuMultiviews()
+	if err != nil {
+		return
+	}
+	recovered := 0
+	now := time.Now().UnixMilli()
+	for _, it := range items {
+		if it.Multiview == nil || !strings.EqualFold(strings.TrimSpace(it.Multiview.Status), "generating") {
+			continue
+		}
+		mv := *it.Multiview
+		mv.Status = "failed"
+		mv.Error = "服务重启导致多视图任务中断，可点击多视图重试继续（已出图任务自动断点续传，不重复计费）"
+		mv.UpdatedAt = now
+		if uErr := s.store.UpdateJdSkuMultiview(it.ID, &mv); uErr == nil {
+			recovered++
+		}
+	}
+	if recovered > 0 {
+		log.Printf("[jd_multiview] 启动自动恢复 %d 个遗留 generating 多视图记录为可断点续传 failed 状态", recovered)
+	}
 }

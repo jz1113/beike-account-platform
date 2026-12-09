@@ -1,5 +1,5 @@
 import { PictureOutlined, SearchOutlined } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useAccess } from '@umijs/max';
 import {
   App,
@@ -36,25 +36,26 @@ import {
   JdSingleVisualAssetCard,
 } from './JdVisualAssetCards';
 import {
+  JdEnvGroupDetailModal,
+  JdVisualAssetEditTagModal,
+} from './JdVisualAssetModals';
+import {
   CLEAN_POSE_GENDER_OPTIONS,
   COLOR_MODE_OPTIONS,
   type EditTagModalState,
   type EnvSceneGroupEntry,
-  POSE_POOL_OPTIONS,
   type PersonaModalData,
+  POSE_CATEGORY_OPTIONS,
   parseViewIndexNumber,
-  SCENE_USAGE_OPTIONS,
+  SCENE_CARRIER_OPTIONS,
   SEASON_TAG_OPTIONS,
   SPACE_ENV_OPTIONS,
   UNIFIED_STATUS_OPTIONS,
-  USAGE_FILTER_OPTIONS,
   type UnifiedAssetStatusValue,
+  USAGE_FILTER_OPTIONS,
+  VISUAL_ASSET_SORT_OPTIONS,
   type VisualAssetDisplayEntry,
 } from './jdVisualAssetLibraryMeta';
-import {
-  JdEnvGroupDetailModal,
-  JdVisualAssetEditTagModal,
-} from './JdVisualAssetModals';
 import {
   CAMERA_RULE_SUBKIND_OPTIONS,
   COLOR_BUCKET_LABEL_MAP,
@@ -139,12 +140,15 @@ export const JdVisualAssetLibraryView: React.FC<
     colorBucketFilter,
     productModeFilter,
     posePoolFilter,
+    poseCategoryFilter,
     sceneUsageFilter,
+    carrierTypeFilter,
     spaceEnvFilter,
     seasonTagFilter,
     assetStatusFilter,
     enabledFilter,
     usageFilter,
+    sortBy,
   } = filters;
 
   const unifiedStatusValue: UnifiedAssetStatusValue =
@@ -230,9 +234,17 @@ export const JdVisualAssetLibraryView: React.FC<
         kindFilter === 'pose_single' && posePoolFilter !== 'ALL'
           ? posePoolFilter
           : undefined,
+      poseCategory:
+        kindFilter === 'pose_single' && poseCategoryFilter !== 'ALL'
+          ? poseCategoryFilter
+          : undefined,
       sceneUsage:
         kindFilter === 'env_sheet' && sceneUsageFilter !== 'ALL'
           ? sceneUsageFilter
+          : undefined,
+      carrierType:
+        kindFilter === 'env_sheet' && carrierTypeFilter !== 'ALL'
+          ? carrierTypeFilter
           : undefined,
       spaceEnv:
         kindFilter === 'env_sheet' && spaceEnvFilter !== 'ALL'
@@ -249,7 +261,14 @@ export const JdVisualAssetLibraryView: React.FC<
         usageFilter !== 'ALL'
           ? usageFilter
           : undefined,
+      sortBy:
+        (kindFilter === 'pose_single' || kindFilter === 'env_sheet') &&
+        sortBy !== 'default'
+          ? sortBy
+          : undefined,
       keyword: appliedKeyword || undefined,
+      page: currentPage,
+      pageSize,
     };
   }, [
     kindFilter,
@@ -260,18 +279,24 @@ export const JdVisualAssetLibraryView: React.FC<
     colorBucketFilter,
     productModeFilter,
     posePoolFilter,
+    poseCategoryFilter,
     sceneUsageFilter,
+    carrierTypeFilter,
     spaceEnvFilter,
     seasonTagFilter,
     assetStatusFilter,
     enabledFilter,
     usageFilter,
+    sortBy,
     appliedKeyword,
+    currentPage,
+    pageSize,
   ]);
 
   const { data, isLoading, isFetching, refetch } = useQuery({
     queryKey: ['jd-graphic-visual-assets', queryParams],
     queryFn: () => jdApi.listJdVisualAssets(queryParams),
+    placeholderData: keepPreviousData,
     enabled: active,
   });
 
@@ -354,8 +379,46 @@ export const JdVisualAssetLibraryView: React.FC<
         return a.id - b.id;
       });
     }
+    if (sortBy !== 'default') {
+      const entryMetrics = (entry: VisualAssetDisplayEntry) => {
+        if (entry.entryType === 'env_group') {
+          const usage = entry.views.reduce(
+            (acc, v) => Math.max(acc, v.groupUsageCount ?? v.usageCount ?? 0),
+            0,
+          );
+          const rej =
+            entry.views.reduce(
+              (acc, v) => Math.max(acc, v.rejectCount ?? 0),
+              0,
+            ) +
+            entry.views.reduce((acc, v) => acc + (v.singleDeleteCount ?? 0), 0);
+          return { usage, rej };
+        }
+        const usage = entry.item.usageCount ?? 0;
+        const rej =
+          (entry.item.rejectCount ?? 0) + (entry.item.singleDeleteCount ?? 0);
+        return { usage, rej };
+      };
+      entries.sort((a, b) => {
+        const ma = entryMetrics(a);
+        const mb = entryMetrics(b);
+        if (sortBy === 'reject_desc') {
+          if (ma.rej !== mb.rej) return mb.rej - ma.rej;
+          return mb.usage - ma.usage;
+        }
+        if (sortBy === 'usage_desc') {
+          if (ma.usage !== mb.usage) return mb.usage - ma.usage;
+          return mb.rej - ma.rej;
+        }
+        if (sortBy === 'usage_asc') {
+          if (ma.usage !== mb.usage) return ma.usage - mb.usage;
+          return mb.rej - ma.rej;
+        }
+        return 0;
+      });
+    }
     return entries;
-  }, [items]);
+  }, [items, sortBy]);
 
   const envGroupStats = useMemo(() => {
     let groupCount = 0;
@@ -390,10 +453,31 @@ export const JdVisualAssetLibraryView: React.FC<
     }
   }, [activeGroupId, activeGroup]);
 
+  const isServerPaged = typeof data?.totalMatched === 'number';
+  const totalEntryCount = isServerPaged
+    ? (data?.totalMatched ?? 0)
+    : displayEntries.length;
+  const totalEnvViewCount =
+    typeof data?.totalViews === 'number'
+      ? data.totalViews
+      : envGroupStats.viewCount;
+
+  useEffect(() => {
+    if (
+      currentPage > 1 &&
+      !isFetching &&
+      displayEntries.length === 0 &&
+      totalEntryCount > 0
+    ) {
+      setCurrentPage(1);
+    }
+  }, [currentPage, isFetching, displayEntries.length, totalEntryCount]);
+
   const pagedEntries = useMemo(() => {
+    if (isServerPaged) return displayEntries;
     const start = (currentPage - 1) * pageSize;
     return displayEntries.slice(start, start + pageSize);
-  }, [displayEntries, currentPage, pageSize]);
+  }, [isServerPaged, displayEntries, currentPage, pageSize]);
 
   const colorBucketOptions = useMemo(() => {
     const rawKeys = stats.colorBuckets?.length
@@ -424,12 +508,15 @@ export const JdVisualAssetLibraryView: React.FC<
     colorBucketFilter !== 'ALL' ||
     productModeFilter !== 'ALL' ||
     posePoolFilter !== 'ALL' ||
+    poseCategoryFilter !== 'ALL' ||
     sceneUsageFilter !== 'ALL' ||
+    carrierTypeFilter !== 'ALL' ||
     spaceEnvFilter !== 'ALL' ||
     seasonTagFilter !== 'ALL' ||
     assetStatusFilter !== 'ALL' ||
     enabledFilter !== 'ALL' ||
     usageFilter !== 'ALL' ||
+    sortBy !== 'default' ||
     Boolean(appliedKeyword);
 
   const updateFilter = useCallback(
@@ -541,7 +628,9 @@ export const JdVisualAssetLibraryView: React.FC<
     try {
       if (editTagModal.mode === 'env_group' && editTagModal.sceneGroupId) {
         await jdApi.updateJdVisualSceneGroupTags(editTagModal.sceneGroupId, {
-          sceneUsage: editTagModal.sceneUsage,
+          carrierType: editTagModal.carrierType,
+          sceneUsage:
+            editTagModal.carrierType === 'human_space' ? 'human' : 'still',
           spaceEnv: editTagModal.spaceEnv,
           seasonTag:
             editTagModal.spaceEnv === 'indoor'
@@ -553,11 +642,11 @@ export const JdVisualAssetLibraryView: React.FC<
         message.success(`已更新空镜组 ${editTagModal.sceneGroupId} 标签`);
       } else if (editTagModal.mode === 'pose' && editTagModal.id) {
         await jdApi.updateJdVisualAssetTags(editTagModal.id, {
-          posePool: editTagModal.posePool,
+          poseCategory: editTagModal.poseCategory,
           assetStatus: editTagModal.assetStatus,
           adjustNote: editTagModal.adjustNote,
         });
-        message.success(`已更新动作 ${editTagModal.title} 池位与状态`);
+        message.success(`已更新动作 ${editTagModal.title} 分类与状态`);
       }
       setEditTagModal(null);
       await invalidateAssets();
@@ -695,9 +784,9 @@ export const JdVisualAssetLibraryView: React.FC<
                 <>
                   <Select
                     style={{ width: 146, height: 34 }}
-                    value={posePoolFilter}
-                    onChange={(v) => updateFilter('posePoolFilter', v)}
-                    options={POSE_POOL_OPTIONS}
+                    value={poseCategoryFilter}
+                    onChange={(v) => updateFilter('poseCategoryFilter', v)}
+                    options={POSE_CATEGORY_OPTIONS}
                   />
                   <Select
                     style={{ width: 120, height: 34 }}
@@ -718,9 +807,9 @@ export const JdVisualAssetLibraryView: React.FC<
                 <>
                   <Select
                     style={{ width: 126, height: 34 }}
-                    value={sceneUsageFilter}
-                    onChange={(v) => updateFilter('sceneUsageFilter', v)}
-                    options={SCENE_USAGE_OPTIONS}
+                    value={carrierTypeFilter}
+                    onChange={(v) => updateFilter('carrierTypeFilter', v)}
+                    options={SCENE_CARRIER_OPTIONS}
                   />
                   <Select
                     style={{ width: 126, height: 34 }}
@@ -797,12 +886,20 @@ export const JdVisualAssetLibraryView: React.FC<
                 options={UNIFIED_STATUS_OPTIONS}
               />
               {(kindFilter === 'pose_single' || kindFilter === 'env_sheet') && (
-                <Select
-                  style={{ width: 142, height: 34 }}
-                  value={usageFilter}
-                  onChange={(v) => updateFilter('usageFilter', v)}
-                  options={USAGE_FILTER_OPTIONS}
-                />
+                <>
+                  <Select
+                    style={{ width: 142, height: 34 }}
+                    value={usageFilter}
+                    onChange={(v) => updateFilter('usageFilter', v)}
+                    options={USAGE_FILTER_OPTIONS}
+                  />
+                  <Select
+                    style={{ width: 142, height: 34 }}
+                    value={sortBy}
+                    onChange={(v) => updateFilter('sortBy', v)}
+                    options={VISUAL_ASSET_SORT_OPTIONS}
+                  />
+                </>
               )}
               <Space.Compact>
                 <Input
@@ -875,6 +972,29 @@ export const JdVisualAssetLibraryView: React.FC<
                     >
                       闲置 {stats.poseUnusedCount ?? 0}
                     </Tag>
+                    <Tag
+                      color={
+                        usageFilter === 'rejected'
+                          ? 'error'
+                          : (stats.poseRejectedCount ?? 0) > 0
+                            ? 'red'
+                            : 'default'
+                      }
+                      style={{ margin: 0, cursor: 'pointer' }}
+                      onClick={() => {
+                        setFilters((prev) => {
+                          const nextRejected = prev.usageFilter !== 'rejected';
+                          return {
+                            ...prev,
+                            usageFilter: nextRejected ? 'rejected' : 'ALL',
+                            sortBy: nextRejected ? 'reject_desc' : 'default',
+                          };
+                        });
+                        setCurrentPage(1);
+                      }}
+                    >
+                      有驳回 {stats.poseRejectedCount ?? 0}
+                    </Tag>
                   </Space>
                 )}
               {kindFilter === 'env_sheet' &&
@@ -906,6 +1026,29 @@ export const JdVisualAssetLibraryView: React.FC<
                     >
                       闲置 {stats.sceneGroupUnusedCount ?? 0} 组
                     </Tag>
+                    <Tag
+                      color={
+                        usageFilter === 'rejected'
+                          ? 'error'
+                          : (stats.sceneGroupRejectedCount ?? 0) > 0
+                            ? 'red'
+                            : 'default'
+                      }
+                      style={{ margin: 0, cursor: 'pointer' }}
+                      onClick={() => {
+                        setFilters((prev) => {
+                          const nextRejected = prev.usageFilter !== 'rejected';
+                          return {
+                            ...prev,
+                            usageFilter: nextRejected ? 'rejected' : 'ALL',
+                            sortBy: nextRejected ? 'reject_desc' : 'default',
+                          };
+                        });
+                        setCurrentPage(1);
+                      }}
+                    >
+                      有驳回 {stats.sceneGroupRejectedCount ?? 0} 组
+                    </Tag>
                   </Space>
                 )}
               <Text
@@ -914,15 +1057,16 @@ export const JdVisualAssetLibraryView: React.FC<
               >
                 {kindFilter === 'env_sheet' ? (
                   <>
-                    命中 <Text strong>{envGroupStats.groupCount}</Text> 组（共{' '}
-                    <Text strong>{envGroupStats.viewCount}</Text> 视角）
+                    命中 <Text strong>{totalEntryCount}</Text> 组（共{' '}
+                    <Text strong>{totalEnvViewCount}</Text> 视角）
                   </>
                 ) : (
                   <>
-                    命中 <Text strong>{displayEntries.length}</Text> 项
-                    {displayEntries.length !== items.length && (
-                      <>（共 {items.length} 条记录）</>
-                    )}
+                    命中 <Text strong>{totalEntryCount}</Text> 项
+                    {!isServerPaged &&
+                      displayEntries.length !== items.length && (
+                        <>（共 {items.length} 条记录）</>
+                      )}
                   </>
                 )}
               </Text>
@@ -989,13 +1133,13 @@ export const JdVisualAssetLibraryView: React.FC<
               )}
             </Row>
 
-            {displayEntries.length > pageSize && (
+            {totalEntryCount > pageSize && (
               <Flex justify="flex-end" style={{ marginTop: 4 }}>
                 <Pagination
                   size="small"
                   current={currentPage}
                   pageSize={pageSize}
-                  total={displayEntries.length}
+                  total={totalEntryCount}
                   showSizeChanger
                   pageSizeOptions={[12, 24, 48]}
                   showTotal={(t) =>

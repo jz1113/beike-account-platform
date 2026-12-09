@@ -297,6 +297,7 @@ func AdminLogsList(cfg config.Config) http.Handler {
 			Model:     strings.TrimSpace(q.Get("model")),
 			ChannelID: strings.TrimSpace(q.Get("channelId")),
 			Status:    strings.TrimSpace(q.Get("status")),
+			Source:    strings.TrimSpace(q.Get("source")),
 			UserID:    strings.TrimSpace(q.Get("userId")),
 			TokenName: strings.TrimSpace(q.Get("tokenName")),
 			StartAt:   strings.TrimSpace(q.Get("startAt")),

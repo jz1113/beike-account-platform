@@ -628,6 +628,7 @@ export interface NormalizedShotItem {
   compositionRule: string;
   antiDefectGuards: string[];
   bodyZone: string;
+  usePoseRef?: boolean;
   poseUid: string;
   poseUrl: string;
   recomposedPoseUrl: string;
@@ -814,9 +815,15 @@ export function extractNormalizedShotsPlan(
   if (rawPlan.length > 0) {
     return rawPlan.slice(0, 4).map((item, idx) => {
       const shotIndex = item.shot_index ?? item.shotIndex ?? idx + 1;
-      const poseUid = (item.pose_uid || item.poseUid || '').trim();
-      const matchedPose =
-        (poseUid ? poseByUid.get(poseUid) : undefined) || poses[idx];
+      const rawUsePoseRef = item.use_pose_ref ?? item.usePoseRef;
+      const usePoseRef =
+        typeof rawUsePoseRef === 'boolean' ? rawUsePoseRef : undefined;
+      const isNoPoseRef = usePoseRef === false;
+      const rawPoseUid = (item.pose_uid || item.poseUid || '').trim();
+      const matchedPose = isNoPoseRef
+        ? undefined
+        : (rawPoseUid ? poseByUid.get(rawPoseUid) : undefined) ||
+          (poses.length >= 4 ? poses[idx] : undefined);
       const shotScale = (
         item.shot_scale ||
         item.shotScale ||
@@ -835,14 +842,26 @@ export function extractNormalizedShotsPlan(
         matchedPose?.bodyZone ||
         fallbackZone
       ).trim();
-      const poseUrl = (
-        item.pose_url ||
-        item.poseUrl ||
-        matchedPose?.fileUrl ||
-        matchedPose?.file_url ||
-        selected?.pose_urls?.[idx] ||
-        ''
-      ).trim();
+      const poseUrls = selected?.pose_urls;
+      const legacyPoseUrlFallback =
+        !isNoPoseRef && Array.isArray(poseUrls) && poseUrls.length >= 4
+          ? poseUrls[idx] || ''
+          : '';
+      const poseUrl = isNoPoseRef
+        ? ''
+        : (
+            item.pose_url ||
+            item.poseUrl ||
+            matchedPose?.fileUrl ||
+            matchedPose?.file_url ||
+            legacyPoseUrlFallback
+          ).trim();
+      const recomposedPoseUrl = isNoPoseRef
+        ? ''
+        : (item.recomposed_pose_url || item.recomposedPoseUrl || '').trim();
+      const poseUid = isNoPoseRef
+        ? ''
+        : rawPoseUid || matchedPose?.assetUid || matchedPose?.pose_id || '';
       const envUrl = (item.env_url || item.envUrl || globalEnvUrl).trim();
       const envUid = (item.env_uid || item.envUid || globalEnvUid).trim();
       const rawItemEnvTitle = readStringField(
@@ -921,13 +940,10 @@ export function extractNormalizedShotsPlan(
         compositionRule,
         antiDefectGuards,
         bodyZone,
-        poseUid: poseUid || matchedPose?.assetUid || matchedPose?.pose_id || '',
+        usePoseRef,
+        poseUid,
         poseUrl,
-        recomposedPoseUrl: (
-          item.recomposed_pose_url ||
-          item.recomposedPoseUrl ||
-          ''
-        ).trim(),
+        recomposedPoseUrl,
         envUid,
         envUrl,
         zoomedEnvUrl: (item.zoomed_env_url || item.zoomedEnvUrl || '').trim(),
@@ -991,11 +1007,16 @@ export function extractNormalizedShotsPlan(
           )
         ).trim(),
         includePersonaRef,
-        personaRefSource: (
-          (item as Record<string, unknown>).persona_ref_source as string | undefined
-        )?.trim() ||
+        personaRefSource:
           (
-            (item as Record<string, unknown>).personaRefSource as string | undefined
+            (item as Record<string, unknown>).persona_ref_source as
+              | string
+              | undefined
+          )?.trim() ||
+          (
+            (item as Record<string, unknown>).personaRefSource as
+              | string
+              | undefined
           )?.trim() ||
           '',
         prompt,
@@ -1046,7 +1067,9 @@ export function extractNormalizedShotsPlan(
       poseUrl: (
         p?.fileUrl ||
         p?.file_url ||
-        selected?.pose_urls?.[i] ||
+        ((selected?.pose_urls?.length ?? 0) >= 4
+          ? selected?.pose_urls?.[i]
+          : '') ||
         ''
       ).trim(),
       recomposedPoseUrl: '',
@@ -1524,12 +1547,15 @@ export interface VisualAssetFilterState {
   focalLengthFilter: string;
   productModeFilter: string;
   posePoolFilter: string;
+  poseCategoryFilter: string;
   sceneUsageFilter: string;
+  carrierTypeFilter: string;
   spaceEnvFilter: string;
   seasonTagFilter: string;
   assetStatusFilter: 'ALL' | 'active' | 'needs_adjust';
   enabledFilter: 'ALL' | 'true' | 'false';
-  usageFilter: 'ALL' | 'unused' | 'used' | 'hot';
+  usageFilter: 'ALL' | 'unused' | 'used' | 'hot' | 'rejected';
+  sortBy: 'default' | 'reject_desc' | 'usage_desc' | 'usage_asc';
 }
 
 export const DEFAULT_VISUAL_ASSET_FILTERS: VisualAssetFilterState = {
@@ -1548,12 +1574,15 @@ export const DEFAULT_VISUAL_ASSET_FILTERS: VisualAssetFilterState = {
   focalLengthFilter: 'ALL',
   productModeFilter: 'ALL',
   posePoolFilter: 'ALL',
+  poseCategoryFilter: 'ALL',
   sceneUsageFilter: 'ALL',
+  carrierTypeFilter: 'ALL',
   spaceEnvFilter: 'ALL',
   seasonTagFilter: 'ALL',
   assetStatusFilter: 'ALL',
   enabledFilter: 'ALL',
   usageFilter: 'ALL',
+  sortBy: 'default',
 };
 
 const POSE_ALLOWED_GENDERS = new Set([
@@ -1764,8 +1793,12 @@ export function sanitizeVisualAssetFiltersForKind(
 
   const posePoolFilter =
     kindFilter === 'pose_single' ? prev.posePoolFilter || 'ALL' : 'ALL';
+  const poseCategoryFilter =
+    kindFilter === 'pose_single' ? prev.poseCategoryFilter || 'ALL' : 'ALL';
   const sceneUsageFilter =
     kindFilter === 'env_sheet' ? prev.sceneUsageFilter || 'ALL' : 'ALL';
+  const carrierTypeFilter =
+    kindFilter === 'env_sheet' ? prev.carrierTypeFilter || 'ALL' : 'ALL';
   const spaceEnvFilter =
     kindFilter === 'env_sheet' ? prev.spaceEnvFilter || 'ALL' : 'ALL';
   const seasonTagFilter =
@@ -1774,6 +1807,10 @@ export function sanitizeVisualAssetFiltersForKind(
     kindFilter === 'pose_single' || kindFilter === 'env_sheet'
       ? prev.usageFilter || 'ALL'
       : 'ALL';
+  const sortBy =
+    kindFilter === 'pose_single' || kindFilter === 'env_sheet'
+      ? prev.sortBy || 'default'
+      : 'default';
 
   return {
     kindFilter,
@@ -1791,11 +1828,14 @@ export function sanitizeVisualAssetFiltersForKind(
     focalLengthFilter,
     productModeFilter,
     posePoolFilter,
+    poseCategoryFilter,
     sceneUsageFilter,
+    carrierTypeFilter,
     spaceEnvFilter,
     seasonTagFilter,
     assetStatusFilter: prev.assetStatusFilter || 'ALL',
     enabledFilter: prev.enabledFilter || 'ALL',
     usageFilter,
+    sortBy,
   };
 }

@@ -29,9 +29,12 @@ import {
   buildAssetVersionedUrl,
   type EditTagModalState,
   type EnvSceneGroupEntry,
-  POSE_POOL_LABEL_MAP,
   type PersonaModalData,
+  POSE_CATEGORY_LABEL_MAP,
   parseViewIndexNumber,
+  resolvePoseCategory,
+  resolveSceneCarrierType,
+  SCENE_CARRIER_LABEL_MAP,
   stripCategoryTitlePrefix,
   stripEnvViewSuffix,
 } from './jdVisualAssetLibraryMeta';
@@ -185,46 +188,74 @@ const CardFooterBar: React.FC<CardFooterBarProps> = ({
   );
 };
 
-function formatUsageBadgeDescriptor(
-  count: number,
-  recent7d: number,
-  hotThreshold: number,
-  lastUsedAt?: number,
-  extraTooltip?: string,
-): CompactTagDescriptor {
+/** 渲染「已用 X 次 · 驳回 Y 次」独立统计行，便于快速筛选与剔除问题资产 */
+const AssetUsageRejectRow: React.FC<{
+  usageCount: number;
+  recent7d: number;
+  hotThreshold: number;
+  lastUsedAt?: number;
+  rejectCount: number;
+  singleDeleteCount?: number;
+  passCount?: number;
+  excellentCount?: number;
+  extraUsageTip?: string;
+}> = ({
+  usageCount,
+  recent7d,
+  hotThreshold,
+  lastUsedAt,
+  rejectCount,
+  singleDeleteCount = 0,
+  passCount = 0,
+  excellentCount = 0,
+  extraUsageTip,
+}) => {
   const safeHot = Math.max(3, hotThreshold || 3);
   const lastText =
     lastUsedAt && lastUsedAt > 0
       ? `最近使用：${new Date(lastUsedAt * 1000).toLocaleDateString('zh-CN')}`
       : '尚未参与自动生图';
-  const tipParts = [
-    `累计调用 ${count} 次 · 近7天 ${recent7d} 次`,
+  const usageTip = [
+    `累计调用 ${usageCount} 次 · 近7天 ${recent7d} 次`,
     lastText,
-    extraTooltip,
-  ].filter(Boolean);
-  if (count <= 0) {
-    return {
-      key: 'usage_count',
-      label: '闲置未用',
-      color: 'default',
-      tooltip: tipParts.join(' · '),
-    };
-  }
-  if (count >= safeHot) {
-    return {
-      key: 'usage_count',
-      label: `高频 ${count}次`,
-      color: 'volcano',
-      tooltip: tipParts.join(' · '),
-    };
-  }
-  return {
-    key: 'usage_count',
-    label: `已用 ${count}次`,
-    color: 'green',
-    tooltip: tipParts.join(' · '),
-  };
-}
+    extraUsageTip,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const usageColor =
+    usageCount <= 0 ? 'default' : usageCount >= safeHot ? 'volcano' : 'green';
+  const rejectTotal = (rejectCount || 0) + (singleDeleteCount || 0);
+  const rejectTip = [
+    `整组驳回 ${rejectCount || 0} 次`,
+    singleDeleteCount > 0 ? `单图删除 ${singleDeleteCount} 次` : undefined,
+    passCount > 0
+      ? `审核通过 ${passCount} 次（优质 ${excellentCount || 0} 次）`
+      : undefined,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  return (
+    <Flex gap={4} align="center" wrap={false}>
+      <Tooltip title={usageTip}>
+        <Tag
+          color={usageColor}
+          style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}
+        >
+          已用 {usageCount} 次
+        </Tag>
+      </Tooltip>
+      <Tooltip title={rejectTip}>
+        <Tag
+          color={rejectTotal > 0 ? 'error' : 'default'}
+          style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}
+        >
+          驳回 {rejectTotal} 次
+        </Tag>
+      </Tooltip>
+    </Flex>
+  );
+};
 
 export interface JdEnvSceneGroupCardProps {
   entry: EnvSceneGroupEntry;
@@ -269,10 +300,13 @@ export const JdEnvSceneGroupCard: React.FC<JdEnvSceneGroupCardProps> = ({
     readStringField(firstResolved.meta, 'space_type', 'spaceType'),
   );
   const isIndoor = Boolean(firstResolved.meta?.is_indoor);
+  const envCarrier = resolveSceneCarrierType(first);
+  const envCarrierMeta =
+    SCENE_CARRIER_LABEL_MAP[envCarrier] || SCENE_CARRIER_LABEL_MAP.human_space;
   const envUsage = (
     first.sceneUsage ||
     readStringField(firstResolved.meta, 'scene_usage', 'sceneUsage') ||
-    (first.productMode === 'object' ? 'still' : 'human')
+    (envCarrier === 'human_space' ? 'human' : 'still')
   ).toLowerCase();
   const envSpace = (
     first.spaceEnv ||
@@ -306,9 +340,7 @@ export const JdEnvSceneGroupCard: React.FC<JdEnvSceneGroupCardProps> = ({
           ),
       )
       .find(Boolean) || '';
-  const cleanPrompt = (
-    first.promptText?.trim() || '同景多视角纯净实景空镜组'
-  )
+  const cleanPrompt = (first.promptText?.trim() || '同景多视角纯净实景空镜组')
     .replace(/（第\s*\d+\/\d+\s*视角）/g, '')
     .trim();
   const previewViews = views.slice(0, 4);
@@ -340,6 +372,23 @@ export const JdEnvSceneGroupCard: React.FC<JdEnvSceneGroupCardProps> = ({
     })
     .join(' ');
 
+  const groupRejectCount = views.reduce(
+    (acc, v) => Math.max(acc, v.rejectCount ?? 0),
+    0,
+  );
+  const groupSingleDeleteCount = views.reduce(
+    (acc, v) => acc + (v.singleDeleteCount ?? 0),
+    0,
+  );
+  const groupPassCount = views.reduce(
+    (acc, v) => Math.max(acc, v.passCount ?? 0),
+    0,
+  );
+  const groupExcellentCount = views.reduce(
+    (acc, v) => Math.max(acc, v.excellentCount ?? 0),
+    0,
+  );
+
   const compactTags: CompactTagDescriptor[] = [];
   if (groupNeedsAdjust) {
     compactTags.push({
@@ -350,9 +399,9 @@ export const JdEnvSceneGroupCard: React.FC<JdEnvSceneGroupCardProps> = ({
     });
   }
   compactTags.push({
-    key: 'usage',
-    label: envUsage === 'still' ? '静物微景' : '人物实景',
-    color: envUsage === 'still' ? 'purple' : 'cyan',
+    key: 'carrier',
+    label: envCarrierMeta.label,
+    color: envCarrierMeta.color,
   });
   if (!groupNeedsAdjust) {
     compactTags.push({
@@ -361,15 +410,6 @@ export const JdEnvSceneGroupCard: React.FC<JdEnvSceneGroupCardProps> = ({
       color: envSpace === 'indoor' ? 'geekblue' : 'lime',
     });
   }
-  compactTags.push(
-    formatUsageBadgeDescriptor(
-      groupUsageCount,
-      groupRecent7d,
-      hotThreshold,
-      groupLastUsedAt,
-      viewUsageDist ? `各视角调用：${viewUsageDist}` : undefined,
-    ),
-  );
 
   const statusLabel = allEnabled
     ? '已启用'
@@ -484,6 +524,20 @@ export const JdEnvSceneGroupCard: React.FC<JdEnvSceneGroupCardProps> = ({
 
         <CompactTagRow tags={compactTags} />
 
+        <AssetUsageRejectRow
+          usageCount={groupUsageCount}
+          recent7d={groupRecent7d}
+          hotThreshold={hotThreshold}
+          lastUsedAt={groupLastUsedAt}
+          rejectCount={groupRejectCount}
+          singleDeleteCount={groupSingleDeleteCount}
+          passCount={groupPassCount}
+          excellentCount={groupExcellentCount}
+          extraUsageTip={
+            viewUsageDist ? `各视角调用：${viewUsageDist}` : undefined
+          }
+        />
+
         <CardFooterBar
           checked={allEnabled}
           disabled={!canAuditAssets}
@@ -521,7 +575,9 @@ export const JdEnvSceneGroupCard: React.FC<JdEnvSceneGroupCardProps> = ({
                         sceneGroupId: entry.sceneGroupId,
                         title: cleanGroupTitle,
                         posePool: 'WEAR_FULL',
+                        poseCategory: 'human_full',
                         sceneUsage: envUsage,
+                        carrierType: envCarrier,
                         spaceEnv: envSpace,
                         seasonTag: envSeason,
                         assetStatus: groupNeedsAdjust
@@ -628,9 +684,10 @@ export const JdSingleVisualAssetCard: React.FC<
   const itemPosePool = (
     item.posePool || readStringField(resolved.meta, 'pose_pool', 'posePool')
   ).toUpperCase();
-  const posePoolMeta = itemPosePool
-    ? POSE_POOL_LABEL_MAP[itemPosePool]
-    : undefined;
+  const itemPoseCategory = resolvePoseCategory(item);
+  const poseCategoryMeta = POSE_CATEGORY_LABEL_MAP[itemPoseCategory];
+  const envCarrier = isEnv ? resolveSceneCarrierType(item) : 'human_space';
+  const envCarrierMeta = SCENE_CARRIER_LABEL_MAP[envCarrier];
   const itemStatus = (
     item.assetStatus ||
     readStringField(resolved.meta, 'asset_status', 'assetStatus') ||
@@ -643,7 +700,9 @@ export const JdSingleVisualAssetCard: React.FC<
   const colorBucketLabel = isColor
     ? formatColorBucketLabel(resolveColorBaseBucket(resolved.meta, item.slot))
     : '';
-  const colorFamilyLabel = isColor ? resolveColorFamilyLabel(resolved.meta) : '';
+  const colorFamilyLabel = isColor
+    ? resolveColorFamilyLabel(resolved.meta)
+    : '';
   const sceneViewTag = isEnv
     ? formatSceneGroupShortLabel(resolved.sceneGroupId, resolved.viewIndex)
     : '';
@@ -671,11 +730,7 @@ export const JdSingleVisualAssetCard: React.FC<
     ? formatVibeKeywordsText(personaVibeKeywords)
     : '';
   const multiviewPromptCn = isPersona
-    ? readStringField(
-        resolved.meta,
-        'multiview_prompt_cn',
-        'multiviewPromptCn',
-      )
+    ? readStringField(resolved.meta, 'multiview_prompt_cn', 'multiviewPromptCn')
     : '';
   const multiviewPromptFile = isPersona
     ? readStringField(
@@ -858,7 +913,8 @@ export const JdSingleVisualAssetCard: React.FC<
             borderRadius: 10,
             height: '100%',
             opacity: item.enabled ? 1 : 0.68,
-            cursor: isPersona && hasPersonaArchiveContent ? 'pointer' : 'default',
+            cursor:
+              isPersona && hasPersonaArchiveContent ? 'pointer' : 'default',
           }}
           styles={{
             body: {
@@ -965,11 +1021,11 @@ export const JdSingleVisualAssetCard: React.FC<
         tooltip: itemAdjustNote || '已移入待调整池并暂停自动调度',
       });
     }
-    if (posePoolMeta) {
+    if (poseCategoryMeta) {
       compactTags.push({
-        key: 'pose_pool',
-        label: posePoolMeta.label,
-        color: posePoolMeta.color,
+        key: 'pose_category',
+        label: poseCategoryMeta.label,
+        color: poseCategoryMeta.color,
       });
     }
     if (resolved.genderLabel) {
@@ -979,15 +1035,6 @@ export const JdSingleVisualAssetCard: React.FC<
         color: 'cyan',
       });
     }
-    compactTags.push(
-      formatUsageBadgeDescriptor(
-        item.usageCount ?? 0,
-        item.recent7dUsageCount ?? 0,
-        hotThreshold,
-        item.lastUsedAt,
-        item.hasBackPose ? '含背影动作' : '仅正侧动作',
-      ),
-    );
   } else if (isColor) {
     compactTags.push({
       key: 'color_mode',
@@ -1009,6 +1056,13 @@ export const JdSingleVisualAssetCard: React.FC<
       });
     }
   } else if (isEnv) {
+    if (envCarrierMeta) {
+      compactTags.push({
+        key: 'carrier',
+        label: envCarrierMeta.label,
+        color: envCarrierMeta.color,
+      });
+    }
     if (sceneViewTag) {
       compactTags.push({
         key: 'scene_view',
@@ -1064,6 +1118,26 @@ export const JdSingleVisualAssetCard: React.FC<
 
         <CompactTagRow tags={compactTags} />
 
+        {(isPose || isEnv) && (
+          <AssetUsageRejectRow
+            usageCount={item.usageCount ?? 0}
+            recent7d={item.recent7dUsageCount ?? 0}
+            hotThreshold={hotThreshold}
+            lastUsedAt={item.lastUsedAt}
+            rejectCount={item.rejectCount ?? 0}
+            singleDeleteCount={item.singleDeleteCount ?? 0}
+            passCount={item.passCount ?? 0}
+            excellentCount={item.excellentCount ?? 0}
+            extraUsageTip={
+              isPose
+                ? item.hasBackPose
+                  ? '含背影动作'
+                  : '仅正侧动作'
+                : undefined
+            }
+          />
+        )}
+
         <CardFooterBar
           checked={item.enabled}
           disabled={!canAuditAssets}
@@ -1073,12 +1147,12 @@ export const JdSingleVisualAssetCard: React.FC<
           actions={
             <>
               {canAuditAssets && isPose && (
-                <Tooltip title="编辑池位与状态">
+                <Tooltip title="编辑分类与状态">
                   <Button
                     size="small"
                     type="text"
                     icon={<EditOutlined />}
-                    aria-label="编辑池位与状态"
+                    aria-label="编辑分类与状态"
                     style={{
                       color: token.colorTextTertiary,
                       paddingInline: 5,
@@ -1089,7 +1163,9 @@ export const JdSingleVisualAssetCard: React.FC<
                         id: item.id,
                         title: resolved.title,
                         posePool: itemPosePool || 'WEAR_FULL',
+                        poseCategory: itemPoseCategory,
                         sceneUsage: 'human',
+                        carrierType: 'human_space',
                         spaceEnv: 'outdoor',
                         seasonTag: 'all_season',
                         assetStatus: itemStatus,

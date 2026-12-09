@@ -44,7 +44,7 @@ func TestPresetCalibrationPreservesManualOverride(t *testing.T) {
 	_ = db.QueryRowContext(ctx, `SELECT "priceInMicros", "priceOutMicros" FROM "ModelPrice" WHERE "modelId" = 'glm-5.3-flash'`).Scan(&glmIn, &glmOut)
 	_ = db.QueryRowContext(ctx, `SELECT "priceMicros" FROM "ModelPrice" WHERE "modelId" = 'gpt-image-2.6-sunburst'`).Scan(&manualPrice)
 
-	if imgPrice != 1_000_000 || imgCost != 60_000 {
+	if imgPrice != 2_000_000 || imgCost != 72_000 {
 		t.Fatalf("gpt-image-2 未被校准为预设单价，got price=%d cost=%d", imgPrice, imgCost)
 	}
 	if glmIn != 12_000_000 || glmOut != 45_000_000 {
@@ -232,12 +232,12 @@ func TestEnterpriseSelfHostedFreeAndUpstreamReceiptBilling(t *testing.T) {
 	var fixedH3Pts, fixedImgPts int64
 	_ = db.QueryRowContext(ctx, `SELECT "pointsMicros" FROM "RelayLog" WHERE "id" = 'log_old_h3'`).Scan(&fixedH3Pts)
 	_ = db.QueryRowContext(ctx, `SELECT "pointsMicros" FROM "RelayLog" WHERE "id" = 'log_old_img'`).Scan(&fixedImgPts)
-	if fixedH3Pts != 0 || fixedImgPts != 600_000 {
+	if fixedH3Pts != 0 || fixedImgPts != 720_000 {
 		t.Fatalf("历史错账校准结果不符合预期：h3=%d img=%d", fixedH3Pts, fixedImgPts)
 	}
 	usedFinal, _, _ := GetEnterpriseUserQuota(ctx, cfg, aigcUID)
-	if usedFinal != 1_800_000 {
-		t.Fatalf("校准后总额度已用应为 1,800,000（2次0.6 + 1次历史校准0.6），got %d", usedFinal)
+	if usedFinal != 1_920_000 {
+		t.Fatalf("校准后总额度已用应为 1,920,000（2次0.6 + 1次历史校准0.72），got %d", usedFinal)
 	}
 	_ = dbrelay.SharedChannelRow{}
 }

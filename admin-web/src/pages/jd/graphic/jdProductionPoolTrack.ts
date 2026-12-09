@@ -13,7 +13,7 @@ export interface JdProductionCountFields {
   pendingCount: number;
   rejectedCount: number;
   autoProducing?: boolean;
-  multiview?: { status?: string } | null;
+  multiview?: { status?: string; url?: string } | null;
 }
 
 export interface JdProductionFacetFields extends JdProductionCountFields {
@@ -88,7 +88,9 @@ function matchesJdProductionTrack(
 ): boolean {
   switch (track) {
     case 'unproduced':
-      return !isJdSkuActivelyProducing(r) && r.producedCount < getTargetSlotCount(r);
+      return (
+        !isJdSkuActivelyProducing(r) && r.producedCount < getTargetSlotCount(r)
+      );
     case 'producing':
       return isJdSkuActivelyProducing(r);
     case 'pending_audit':
@@ -309,4 +311,60 @@ export function resolveJdProductionBarColor(
     return '#16a34a';
   }
   return '#2563eb';
+}
+
+export interface JdProductionStageRetryTargets {
+  multiviewIds: number[];
+  multiviewFailedCount: number;
+  multiviewPendingCount: number;
+  postIds: number[];
+}
+
+/**
+ * 判定商品是否已完成 16:9 多视图锚点生成。
+ */
+export function isJdSkuMultiviewAnchorReady(
+  r: Pick<JdProductionCountFields, 'multiview'>,
+): boolean {
+  return r.multiview?.status === 'ready' && Boolean(r.multiview?.url);
+}
+
+/**
+ * 按制作阶段精准拆解待重试/补做商品：
+ * - 多视图未就绪（待生成或生成失败）归入 multiviewIds；
+ * - 多视图已就绪且仍有缺口或被驳回槽位归入 postIds；
+ * - 正在后台制作中或生成中的项不重复计入。
+ */
+export function partitionJdProductionRetryTargets<
+  T extends JdProductionCountFields & { id: number },
+>(items: T[]): JdProductionStageRetryTargets {
+  const multiviewIds: number[] = [];
+  const postIds: number[] = [];
+  let multiviewFailedCount = 0;
+  let multiviewPendingCount = 0;
+
+  for (const r of items) {
+    if (!r?.id || isJdSkuActivelyProducing(r)) {
+      continue;
+    }
+    if (!isJdSkuMultiviewAnchorReady(r)) {
+      multiviewIds.push(r.id);
+      if (r.multiview?.status === 'failed') {
+        multiviewFailedCount += 1;
+      } else {
+        multiviewPendingCount += 1;
+      }
+      continue;
+    }
+    if (r.producedCount < getTargetSlotCount(r) || r.rejectedCount > 0) {
+      postIds.push(r.id);
+    }
+  }
+
+  return {
+    multiviewIds,
+    multiviewFailedCount,
+    multiviewPendingCount,
+    postIds,
+  };
 }

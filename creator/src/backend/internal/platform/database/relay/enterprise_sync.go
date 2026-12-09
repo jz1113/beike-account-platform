@@ -232,11 +232,14 @@ type SharedChannelRow struct {
 
 // SharedBindingRow 描述从企业网关同步进云图 ChannelModelBinding 的模型绑定
 type SharedBindingRow struct {
-	ID               string
-	CanonicalModelID string
-	UpstreamModelID  string
-	Modality         string
-	PriorityOverride int
+	ID                        string
+	CanonicalModelID          string
+	UpstreamModelID           string
+	Modality                  string
+	PriorityOverride          int
+	UnitCostCurrency          string
+	UnitCostOverrideMicros    int64
+	UnitCostOutOverrideMicros int64
 }
 
 // EnterpriseChannelCredential 返回共享渠道的现有来源和凭据引用。
@@ -331,18 +334,23 @@ func upsertEnterpriseBindings(ctx context.Context, tx *sql.Tx, ch SharedChannelR
 		return err
 	}
 	for _, b := range ch.Bindings {
+		costCur := strings.TrimSpace(b.UnitCostCurrency)
 		if _, err := tx.ExecContext(ctx, `
 				INSERT INTO "ChannelModelBinding" (
 					"id", "channelId", "canonicalModelId", "upstreamModelId", "modality",
+					"unitCostCurrency", "unitCostOverrideMicros", "unitCostOutOverrideMicros",
 					"priorityOverride", "verifiedStatus", "enabled", "createdAt", "updatedAt"
-				) VALUES (?, ?, ?, ?, ?, ?, 'bypassed', 1, ?, ?)
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'bypassed', 1, ?, ?)
 				ON CONFLICT("channelId", "canonicalModelId", "modality") DO UPDATE SET
 					"upstreamModelId" = excluded."upstreamModelId",
+					"unitCostCurrency" = CASE WHEN excluded."unitCostCurrency" != '' THEN excluded."unitCostCurrency" ELSE "ChannelModelBinding"."unitCostCurrency" END,
+					"unitCostOverrideMicros" = CASE WHEN excluded."unitCostOverrideMicros" > 0 THEN excluded."unitCostOverrideMicros" ELSE "ChannelModelBinding"."unitCostOverrideMicros" END,
+					"unitCostOutOverrideMicros" = CASE WHEN excluded."unitCostOutOverrideMicros" > 0 THEN excluded."unitCostOutOverrideMicros" ELSE "ChannelModelBinding"."unitCostOutOverrideMicros" END,
 					"priorityOverride" = excluded."priorityOverride",
 					"verifiedStatus" = 'bypassed',
 					"enabled" = 1,
 					"updatedAt" = excluded."updatedAt"
-			`, b.ID, ch.ID, b.CanonicalModelID, b.UpstreamModelID, b.Modality, b.PriorityOverride, ts, ts); err != nil {
+			`, b.ID, ch.ID, b.CanonicalModelID, b.UpstreamModelID, b.Modality, costCur, b.UnitCostOverrideMicros, b.UnitCostOutOverrideMicros, b.PriorityOverride, ts, ts); err != nil {
 			return err
 		}
 	}

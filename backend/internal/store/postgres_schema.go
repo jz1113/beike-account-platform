@@ -800,12 +800,20 @@ CREATE TABLE IF NOT EXISTS ai_provider_sites (
 	priority BIGINT NOT NULL DEFAULT 100,
 	enabled BIGINT NOT NULL DEFAULT 1,
 	source TEXT NOT NULL DEFAULT 'manual',
+	scope_type TEXT NOT NULL DEFAULT 'global',
+	project_keys TEXT NOT NULL DEFAULT '[]',
+	group_name TEXT NOT NULL DEFAULT '',
+	lock_models BIGINT NOT NULL DEFAULT 0,
 	last_check_status TEXT NOT NULL DEFAULT '',
 	last_check_msg TEXT NOT NULL DEFAULT '',
 	last_check_at BIGINT NOT NULL DEFAULT 0,
 	remark TEXT NOT NULL DEFAULT '',
 	updated_at BIGINT NOT NULL DEFAULT 0
 );
+ALTER TABLE ai_provider_sites ADD COLUMN IF NOT EXISTS scope_type TEXT NOT NULL DEFAULT 'global';
+ALTER TABLE ai_provider_sites ADD COLUMN IF NOT EXISTS project_keys TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE ai_provider_sites ADD COLUMN IF NOT EXISTS group_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE ai_provider_sites ADD COLUMN IF NOT EXISTS lock_models BIGINT NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_ai_sites_priority ON ai_provider_sites(enabled, priority DESC, id ASC);
 
 CREATE TABLE IF NOT EXISTS ai_model_catalog (

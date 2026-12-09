@@ -6,6 +6,7 @@ import {
   filterJdProductionItemsByTrack,
   type JdProductionCountFields,
   type JdProductionFacetFields,
+  partitionJdProductionRetryTargets,
   resolveJdProductionBarColor,
   resolveJdProductionCardStatusMeta,
 } from './jdProductionPoolTrack';
@@ -358,5 +359,59 @@ describe('jdProductionPoolTrack', () => {
       maxCount: 1,
     });
     expect(filtered).toHaveLength(2);
+  });
+
+  it('按阶段拆解待补做目标：区分多视图与正式生图且排除制作中项', () => {
+    const items: Array<JdProductionCountFields & { id: number }> = [
+      // 24 个多视图已就绪且未出正式图
+      ...Array.from({ length: 24 }, (_, idx) => ({
+        id: 100 + idx,
+        maxCount: 1,
+        producedCount: 0,
+        approvedCount: 0,
+        pendingCount: 0,
+        rejectedCount: 0,
+        multiview: { status: 'ready', url: `/mv/${100 + idx}.jpg` },
+      })),
+      // 45 个多视图待生成
+      ...Array.from({ length: 45 }, (_, idx) => ({
+        id: 200 + idx,
+        maxCount: 1,
+        producedCount: 0,
+        approvedCount: 0,
+        pendingCount: 0,
+        rejectedCount: 0,
+        multiview: { status: 'pending' },
+      })),
+      // 2 个多视图生成失败
+      ...Array.from({ length: 2 }, (_, idx) => ({
+        id: 300 + idx,
+        maxCount: 1,
+        producedCount: 0,
+        approvedCount: 0,
+        pendingCount: 0,
+        rejectedCount: 0,
+        multiview: { status: 'failed' },
+      })),
+      // 1 个正在生成中的项（不得重复计入任何待重跑队列）
+      {
+        id: 999,
+        maxCount: 1,
+        producedCount: 0,
+        approvedCount: 0,
+        pendingCount: 0,
+        rejectedCount: 0,
+        autoProducing: true,
+        multiview: { status: 'generating' },
+      },
+    ];
+
+    const res = partitionJdProductionRetryTargets(items);
+    expect(res.multiviewIds).toHaveLength(47);
+    expect(res.multiviewFailedCount).toBe(2);
+    expect(res.multiviewPendingCount).toBe(45);
+    expect(res.postIds).toHaveLength(24);
+    expect(res.multiviewIds).not.toContain(999);
+    expect(res.postIds).not.toContain(999);
   });
 });

@@ -196,7 +196,7 @@ func TestPrivacySanitizedLogsAndMetadataFilters(t *testing.T) {
 		t.Fatalf("unexpected log metadata: endpoint=%q clientIP=%q tokens=%d/%d", endpoint, clientIP, pTok, cTok)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/api/admin/logs?tokenName=企业隐私专线&startAt=2020-01-01&endAt=2099-12-31&limit=20&offset=0", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/admin/logs?tokenName=企业隐私专线&source=creator&startAt=2020-01-01&endAt=2099-12-31&limit=20&offset=0", nil)
 	rr := httptest.NewRecorder()
 	AdminLogsList(cfg).ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
@@ -205,9 +205,18 @@ func TestPrivacySanitizedLogsAndMetadataFilters(t *testing.T) {
 	var payload struct {
 		Success bool `json:"success"`
 		Total   int  `json:"total"`
-		Logs    []struct {
+		Summary struct {
+			TotalCount          int     `json:"totalCount"`
+			SuccessCount        int     `json:"successCount"`
+			RefundedCount       int     `json:"refundedCount"`
+			ReservedCount       int     `json:"reservedCount"`
+			SelfHostedFreeCount int     `json:"selfHostedFreeCount"`
+			SettledPoints       float64 `json:"settledPoints"`
+		} `json:"summary"`
+		Logs []struct {
 			Endpoint         string `json:"endpoint"`
 			ClientIP         string `json:"clientIp"`
+			UserNickname     string `json:"userNickname"`
 			PromptTokens     int64  `json:"promptTokens"`
 			CompletionTokens int64  `json:"completionTokens"`
 			KeyNote          string `json:"keyNote"`
@@ -216,8 +225,25 @@ func TestPrivacySanitizedLogsAndMetadataFilters(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &payload); err != nil || !payload.Success || payload.Total != 1 || len(payload.Logs) != 1 {
 		t.Fatalf("unexpected AdminLogsList response: %s", rr.Body.String())
 	}
+	if payload.Summary.TotalCount != 1 || payload.Summary.SuccessCount != 1 {
+		t.Fatalf("unexpected AdminLogsList summary: %+v", payload.Summary)
+	}
 	if payload.Logs[0].Endpoint != "/api/assistant/turn/start" || payload.Logs[0].ClientIP != "203.0.113.88" || payload.Logs[0].PromptTokens != 1200 {
 		t.Fatalf("unexpected log row fields: %+v", payload.Logs[0])
+	}
+
+	emptyReq := httptest.NewRequest(http.MethodGet, "/api/admin/logs?source=jd_graphic", nil)
+	emptyRR := httptest.NewRecorder()
+	AdminLogsList(cfg).ServeHTTP(emptyRR, emptyReq)
+	if emptyRR.Code != http.StatusOK {
+		t.Fatalf("AdminLogsList(source=jd_graphic) failed: %d %s", emptyRR.Code, emptyRR.Body.String())
+	}
+	var emptyPayload struct {
+		Success bool `json:"success"`
+		Total   int  `json:"total"`
+	}
+	if err := json.Unmarshal(emptyRR.Body.Bytes(), &emptyPayload); err != nil || !emptyPayload.Success || emptyPayload.Total != 0 {
+		t.Fatalf("expected 0 jd_graphic logs, got: %s", emptyRR.Body.String())
 	}
 }
 

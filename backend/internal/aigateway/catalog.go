@@ -13,6 +13,7 @@ func BuiltinCoreModels() []model.AiModelCatalogItem {
 	chatSpec := map[string]any{"supportsVision": true, "supportsTools": true, "peMode": "system_pe"}
 	gptImgRes := []string{"1K", "2K", "4K"}
 	imgRatios := []string{"1:1", "3:4", "4:3", "9:16", "16:9", "3:2", "2:3", "21:9"}
+	cloudImgRatios := []string{"1:1", "3:4", "4:3", "9:16", "16:9", "3:2", "2:3", "21:9", "9:21"}
 	vidRatios := []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"}
 	vidAdaptiveRatios := []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"}
 
@@ -61,6 +62,24 @@ func BuiltinCoreModels() []model.AiModelCatalogItem {
 			Enabled: true, SortOrder: 180,
 		},
 		{
+			ModelID: "gemini-nano-banana-3", DisplayName: "Nano Banana 3", Modality: "image", Vendor: "google", ScopeType: "global", PEEnabled: true,
+			Aliases: []string{"nano-banana-3"},
+			Spec:    map[string]any{"resolutions": []string{"1K", "2K", "4K"}, "defaultResolution": "2K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high"}, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 182,
+		},
+		{
+			ModelID: "gemini-nano-banana-3-2k", DisplayName: "Nano Banana 3 2K", Modality: "image", Vendor: "google", ScopeType: "global", PEEnabled: true,
+			Aliases: []string{"nano-banana-3-2k"},
+			Spec:    map[string]any{"resolutions": []string{"2K"}, "defaultResolution": "2K", "aspectRatios": imgRatios, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 183,
+		},
+		{
+			ModelID: "gemini-nano-banana-3-4k", DisplayName: "Nano Banana 3 4K", Modality: "image", Vendor: "google", ScopeType: "global", PEEnabled: true,
+			Aliases: []string{"nano-banana-3-4k"},
+			Spec:    map[string]any{"resolutions": []string{"4K"}, "defaultResolution": "4K", "aspectRatios": imgRatios, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 184,
+		},
+		{
 			ModelID: "gemini-nano-banana-2.1", DisplayName: "Nano Banana 2.1", Modality: "image", Vendor: "google", ScopeType: "global", PEEnabled: true,
 			Aliases: []string{"nano-banana-2.1", "nano-banana-2.1-preview"},
 			Spec:    map[string]any{"resolutions": []string{"1K", "2K", "4K"}, "defaultResolution": "2K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high"}, "peMode": "system_pe"},
@@ -82,10 +101,16 @@ func BuiltinCoreModels() []model.AiModelCatalogItem {
 			Enabled: true, SortOrder: 188,
 		},
 		{
-			ModelID: "minimax-h3-image", DisplayName: "MiniMax-H3-Image", Modality: "image", Vendor: "minimax", ScopeType: "global", PEEnabled: true,
+			ModelID: "minimax-h3-image", DisplayName: "MiniMax-H3-Image", Modality: "image", Vendor: "minimax", ScopeType: "global", RegionNote: "云卡自建 · 最多16图", PEEnabled: true,
 			Aliases: []string{"MiniMax-h3-image", "MiniMax-H3-Image", "MiniMaxAI/MiniMax-H3-Image"},
-			Spec:    map[string]any{"resolutions": []string{"1K", "2K"}, "defaultResolution": "2K", "aspectRatios": imgRatios, "peMode": "prompt_optimizer"},
+			Spec:    map[string]any{"resolutions": []string{"1K", "2K", "4K"}, "defaultResolution": "2K", "aspectRatios": cloudImgRatios, "maxRefs": 16, "peMode": "prompt_optimizer"},
 			Enabled: true, SortOrder: 190,
+		},
+		{
+			ModelID: "moss-image-sft", DisplayName: "MOSS-Image-SFT", Modality: "image", Vendor: "openmoss", ScopeType: "global", RegionNote: "云卡自建 · 精排编辑", PEEnabled: true,
+			Aliases: []string{"moss", "moss-image", "MOSS-Image-SFT"},
+			Spec:    map[string]any{"resolutions": []string{"1K", "2K", "4K"}, "defaultResolution": "2K", "aspectRatios": cloudImgRatios, "maxRefs": 4, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 192,
 		},
 		{
 			ModelID: "seedream-v5.5", DisplayName: "Seedream 5.5", Modality: "image", Vendor: "bytedance", ScopeType: "global", PEEnabled: true,
@@ -106,10 +131,16 @@ func BuiltinCoreModels() []model.AiModelCatalogItem {
 			Enabled: true, SortOrder: 205,
 		},
 		{
-			ModelID: "qwen-image-2.1-turbo", DisplayName: "Qwen-Image-2.1-Turbo", Modality: "image", Vendor: "alibaba", ScopeType: "global", RegionNote: "英伟达自建 · 8步极速", PEEnabled: true,
-			Aliases: []string{"Qwen/Qwen-Image-2.1-Turbo", "Qwen-Image-2.1-Turbo", "qwen-image-2-1-turbo"},
-			Spec:    map[string]any{"resolutions": []string{"1K", "2K"}, "defaultResolution": "1K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "standard", "high", "hd", "max"}, "defaultQuality": "standard", "supportsRgba": true, "peMode": "prompt_extend"},
+			ModelID: "qwen-image-2.1-turbo", DisplayName: "Qwen-Image-2.1-Turbo", Modality: "image", Vendor: "alibaba", ScopeType: "global", RegionNote: "云卡自建 · 4步极速", PEEnabled: true,
+			Aliases: []string{"Qwen/Qwen-Image-2.1-Turbo", "Qwen-Image-2.1-Turbo", "qwen-image-2-1-turbo", "qwen-image-2.1", "qwen21"},
+			Spec:    map[string]any{"resolutions": []string{"1K", "2K", "4K"}, "defaultResolution": "2K", "aspectRatios": cloudImgRatios, "qualities": []string{"low", "medium", "standard", "high", "hd", "max"}, "defaultQuality": "standard", "maxRefs": 4, "supportsRgba": true, "peMode": "prompt_extend"},
 			Enabled: true, SortOrder: 206,
+		},
+		{
+			ModelID: "flux.2-klein-4b", DisplayName: "FLUX.2-klein-4B", Modality: "image", Vendor: "flux", ScopeType: "global", RegionNote: "云卡自建 · 4步轻量化", PEEnabled: true,
+			Aliases: []string{"flux2-klein-4b", "flux-klein-4b", "FLUX.2-klein-4B"},
+			Spec:    map[string]any{"resolutions": []string{"1K", "2K", "4K"}, "defaultResolution": "2K", "aspectRatios": cloudImgRatios, "maxRefs": 4, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 207,
 		},
 
 		// ── 3. 视频生成模型（12 款）
@@ -288,7 +319,12 @@ func CanonicalizeModelInput(raw string, catalog []model.AiModelCatalogItem) (can
 		"vidu-q4":                          "viduq4-preview",
 		"viduq4":                           "viduq4-preview",
 		"vidu-q4-preview":                  "viduq4-preview",
+		"nano-banana-3":                    "gemini-nano-banana-3",
+		"nano-banana-3-2k":                 "gemini-nano-banana-3-2k",
+		"nano-banana-3-4k":                 "gemini-nano-banana-3-4k",
 		"nano-banana-2.1":                  "gemini-nano-banana-2.1",
+		"nano-banana-2.1-2k":               "gemini-nano-banana-2.1-2k",
+		"nano-banana-2.1-4k":               "gemini-nano-banana-2.1-4k",
 		"doubao-seedream-5-5":              "seedream-v5.5",
 		"doubao-seedream-5-5-261028":       "seedream-v5.5",
 		"seedream-v5-flash":                "doubao-seedream-5-0-flash-260915",
@@ -296,6 +332,12 @@ func CanonicalizeModelInput(raw string, catalog []model.AiModelCatalogItem) (can
 		"dola-seedream-5.0-flash":          "doubao-seedream-5-0-flash-260915",
 		"deepseek-v4.1-flash":              "deepseek-v4.1-flash-1017",
 		"magi2":                            "magi-2",
+		"moss":                             "moss-image-sft",
+		"moss-image":                       "moss-image-sft",
+		"qwen-image-2.1":                   "qwen-image-2.1-turbo",
+		"qwen21":                           "qwen-image-2.1-turbo",
+		"flux2-klein-4b":                   "flux.2-klein-4b",
+		"flux-klein-4b":                    "flux.2-klein-4b",
 		"speech-2.8-turbo":                 "speech-2.8-hd",
 		"speech-2.6-hd":                    "speech-2.8-hd",
 		"speech-02-hd":                     "speech-2.8-hd",

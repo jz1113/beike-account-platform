@@ -90,6 +90,11 @@ export function resolveModelVendor(modelId: string = '', rawProvider?: string): 
     return 'Sand AI';
   }
 
+  // 8.6 OpenMOSS (MOSS-Image-SFT)
+  if (m.includes('openmoss') || /\bmoss\b|moss-image/i.test(m)) {
+    return 'OpenMOSS';
+  }
+
   // 9. DeepSeek (深度求索)
   if (m.includes('deepseek')) {
     return 'DeepSeek';

@@ -23,7 +23,13 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { platformApi } from '@/services/manage/platform';
 import type {
   CloudGpuActiveBatch,
@@ -129,7 +135,10 @@ function logSourceLabel(source?: string): string {
 function ActiveBatchBanner({ batch }: { batch: CloudGpuActiveBatch }) {
   const stageMeta = batchStageLabel(batch.stage);
   const total = Math.max(0, Number(batch.stepTotal || 0));
-  const current = Math.max(0, Math.min(total || 999, Number(batch.stepCurrent || 0)));
+  const current = Math.max(
+    0,
+    Math.min(total || 999, Number(batch.stepCurrent || 0)),
+  );
   const stepPct = total > 0 ? Math.round((current / total) * 100) : 0;
 
   return (
@@ -260,7 +269,11 @@ export const CloudGpuLogsPanel: React.FC = () => {
           });
         }
       } catch (err) {
-        if (fullReload && mountedRef.current && reqSeq === requestSeqRef.current) {
+        if (
+          fullReload &&
+          mountedRef.current &&
+          reqSeq === requestSeqRef.current
+        ) {
           message.error(
             err instanceof Error ? err.message : '拉取云卡异步日志失败',
           );
@@ -328,11 +341,7 @@ export const CloudGpuLogsPanel: React.FC = () => {
             <Tag
               color={autoRefresh ? 'processing' : 'default'}
               icon={
-                autoRefresh ? (
-                  <PlayCircleOutlined />
-                ) : (
-                  <PauseCircleOutlined />
-                )
+                autoRefresh ? <PlayCircleOutlined /> : <PauseCircleOutlined />
               }
             >
               {autoRefresh ? '实时增量追踪中 (2.5s)' : '已暂停自动刷新'}
@@ -442,6 +451,32 @@ export const CloudGpuLogsPanel: React.FC = () => {
                     ? '异常'
                     : '在线空闲';
 
+              const rawStats = (node.stats || {}) as Record<string, unknown>;
+              const rawWorkers = Array.isArray(rawStats.workers)
+                ? (rawStats.workers as Array<Record<string, unknown>>)
+                : [];
+              const sortedWorkers = [...rawWorkers].sort((a, b) =>
+                String(a.name || a.url || '').localeCompare(
+                  String(b.name || b.url || ''),
+                ),
+              );
+              const totalWorkers =
+                typeof rawStats.totalWorkers === 'number'
+                  ? rawStats.totalWorkers
+                  : sortedWorkers.length;
+              const onlineWorkers =
+                typeof rawStats.onlineWorkers === 'number'
+                  ? rawStats.onlineWorkers
+                  : sortedWorkers.filter((w) => {
+                      const st = String(w.status || '').toLowerCase();
+                      return st === 'ok' || st === 'mock_ok';
+                    }).length;
+              const deployedModels = Array.isArray(rawStats.models)
+                ? rawStats.models
+                    .map((item) => String(item || '').trim())
+                    .filter(Boolean)
+                : [];
+
               return (
                 <Card
                   key={node.nodeId}
@@ -451,9 +486,20 @@ export const CloudGpuLogsPanel: React.FC = () => {
                 >
                   <Flex justify="space-between" align="center" wrap gap={10}>
                     <Space size={10} wrap>
-                      <Badge status={badgeStatus} text={<b>{node.nodeName}</b>} />
+                      <Badge
+                        status={badgeStatus}
+                        text={<b>{node.nodeName}</b>}
+                      />
                       {node.gpuName && <Tag color="blue">{node.gpuName}</Tag>}
                       <Tag variant="outlined">{badgeText}</Tag>
+                      {totalWorkers > 0 && (
+                        <Tag
+                          variant="outlined"
+                          color={onlineWorkers === 0 ? 'error' : 'cyan'}
+                        >
+                          集群 {onlineWorkers}/{totalWorkers} 卡在线
+                        </Tag>
+                      )}
                       {node.endpoint && (
                         <Text type="secondary" style={{ fontSize: 12 }}>
                           {node.endpoint}
@@ -472,7 +518,9 @@ export const CloudGpuLogsPanel: React.FC = () => {
                       {node.tempC > 0 && (
                         <Text type="secondary" style={{ fontSize: 12 }}>
                           {Math.round(node.tempC)}°C
-                          {node.powerW > 0 ? ` · ${Math.round(node.powerW)}W` : ''}
+                          {node.powerW > 0
+                            ? ` · ${Math.round(node.powerW)}W`
+                            : ''}
                         </Text>
                       )}
                       <Text type="secondary" style={{ fontSize: 12 }}>
@@ -499,6 +547,92 @@ export const CloudGpuLogsPanel: React.FC = () => {
                       style={{ flex: 1, minWidth: 180, marginBottom: 0 }}
                     />
                   </Flex>
+
+                  {(deployedModels.length > 0 || sortedWorkers.length > 0) && (
+                    <Flex vertical gap={6} style={{ marginTop: 10 }}>
+                      {deployedModels.length > 0 && (
+                        <Flex align="center" gap={6} wrap>
+                          <Text type="secondary" style={{ fontSize: 12 }}>
+                            已部署模型:
+                          </Text>
+                          {deployedModels.map((modelId) => (
+                            <Tag
+                              key={modelId}
+                              variant="outlined"
+                              style={{ marginInlineEnd: 0, fontSize: 11 }}
+                            >
+                              {modelId}
+                            </Tag>
+                          ))}
+                        </Flex>
+                      )}
+                      {sortedWorkers.length > 0 && (
+                        <Flex gap={8} wrap>
+                          {sortedWorkers.map((w, idx) => {
+                            const wLabel = String(
+                              w.name || w.url || `worker-${idx + 1}`,
+                            );
+                            const wStatus = String(
+                              w.status || '',
+                            ).toLowerCase();
+                            const wOnline =
+                              wStatus === 'ok' || wStatus === 'mock_ok';
+                            const wGpu = String(w.gpu || '').trim();
+                            const wLoaded = Array.isArray(w.loadedModels)
+                              ? w.loadedModels
+                                  .map((m) => String(m || '').trim())
+                                  .filter(Boolean)
+                              : [];
+                            const wUsed = Number(w.vramUsedMb || 0);
+                            const wTotal = Number(w.vramTotalMb || 0);
+                            return (
+                              <Tag
+                                key={wLabel}
+                                variant="outlined"
+                                color={wOnline ? 'default' : 'error'}
+                                style={{
+                                  marginInlineEnd: 0,
+                                  padding: '2px 8px',
+                                  fontSize: 11.5,
+                                }}
+                              >
+                                <Space size={6}>
+                                  <Badge
+                                    status={wOnline ? 'success' : 'error'}
+                                  />
+                                  <span>{wLabel}</span>
+                                  {wGpu && (
+                                    <Text
+                                      type="secondary"
+                                      style={{ fontSize: 11 }}
+                                    >
+                                      {wGpu}
+                                    </Text>
+                                  )}
+                                  {wLoaded.length > 0 && (
+                                    <Text
+                                      type="secondary"
+                                      style={{ fontSize: 11 }}
+                                    >
+                                      [{wLoaded.join(', ')}]
+                                    </Text>
+                                  )}
+                                  {wTotal > 0 && (
+                                    <Text
+                                      type="secondary"
+                                      style={{ fontSize: 11 }}
+                                    >
+                                      {formatGib(wUsed)}/{formatGib(wTotal)} GiB
+                                    </Text>
+                                  )}
+                                </Space>
+                              </Tag>
+                            );
+                          })}
+                        </Flex>
+                      )}
+                    </Flex>
+                  )}
 
                   {node.activeBatch && (
                     <ActiveBatchBanner batch={node.activeBatch} />
@@ -680,7 +814,13 @@ export const CloudGpuLogsPanel: React.FC = () => {
             }}
           >
             {logs.length === 0 ? (
-              <div style={{ color: '#64748b', padding: '24px 0', textAlign: 'center' }}>
+              <div
+                style={{
+                  color: '#64748b',
+                  padding: '24px 0',
+                  textAlign: 'center',
+                }}
+              >
                 暂无异步日志记录，等待云卡批次或清洗任务上报...
               </div>
             ) : (

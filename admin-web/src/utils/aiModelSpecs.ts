@@ -24,6 +24,7 @@ export const ASPECT_RATIO_LABELS: Record<string, string> = {
   '4:5': '4:5 竖版主图',
   '5:4': '5:4 横版主图',
   '21:9': '21:9 电影宽屏',
+  '9:21': '9:21 竖版超长',
   adaptive: '自适应参考图',
 };
 
@@ -112,6 +113,60 @@ const SEEDREAM_PIXEL_MAP: Record<string, Record<string, string>> = {
   },
 };
 
+const CLOUD_GPU_PIXEL_MAP: Record<string, Record<string, string>> = {
+  '1K': {
+    '1:1': '1024×1024',
+    '3:4': '960×1280',
+    '4:3': '1280×960',
+    '16:9': '1536×864',
+    '9:16': '864×1536',
+    '3:2': '1536×1024',
+    '2:3': '1024×1536',
+    '21:9': '1536×656',
+    '9:21': '656×1536',
+  },
+  '2K': {
+    '1:1': '2048×2048',
+    '3:4': '1536×2048',
+    '4:3': '2048×1536',
+    '16:9': '2048×1152',
+    '9:16': '1152×2048',
+    '3:2': '2304×1536',
+    '2:3': '1536×2304',
+    '21:9': '2560×1088',
+    '9:21': '1088×2560',
+  },
+  '4K': {
+    '1:1': '2880×2880',
+    '3:4': '2400×3200',
+    '4:3': '3200×2400',
+    '16:9': '3840×2160',
+    '9:16': '2160×3840',
+    '3:2': '3456×2304',
+    '2:3': '2304×3456',
+    '21:9': '3840×1648',
+    '9:21': '1648×3840',
+  },
+};
+
+function isCloudGpuSelfHostImageModel(modelId?: string): boolean {
+  const id = (modelId || '').trim().toLowerCase();
+  if (!id) return false;
+  const leaf = id.includes(':') ? id.slice(id.indexOf(':') + 1) : id;
+  return (
+    leaf === 'minimax-h3-image' ||
+    leaf === 'minimax-h3' ||
+    leaf === 'moss-image-sft' ||
+    leaf === 'moss-image' ||
+    leaf === 'qwen-image-2.1-turbo' ||
+    leaf === 'qwen-image-2.1' ||
+    leaf === 'qwen21' ||
+    leaf === 'flux.2-klein-4b' ||
+    leaf === 'flux2-klein-4b' ||
+    leaf === 'flux.2-klein'
+  );
+}
+
 function asStringArray(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   return raw.map((v) => String(v || '').trim()).filter(Boolean);
@@ -135,7 +190,7 @@ export function getModelSupportedResolutions(
   }
   if (model.modality === 'image') {
     if (id.includes('seedream')) return ['1K', '2K'];
-    if (id === 'minimax-h3-image') return ['1K', '2K'];
+    if (isCloudGpuSelfHostImageModel(id)) return ['1K', '2K', '4K'];
     return ['1K', '2K', '4K'];
   }
   if (model.modality === 'video') {
@@ -234,6 +289,10 @@ export function resolveImagePixelPreview(
   const id = (modelId || '').toLowerCase();
   const res = (resolution || '2K').toUpperCase();
   const ar = aspectRatio || '3:4';
+  if (isCloudGpuSelfHostImageModel(id)) {
+    const tier = CLOUD_GPU_PIXEL_MAP[res] || CLOUD_GPU_PIXEL_MAP['2K'];
+    return tier[ar] || tier['3:4'] || '1536×2048';
+  }
   if (id.includes('gpt-image')) {
     const tier = GPT_IMAGE_PIXEL_MAP[res] || GPT_IMAGE_PIXEL_MAP['4K'];
     return tier[ar] || tier['3:4'] || '2400×3200';

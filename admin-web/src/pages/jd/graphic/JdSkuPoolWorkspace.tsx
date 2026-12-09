@@ -104,6 +104,12 @@ export function getCollectFlow(sku: JdSkuPoolItem): {
   ) {
     return { label: '无匹配 待回捞', tone: 'orange' };
   }
+  if (
+    (sku.collectStatus === 'success' || sku.collectStatus === 'manual') &&
+    sku.multiview?.status === 'failed'
+  ) {
+    return { label: '多视图失败 待回捞', tone: 'red' };
+  }
   if (sku.collectStatus === 'success') {
     const filterStatus = (sku.imageFilter?.status || '').trim().toLowerCase();
     if (filterStatus === 'ai_filtered' || filterStatus === 'manual_verified') {
@@ -469,7 +475,15 @@ export const JdSkuPoolWorkspace: React.FC = () => {
       refetchFilterJob(),
     ]);
     if (receipt.created + receipt.updated > 0) {
-      message.success('导入成功，系统已在后台自动排队采集商详并智能筛图');
+      const enqueued = receipt.autoProduceEnqueued || 0;
+      const slotsTip = receipt.totalSlots
+        ? `（共 ${receipt.totalSlots} 个缺口槽位）`
+        : '';
+      message.success(
+        enqueued > 0
+          ? `导入成功${slotsTip}，已自动将 ${enqueued} 个就绪 SKU 排入后台补齐生成，其余待采品正自动采集筛图`
+          : `导入成功${slotsTip}，系统已在后台自动排队采集商详并按每品缺口条数智能筛图生成`,
+      );
     }
   };
 
@@ -531,7 +545,10 @@ export const JdSkuPoolWorkspace: React.FC = () => {
       preloadJdSkuImages(targetItem, { includeFull: false, priority: 'low' });
     }
     const qs = new URLSearchParams({ id: String(skuId) });
-    if (targetItem?.imageFilter?.status === 'manual_salvage') {
+    if (
+      targetItem?.imageFilter?.status === 'manual_salvage' ||
+      targetItem?.multiview?.status === 'failed'
+    ) {
       qs.set('from', 'salvage');
       if (dateRange[0]) qs.set('startDate', dateRange[0]);
       if (dateRange[1]) qs.set('endDate', dateRange[1]);
@@ -1246,7 +1263,9 @@ export const JdSkuPoolWorkspace: React.FC = () => {
                             >
                               {r.imageFilter?.status === 'manual_salvage'
                                 ? '挑图回捞'
-                                : '采集画廊'}
+                                : r.multiview?.status === 'failed'
+                                  ? '多视图回捞'
+                                  : '采集画廊'}
                             </a>
                             <a
                               style={{ whiteSpace: 'nowrap' }}

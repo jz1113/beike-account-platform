@@ -60,8 +60,16 @@ func SubmitVideoGeneration(ctx context.Context, st *store.Store, req VideoInvoke
 	if err != nil {
 		return nil, err
 	}
-	candidates := MatchSitesForModelWithPrefs(sites, canonical, aliases, req.SiteID, modelPreferredSiteIDs)
+	rctx := ResolveRouteContextForProject(st, req.ProjectKey)
+	matchCtx := rctx
+	if req.StrictSelfHost {
+		matchCtx.TokenIsolationMode = ""
+	}
+	candidates := MatchSitesForModelWithContext(sites, canonical, aliases, req.SiteID, modelPreferredSiteIDs, matchCtx)
 	if len(candidates) == 0 {
+		if rctx.ProjectKey != "" && rctx.TokenIsolationMode == TokenIsolationStrict && !req.StrictSelfHost {
+			return nil, fmt.Errorf("项目「%s」已开启严格令牌隔离，未找到绑定该项目且支持视频模型「%s」的专属分组令牌，请在「渠道与密钥」配置对应分组令牌并授权该项目", rctx.ProjectKey, canonical)
+		}
 		return nil, fmt.Errorf("未找到支持视频模型「%s」的已启用站点，请先配置对应中国站或聚合站 Key", canonical)
 	}
 	if req.StrictSelfHost {
@@ -89,7 +97,7 @@ func SubmitVideoGeneration(ctx context.Context, st *store.Store, req VideoInvoke
 	if modelMeta != nil && !modelMeta.PEEnabled {
 		peEnabled = false
 	}
-	finalPrompt, peMode := EnhanceMediaPrompt(ctx, sites, "video", canonical, req.Prompt, ratio, duration, peEnabled)
+	finalPrompt, peMode := EnhanceMediaPromptWithContext(ctx, sites, "video", canonical, req.Prompt, ratio, duration, peEnabled, rctx)
 
 	scopeType := req.ScopeType
 	if scopeType == "" {
@@ -103,6 +111,7 @@ func SubmitVideoGeneration(ctx context.Context, st *store.Store, req VideoInvoke
 
 	var lastErr error
 	var lastRaw string
+	lastSite := candidates[0]
 
 	for _, site := range candidates {
 		if ctx.Err() != nil {
@@ -111,6 +120,7 @@ func SubmitVideoGeneration(ctx context.Context, st *store.Store, req VideoInvoke
 			}
 			break
 		}
+		lastSite = site
 		proto := ResolveProtocol(site)
 		wireModel := ResolveWireModel(site, canonical)
 		root := normalizeRootURL(site.BaseURL)
@@ -196,7 +206,7 @@ func SubmitVideoGeneration(ctx context.Context, st *store.Store, req VideoInvoke
 				_ = st.InsertPullLog(model.PullLog{
 					Direction:  "outbound",
 					ScopeType:  scopeType,
-					Channel:    "外部模型-" + site.Name,
+					Channel:    FormatSiteChannelLabel(site),
 					Endpoint:   acceptedURL,
 					ModelName:  canonical,
 					TaskID:     taskID,
@@ -269,6 +279,9 @@ func SubmitVideoGeneration(ctx context.Context, st *store.Store, req VideoInvoke
 		ScopeType:    scopeType,
 		ProjectKey:   req.ProjectKey,
 		ModelID:      canonical,
+		SiteID:       lastSite.ID,
+		SiteName:     lastSite.Name,
+		SiteBaseURL:  lastSite.BaseURL,
 		Status:       "FAILED",
 		Progress:     "0%",
 		PEEnabled:    peEnabled,

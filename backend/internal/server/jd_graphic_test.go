@@ -1611,7 +1611,7 @@ func TestJdGraphicFourModelSlotsAndBackendLock(t *testing.T) {
 
 		var content string
 		switch {
-		case strings.Contains(sysText, "商品图精准质检专家"):
+		case strings.Contains(sysText, "商品图精准质检专家") || strings.Contains(sysText, "京东商品池智能筛图技能"):
 			content = `{"summary":"保留黑色款图1，剔除图2","items":[{"index":1,"keep":true,"role":"primary","reason":"黑色款正视图"},{"index":2,"keep":false,"reason":"杂图"}]}`
 		case strings.Contains(sysText, "视觉分镜提示词专家"):
 			content = `{"imagePrompts":["3:4竖图，黑色降噪耳机极简桌面实拍，四周留白10%","3:4竖图，黑色耳机耳罩细节特写"]}`
@@ -2397,4 +2397,156 @@ func TestJdContentItemsPrewarmWarmsAllMediaThumbCache(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+func TestJdSkuImportShortfallColumnsAndAutoEnqueue(t *testing.T) {
+	srv, st := newWorkOrderTestServer(t)
+	lead := newJdLeadUser(t, st)
+	srv.jdAutoProduceOnce.Do(func() {
+		srv.jdAutoProduceGraphic = make(chan jdAutoProduceReq, 16)
+		srv.jdAutoProduceVideo = make(chan jdAutoProduceReq, 16)
+		srv.jdAutoProduceActive.Store(true)
+	})
+
+	// 1. 含上限(5)+主图数量(8)+还缺(3条/2.0/缺4篇/0条) 的多表头分配表，以及目标-已产差额表与非标准列序表
+	rawShortfall := "商品一级分类名称\t商品二级分类名称\t商品三级分类名称\t商品sku编号\tSku名称\t最大上限\t主图数量\t还缺条数\n" +
+		"运动户外\t运动服饰\t羽绒服\t100011110001\t羽绒服A\t5\t8\t3条\n" +
+		"运动户外\t运动服饰\t冲锋衣\t100011110002\t冲锋衣B\t5\t6\t2.0\n" +
+		"运动户外\t运动鞋\t跑步鞋\t100011110003\t跑步鞋C\t5\t9\t缺4篇\n" +
+		"运动户外\t运动鞋\t篮球鞋\t100011110004\t满额跳过品D\t5\t7\t0条\n"
+
+	dryRec, dryReply := callAs(t, srv.handleImportJdSkus, lead, http.MethodPost, "/api/jd/graphic/skus/import?dryRun=1&assignDate=2026-12-09", map[string]any{
+		"rawText": rawShortfall,
+		"dryRun":  true,
+	}, nil)
+	if dryRec.Code != http.StatusOK {
+		t.Fatalf("缺口表干跑失败: %d %s", dryRec.Code, dryReply.ErrorMessage)
+	}
+	dryBytes, _ := json.Marshal(dryReply.Data)
+	var dryOut struct {
+		TotalRows            int `json:"totalRows"`
+		TotalSlots           int `json:"totalSlots"`
+		ZeroShortfallSkipped int `json:"zeroShortfallSkipped"`
+	}
+	_ = json.Unmarshal(dryBytes, &dryOut)
+	if dryOut.TotalRows != 3 || dryOut.TotalSlots != 9 || dryOut.ZeroShortfallSkipped != 1 {
+		t.Fatalf("缺口表干跑统计不符合预期: %+v raw=%s", dryOut, string(dryBytes))
+	}
+
+	impRec, impReply := callAs(t, srv.handleImportJdSkus, lead, http.MethodPost, "/api/jd/graphic/skus/import?assignDate=2026-12-09", map[string]any{
+		"rawText": rawShortfall,
+	}, nil)
+	if impRec.Code != http.StatusOK {
+		t.Fatalf("缺口表入库失败: %d %s", impRec.Code, impReply.ErrorMessage)
+	}
+
+	// 2. 测试「目标篇数 + 已产出篇数」自动算差额（5-2=3，5-5=0跳过）与非标准列序（贝壳英文 4 列 + 3 列缺少条数）
+	rawDiffAndCustom := "商品sku编号\tSku名称\t目标篇数\t已产出篇数\n" +
+		"100022220001\t瑜伽裤E\t5\t2\n" +
+		"100022220002\t瑜伽垫F\t5\t5\n"
+	diffRec, diffReply := callAs(t, srv.handleImportJdSkus, lead, http.MethodPost, "/api/jd/graphic/skus/import?assignDate=2026-12-09", map[string]any{
+		"rawText": diffAndTrim(rawDiffAndCustom),
+	}, nil)
+	if diffRec.Code != http.StatusOK {
+		t.Fatalf("目标-已产差额表入库失败: %d %s", diffRec.Code, diffReply.ErrorMessage)
+	}
+	diffBytes, _ := json.Marshal(diffReply.Data)
+	var diffOut struct {
+		Created              int `json:"created"`
+		TotalSlots           int `json:"totalSlots"`
+		ZeroShortfallSkipped int `json:"zeroShortfallSkipped"`
+	}
+	_ = json.Unmarshal(diffBytes, &diffOut)
+	if diffOut.Created != 1 || diffOut.TotalSlots != 3 || diffOut.ZeroShortfallSkipped != 1 {
+		t.Fatalf("目标-已产差额表统计异常: %+v raw=%s", diffOut, string(diffBytes))
+	}
+
+	// 贝壳英文 4 列不串列
+	rawBeike := "sku_name\titem_first_cate_name\titem_second_cate_name\tsku_id\n" +
+		"三合一冲锋衣G\t运动户外\t户外服饰\t100033330001\n"
+	beikeRec, beikeReply := callAs(t, srv.handleImportJdSkus, lead, http.MethodPost, "/api/jd/graphic/skus/import?assignDate=2026-12-09&defaultMaxCount=2", map[string]any{
+		"rawText": rawBeike,
+	}, nil)
+	if beikeRec.Code != http.StatusOK {
+		t.Fatalf("贝壳英文4列导入失败: %d %s", beikeRec.Code, beikeReply.ErrorMessage)
+	}
+
+	// 3. 验证已采集就绪且已有 1 篇非驳回产出的 SKU 二次导入「缺口=2」时自动累加为 3 并入队自动补产
+	skuPoolID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		BizType:       "graphic",
+		SkuID:         "100044440001",
+		SkuName:       "存量二次补缺口冲锋衣",
+		CatL1:         "运动户外",
+		CatL2:         "户外服饰",
+		AssignDate:    "2026-12-09",
+		MaxCount:      1,
+		CollectStatus: "success",
+		CoverURL:      "https://img14.360buyimg.com/n1/s800x800_jfs/t1/shortfall_ready.jpg",
+		MainImages:    []string{"https://img14.360buyimg.com/n1/s800x800_jfs/t1/shortfall_ready.jpg"},
+		ImageFilter:   &model.JdSkuImageFilter{Status: "ai_filtered"},
+		OrgID:         lead.OrgID,
+		OrgName:       lead.OrgName,
+	})
+	if err != nil {
+		t.Fatalf("创建存量 SKU 失败: %v", err)
+	}
+	if _, err := st.SaveJdContent(model.JdContentItem{
+		BizType:     "graphic",
+		SkuPoolID:   skuPoolID,
+		SkuID:       "100044440001",
+		AssignDate:  "2026-12-09",
+		SlotIndex:   1,
+		Title:       "首篇已产出种草图",
+		AuditStatus: "approved",
+		OrgID:       lead.OrgID,
+		OrgName:     lead.OrgName,
+	}); err != nil {
+		t.Fatalf("保存首篇成片失败: %v", err)
+	}
+
+	reImpText := "商品sku编号\tSku名称\t缺口\n100044440001\t存量二次补缺口冲锋衣\t2\n"
+	reRec, reReply := callAs(t, srv.handleImportJdSkus, lead, http.MethodPost, "/api/jd/graphic/skus/import?assignDate=2026-12-09", map[string]any{
+		"rawText": reImpText,
+	}, nil)
+	if reRec.Code != http.StatusOK {
+		t.Fatalf("存量二次补缺口导入失败: %d %s", reRec.Code, reReply.ErrorMessage)
+	}
+	reBytes, _ := json.Marshal(reReply.Data)
+	var reOut struct {
+		Updated             int `json:"updated"`
+		TotalSlots          int `json:"totalSlots"`
+		AutoProduceEnqueued int `json:"autoProduceEnqueued"`
+	}
+	_ = json.Unmarshal(reBytes, &reOut)
+	if reOut.Updated != 1 || reOut.TotalSlots != 3 || reOut.AutoProduceEnqueued != 1 {
+		t.Fatalf("存量二次补缺口应累加至 3 条并入队自动补产，实际: %+v raw=%s", reOut, string(reBytes))
+	}
+
+	list, _ := st.ListJdSkuPoolRange(lead.OrgID, "2026-12-09", "", "", "", "", "", "", "", "", "", 0)
+	bySku := make(map[string]model.JdSkuPoolItem, len(list))
+	for _, it := range list {
+		bySku[it.SkuID] = it
+	}
+	if bySku["100011110001"].MaxCount != 3 || bySku["100011110002"].MaxCount != 2 || bySku["100011110003"].MaxCount != 4 {
+		t.Fatalf("缺口条数未按表格实际缺口入库: A=%d B=%d C=%d", bySku["100011110001"].MaxCount, bySku["100011110002"].MaxCount, bySku["100011110003"].MaxCount)
+	}
+	if _, hasZero := bySku["100011110004"]; hasZero {
+		t.Fatalf("显式缺 0 条的商品不应入库")
+	}
+	if bySku["100022220001"].MaxCount != 3 {
+		t.Fatalf("目标5-已产2 应入库为 3 条，实际 %d", bySku["100022220001"].MaxCount)
+	}
+	if itBeike := bySku["100033330001"]; itBeike.SkuName != "三合一冲锋衣G" || itBeike.CatL1 != "运动户外" || itBeike.CatL2 != "户外服饰" || itBeike.MaxCount != 2 {
+		t.Fatalf("贝壳英文 4 列映射或 defaultMaxCount 异常: %+v", itBeike)
+	}
+	if bySku["100044440001"].MaxCount != 3 {
+		t.Fatalf("存量已有 1 篇再导缺口 2 应更新 MaxCount=3，实际 %d", bySku["100044440001"].MaxCount)
+	}
+	if got := len(srv.jdAutoProduceGraphic); got != 1 {
+		t.Fatalf("期望自动入队 1 条就绪 SKU 补产，实际入队 %d", got)
+	}
+}
+
+func diffAndTrim(s string) string {
+	return strings.TrimSpace(s)
 }

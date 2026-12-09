@@ -33,13 +33,20 @@ type ImageInvokeRequest struct {
 	Resolution        string         `json:"resolution"`
 	Size              string         `json:"size"`
 	Quality           string         `json:"quality"`
+	N                 int            `json:"n,omitempty"`
+	OutputFormat      string         `json:"outputFormat,omitempty"`
 	Refs              []string       `json:"refs"`
+	Mask              string         `json:"mask,omitempty"`
+	NegativePrompt    string         `json:"negativePrompt,omitempty"`
+	GuidanceScale     *float64       `json:"guidanceScale,omitempty"`
+	NumInferenceSteps *int           `json:"numInferenceSteps,omitempty"`
 	Lora              string         `json:"lora"`
 	LoraScale         *float64       `json:"loraScale"`
 	Seed              *int64         `json:"seed"`
 	MinGenerationArea *int           `json:"minGenerationArea"`
 	TaskType          string         `json:"taskType"`
 	Async             *bool          `json:"async"`
+	Webhook           string         `json:"webhook,omitempty"`
 	SiteID            int64          `json:"siteId"`
 	ExcludeSiteIDs    []int64        `json:"excludeSiteIds,omitempty"`
 	StrictSelfHost    bool           `json:"strictSelfHost,omitempty"`
@@ -71,8 +78,17 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 	if err != nil {
 		return nil, err
 	}
-	candidates := MatchSitesForModelWithPrefs(sites, canonical, aliases, req.SiteID, modelPreferredSiteIDs)
+	rctx := ResolveRouteContextForProject(st, req.ProjectKey)
+	matchCtx := rctx
+	if req.StrictSelfHost {
+		// 严格自建算力直调允许使用未绑项目标签的自建云卡节点
+		matchCtx.TokenIsolationMode = ""
+	}
+	candidates := MatchSitesForModelWithContext(sites, canonical, aliases, req.SiteID, modelPreferredSiteIDs, matchCtx)
 	if len(candidates) == 0 {
+		if rctx.ProjectKey != "" && rctx.TokenIsolationMode == TokenIsolationStrict && !req.StrictSelfHost {
+			return nil, fmt.Errorf("项目「%s」已开启严格令牌隔离，未找到绑定该项目且支持绘图模型「%s」的专属分组令牌，请在「渠道与密钥」配置对应分组令牌并授权该项目", rctx.ProjectKey, canonical)
+		}
 		return nil, fmt.Errorf("未找到支持绘图模型「%s」的已启用站点", canonical)
 	}
 	if req.StrictSelfHost {
@@ -121,7 +137,7 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 	if strings.TrimSpace(req.Lora) != "" || HasImageIndexMention(req.Prompt) {
 		peEnabled = false
 	}
-	finalPrompt, peMode := EnhanceMediaPrompt(ctx, sites, "image", canonical, req.Prompt, aspect, 0, peEnabled)
+	finalPrompt, peMode := EnhanceMediaPromptWithContext(ctx, sites, "image", canonical, req.Prompt, aspect, 0, peEnabled, rctx)
 
 	scopeType := req.ScopeType
 	if scopeType == "" {
@@ -133,6 +149,7 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 	var lastErr error
 	var firstTransientErr error
 	var lastRaw string
+	lastSite := candidates[0]
 
 	for _, site := range candidates {
 		if ctx.Err() != nil {
@@ -141,6 +158,7 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 			}
 			break
 		}
+		lastSite = site
 		proto := ResolveProtocol(site)
 		wireModel := ResolveWireModel(site, canonical)
 		root := normalizeRootURL(site.BaseURL)
@@ -211,7 +229,7 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 			_ = st.InsertPullLog(model.PullLog{
 				Direction:  "outbound",
 				ScopeType:  scopeType,
-				Channel:    "外部模型-" + site.Name,
+				Channel:    FormatSiteChannelLabel(site),
 				Endpoint:   acceptedURL,
 				ModelName:  canonical,
 				TaskID:     taskID,
@@ -363,7 +381,7 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 		_ = st.InsertPullLog(model.PullLog{
 			Direction:  "outbound",
 			ScopeType:  scopeType,
-			Channel:    "外部模型-" + site.Name,
+			Channel:    FormatSiteChannelLabel(site),
 			Endpoint:   acceptedURL,
 			ModelName:  canonical,
 			TaskID:     taskID,
@@ -391,6 +409,9 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 		ScopeType:    scopeType,
 		ProjectKey:   req.ProjectKey,
 		ModelID:      canonical,
+		SiteID:       lastSite.ID,
+		SiteName:     lastSite.Name,
+		SiteBaseURL:  lastSite.BaseURL,
 		Status:       "FAILED",
 		Progress:     "0%",
 		PEEnabled:    peEnabled,
@@ -505,12 +526,22 @@ func buildImageRequestPlan(
 		case resTier == "":
 			resTier = "2K"
 		}
-		if isComflyHost(site.BaseURL) && strings.EqualFold(wireModel, "gemini-nano-banana-2.1") {
-			switch resTier {
-			case "4K":
-				wireModel = "gemini-nano-banana-2.1-4k"
-			case "2K":
-				wireModel = "gemini-nano-banana-2.1-2k"
+		if isComflyHost(site.BaseURL) {
+			switch {
+			case strings.EqualFold(wireModel, "gemini-nano-banana-3"):
+				switch resTier {
+				case "4K":
+					wireModel = "gemini-nano-banana-3-4k"
+				case "2K":
+					wireModel = "gemini-nano-banana-3-2k"
+				}
+			case strings.EqualFold(wireModel, "gemini-nano-banana-2.1"):
+				switch resTier {
+				case "4K":
+					wireModel = "gemini-nano-banana-2.1-4k"
+				case "2K":
+					wireModel = "gemini-nano-banana-2.1-2k"
+				}
 			}
 		}
 		if customSz, ok := normalizeCustomImageSize(reqSize, 0); ok {

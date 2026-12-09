@@ -9,6 +9,7 @@ import {
 } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAccess } from '@umijs/max';
+import type { MenuProps } from 'antd';
 import {
   App,
   Button,
@@ -23,7 +24,6 @@ import {
   Typography,
   Upload,
 } from 'antd';
-import type { MenuProps } from 'antd';
 import { useCallback, useState } from 'react';
 import { jdApi } from '@/services/manage/jd';
 import { JdAuditFeedbackLogDrawer } from './JdAuditFeedbackLogDrawer';

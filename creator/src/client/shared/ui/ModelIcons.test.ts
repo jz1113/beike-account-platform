@@ -38,6 +38,9 @@ describe('ModelIcons getModelLogoPath', () => {
     expect(getModelLogoPath('groq')).toBe('/logo/groq.svg');
     expect(getModelLogoPath('cohere-command-r')).toBe('/logo/cohere.svg');
     expect(getModelLogoPath('comfly-gateway')).toBe('/logo/comfly.svg');
+    expect(getModelLogoPath('openmoss')).toBe('/logo/openmoss.svg');
+    expect(getModelLogoPath('moss-image-sft')).toBe('/logo/openmoss.svg');
+    expect(getModelLogoPath('moss-image')).toBe('/logo/openmoss.svg');
   });
 });
 
@@ -46,7 +49,7 @@ const vendorLogos = {
   alibaba: ['qwen'], midjourney: ['midjourney'], bfl: ['flux'], kuaishou: ['kling'],
   xai: ['grok'], minimax: ['minimax'], anthropic: ['claude'], deepseek: ['deepseek'],
   moonshot: ['kimi', 'moonshot'], vidu: ['vidu'], zhipu: ['zhipu'], xiaomi: ['xiaomi'],
-  meta: ['meta'], sandai: ['sandai'],
+  meta: ['meta'], sandai: ['sandai'], openmoss: ['openmoss'],
 };
 describe('catalog model logos', () => {
   it.each(APPROVED_MODELS)('$id matches its declared vendor and has light/dark assets', model => {

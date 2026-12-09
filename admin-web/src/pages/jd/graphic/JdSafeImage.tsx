@@ -392,7 +392,10 @@ export function supportsJdThumbProxy(rawUrl?: string): boolean {
       return true;
     }
     const isVolcTosOrigin =
-      host === 'volces.com' || host.endsWith('.volces.com');
+      host === 'volces.com' ||
+      host.endsWith('.volces.com') ||
+      host === 'volccdn.com' ||
+      host.endsWith('.volccdn.com');
     const isRasterImg = /\.(?:jpe?g|png|webp)$/i.test(parsed.pathname);
     return isVolcTosOrigin && isRasterImg;
   } catch {

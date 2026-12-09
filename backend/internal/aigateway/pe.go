@@ -51,6 +51,11 @@ func EnhanceChatMessages(messages []map[string]any, peEnabled bool) ([]map[strin
 
 // EnhanceMediaPrompt 为绘图与视频生成执行全局 PE（优先调轻量多模态网关扩写，失败则回退结构化 PE 模板）
 func EnhanceMediaPrompt(ctx context.Context, sites []model.AiProviderSite, modality, modelID, rawPrompt string, aspectRatio string, duration int, peEnabled bool) (finalPrompt string, peMode string) {
+	return EnhanceMediaPromptWithContext(ctx, sites, modality, modelID, rawPrompt, aspectRatio, duration, peEnabled, RouteMatchContext{})
+}
+
+// EnhanceMediaPromptWithContext 按项目隔离与分组上下文为绘图/视频生成执行网关 PE（严禁偷跑其他项目或混合令牌）
+func EnhanceMediaPromptWithContext(ctx context.Context, sites []model.AiProviderSite, modality, modelID, rawPrompt string, aspectRatio string, duration int, peEnabled bool, rctx RouteMatchContext) (finalPrompt string, peMode string) {
 	trimmed := strings.TrimSpace(rawPrompt)
 	if !peEnabled || trimmed == "" {
 		return trimmed, "disabled"
@@ -65,11 +70,8 @@ func EnhanceMediaPrompt(ctx context.Context, sites []model.AiProviderSite, modal
 	// 尝试调用当前可用多模态极速模型做网关级 PE 扩写（10s 超时，绝不阻塞主流程）
 	peSys := buildMediaPESystemPrompt(modality, modelID, aspectRatio, duration)
 	peModelOrder := []string{"glm-5.3-flash", "deepseek-v4.1-flash-1017"}
-	if modality == "image" {
-		peModelOrder = []string{"gemini-4-argon", "glm-5.3-flash"}
-	}
 	for _, candidateModel := range peModelOrder {
-		matched := MatchSitesForModel(sites, candidateModel, nil, 0)
+		matched := MatchSitesForModelWithContext(sites, candidateModel, nil, 0, nil, rctx)
 		if len(matched) == 0 {
 			continue
 		}

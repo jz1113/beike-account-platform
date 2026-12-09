@@ -58,6 +58,8 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 	go s.runDailyReportWorker(ctx)
 	s.MaybeAutoStartJdCollectJob(ctx)
 	s.StartJdImagePrewarmer(ctx)
+	s.recoverStuckJdMultiviewsOnStartup()
+	go s.backfillFailedJdMultiviewPreviewsOnStartup()
 	s.StartJdAutoProduceWorker(ctx)
 	s.StartJdStorageMaintenanceLoop(ctx)
 }
@@ -98,6 +100,14 @@ func (s *Server) handleSaveAiSite(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := ValidateSafeExternalEndpoint(site.BaseURL, !isProductionEnv()); err != nil {
 		writeErr(w, http.StatusBadRequest, "站点 Base URL 安全校验失败: "+err.Error())
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(site.ScopeType), "project") && len(site.ProjectKeys) == 0 {
+		writeErr(w, http.StatusBadRequest, "指定项目专享渠道请至少勾选一个关联项目")
+		return
+	}
+	if site.LockModels && len(site.SupportedModels) == 0 && len(site.ModelMapping) == 0 {
+		writeErr(w, http.StatusBadRequest, "开启分组模型白名单锁定时，请至少指定一个该分组支持的模型")
 		return
 	}
 	id, err := s.store.SaveAiProviderSite(site)
@@ -152,13 +162,23 @@ func (s *Server) handleProbeAiSite(w http.ResponseWriter, r *http.Request) {
 	status, msg, discovered := aigateway.ProbeSite(r.Context(), *site)
 	catalog, _ := s.store.ListAiModels()
 	filtered, matchedMsg := aigateway.FilterDiscoveredModelsForCatalog(discovered, catalog)
-	if status == "ok" && matchedMsg != "" && len(discovered) > 0 && proto != "minimax_h3" && proto != "sandai_cn" {
-		msg = fmt.Sprintf("连通正常，上游返回 %d 个模型（已收敛匹配平台 %d/%d 个标准模型）", len(discovered), len(filtered), len(catalog))
-	}
-	persistedModels := filtered
-	if proto == "minimax_h3" && status == "ok" {
-		existingValid, _ := aigateway.FilterDiscoveredModelsForCatalog(site.SupportedModels, catalog)
-		persistedModels = aigateway.MergeUniqueModelIDs(existingValid, filtered)
+	isGroupOrProjectLocked := site.LockModels || strings.TrimSpace(site.GroupName) != "" || strings.EqualFold(strings.TrimSpace(site.ScopeType), "project")
+	var persistedModels []string
+	if isGroupOrProjectLocked && len(site.SupportedModels) > 0 {
+		// 分组锁或项目专享站点保留人工配置的白名单，仅更新探活状态不覆盖模型集合
+		persistedModels = nil
+		if status == "ok" && proto != "minimax_h3" && proto != "sandai_cn" {
+			msg = fmt.Sprintf("连通正常（已锁定分组白名单 %d 个模型，探测可见 %d 个）", len(site.SupportedModels), len(discovered))
+		}
+	} else {
+		if status == "ok" && matchedMsg != "" && len(discovered) > 0 && proto != "minimax_h3" && proto != "sandai_cn" {
+			msg = fmt.Sprintf("连通正常，上游返回 %d 个模型（已收敛匹配平台 %d/%d 个标准模型）", len(discovered), len(filtered), len(catalog))
+		}
+		persistedModels = filtered
+		if proto == "minimax_h3" && status == "ok" {
+			existingValid, _ := aigateway.FilterDiscoveredModelsForCatalog(site.SupportedModels, catalog)
+			persistedModels = aigateway.MergeUniqueModelIDs(existingValid, filtered)
+		}
 	}
 	_ = s.store.UpdateAiSiteCheck(site.ID, status, msg, persistedModels)
 	_ = aigateway.CalibrateProviderSites(s.store)
@@ -274,7 +294,13 @@ type techAiInvokeReq struct {
 	AspectRatio       string           `json:"aspectRatio"`
 	Size              string           `json:"size"`
 	Quality           string           `json:"quality"`
+	N                 int              `json:"n"`
+	OutputFormat      string           `json:"outputFormat"`
 	Refs              []string         `json:"refs"`
+	Mask              string           `json:"mask"`
+	NegativePrompt    string           `json:"negativePrompt"`
+	GuidanceScale     *float64         `json:"guidanceScale"`
+	NumInferenceSteps *int             `json:"numInferenceSteps"`
 	Lora              string           `json:"lora"`
 	LoraScale         *float64         `json:"loraScale"`
 	MinGenerationArea *int             `json:"minGenerationArea"`
@@ -288,6 +314,7 @@ type techAiInvokeReq struct {
 	Audios            []string         `json:"audios"`
 	Seed              *int64           `json:"seed"`
 	Async             *bool            `json:"async"`
+	Webhook           string           `json:"webhook"`
 	DisablePE         bool             `json:"disablePe"`
 	Extra             map[string]any   `json:"extra,omitempty"`
 	SiteID            int64            `json:"siteId"`
@@ -349,8 +376,14 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 	switch modality {
 	case "multimodal", "chat":
 		modelID := strings.TrimSpace(req.Model)
-		if modelID == "" && projectCfg != nil {
-			modelID = strings.TrimSpace(projectCfg.AiConfig.ChatModel)
+		siteID := req.SiteID
+		if projectCfg != nil {
+			if modelID == "" {
+				modelID = strings.TrimSpace(projectCfg.AiConfig.ChatModel)
+			}
+			if siteID == 0 {
+				siteID = projectCfg.AiConfig.ChatSiteID
+			}
 		}
 		res, err := aigateway.InvokeMultimodalChat(r.Context(), s.store, aigateway.ChatInvokeRequest{
 			Model:        modelID,
@@ -358,7 +391,7 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 			SystemPrompt: req.SystemPrompt,
 			Images:       req.Images,
 			Messages:     req.Messages,
-			SiteID:       req.SiteID,
+			SiteID:       siteID,
 			ScopeType:    req.ScopeType,
 			ProjectKey:   req.ProjectKey,
 			DisablePE:    req.DisablePE,
@@ -377,9 +410,13 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 		aspectRatio := strings.TrimSpace(req.AspectRatio)
 		size := strings.TrimSpace(req.Size)
 		quality := strings.TrimSpace(req.Quality)
+		siteID := req.SiteID
 		if projectCfg != nil {
 			if modelID == "" {
 				modelID = strings.TrimSpace(projectCfg.AiConfig.ImageModel)
+			}
+			if siteID == 0 {
+				siteID = projectCfg.AiConfig.ImageSiteID
 			}
 			if resolution == "" {
 				resolution = strings.TrimSpace(projectCfg.AiConfig.ImageResolution)
@@ -401,14 +438,21 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 			Resolution:        resolution,
 			Size:              size,
 			Quality:           quality,
+			N:                 req.N,
+			OutputFormat:      req.OutputFormat,
 			Refs:              req.Refs,
+			Mask:              req.Mask,
+			NegativePrompt:    req.NegativePrompt,
+			GuidanceScale:     req.GuidanceScale,
+			NumInferenceSteps: req.NumInferenceSteps,
 			Lora:              req.Lora,
 			LoraScale:         req.LoraScale,
 			Seed:              req.Seed,
 			MinGenerationArea: req.MinGenerationArea,
 			TaskType:          req.TaskType,
 			Async:             req.Async,
-			SiteID:            req.SiteID,
+			Webhook:           req.Webhook,
+			SiteID:            siteID,
 			ExcludeSiteIDs:    req.ExcludeSiteIDs,
 			ScopeType:         req.ScopeType,
 			ProjectKey:        req.ProjectKey,
@@ -429,9 +473,13 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 		aspectRatio := strings.TrimSpace(req.AspectRatio)
 		duration := req.Duration
 		genAudio := req.GenerateAudio
+		siteID := req.SiteID
 		if projectCfg != nil {
 			if modelID == "" {
 				modelID = strings.TrimSpace(projectCfg.AiConfig.VideoModel)
+			}
+			if siteID == 0 {
+				siteID = projectCfg.AiConfig.VideoSiteID
 			}
 			if resolution == "" {
 				resolution = strings.TrimSpace(projectCfg.AiConfig.VideoResolution)
@@ -459,7 +507,7 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 			Videos:        req.Videos,
 			Audios:        req.Audios,
 			Seed:          req.Seed,
-			SiteID:        req.SiteID,
+			SiteID:        siteID,
 			ScopeType:     req.ScopeType,
 			ProjectKey:    req.ProjectKey,
 			DisablePE:     req.DisablePE,

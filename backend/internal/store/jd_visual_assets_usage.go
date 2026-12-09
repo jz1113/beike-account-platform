@@ -16,6 +16,9 @@ import (
 type JdVisualAssetUsageSummary struct {
 	AssetCounts          map[string]int
 	AssetRecent7d        map[string]int
+	EnvAssetCounts       map[string]int
+	PoseAssetCounts      map[string]int
+	PoseAssetRecent7d    map[string]int
 	AssetLastUsed        map[string]int64
 	SceneGroupCounts     map[string]int
 	SceneGroupRecent7d   map[string]int
@@ -28,6 +31,9 @@ func newEmptyJdVisualAssetUsageSummary() JdVisualAssetUsageSummary {
 	return JdVisualAssetUsageSummary{
 		AssetCounts:          make(map[string]int),
 		AssetRecent7d:        make(map[string]int),
+		EnvAssetCounts:       make(map[string]int),
+		PoseAssetCounts:      make(map[string]int),
+		PoseAssetRecent7d:    make(map[string]int),
 		AssetLastUsed:        make(map[string]int64),
 		SceneGroupCounts:     make(map[string]int),
 		SceneGroupRecent7d:   make(map[string]int),
@@ -158,6 +164,7 @@ func (s *Store) RecordJdVisualAssetUsageForContent(
 	s.jdUsageBackfillMu.Lock()
 	s.jdUsageChecked = true
 	s.jdUsageBackfillMu.Unlock()
+	s.InvalidateJdVisualAssetStatsCache()
 	return nil
 }
 
@@ -431,6 +438,14 @@ func (s *Store) GetJdVisualAssetUsageSummary(cooldownPosts int) (JdVisualAssetUs
 			summary.AssetCounts[uid]++
 			if createdAt >= cutoff7d {
 				summary.AssetRecent7d[uid]++
+			}
+			if kind == model.JdVisualAssetKindEnvSheet {
+				summary.EnvAssetCounts[uid]++
+			} else if kind == model.JdVisualAssetKindPoseSingle {
+				summary.PoseAssetCounts[uid]++
+				if createdAt >= cutoff7d {
+					summary.PoseAssetRecent7d[uid]++
+				}
 			}
 			if createdAt > summary.AssetLastUsed[uid] {
 				summary.AssetLastUsed[uid] = createdAt

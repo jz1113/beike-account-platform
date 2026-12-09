@@ -41,7 +41,7 @@ func makeTinyPNG(t *testing.T, w, h int) []byte {
 
 func TestMiniMaxH3DimensionsAndPromptNormalization(t *testing.T) {
 	w, h, area := ResolveMiniMaxH3Dimensions("3:4", "1K", "", nil)
-	if w != 896 || h != 1152 || area == nil || *area != 1048576 {
+	if w != 960 || h != 1280 || area == nil || *area != 1048576 {
 		t.Fatalf("unexpected 1K 3:4 dims: %dx%d area=%v", w, h, area)
 	}
 	w2, h2, area2 := ResolveMiniMaxH3Dimensions("16:9", "2K", "", nil)
@@ -49,8 +49,8 @@ func TestMiniMaxH3DimensionsAndPromptNormalization(t *testing.T) {
 		t.Fatalf("unexpected 2K 16:9 dims: %dx%d area=%v", w2, h2, area2)
 	}
 	w3, h3, _ := ResolveMiniMaxH3Dimensions("1:1", "2K", "1530x1020", nil)
-	if w3%64 != 0 || h3%64 != 0 || w3 != 1536 || h3 != 1024 {
-		t.Fatalf("expected 64-aligned custom size 1536x1024, got %dx%d", w3, h3)
+	if w3%32 != 0 || h3%32 != 0 || w3 != 1536 || h3 != 1024 {
+		t.Fatalf("expected 32-aligned custom size 1536x1024, got %dx%d", w3, h3)
 	}
 	w4, h4, _ := ResolveMiniMaxH3Dimensions("3:4", "4K", "", nil)
 	if w4 != 2400 || h4 != 3200 {
@@ -59,6 +59,29 @@ func TestMiniMaxH3DimensionsAndPromptNormalization(t *testing.T) {
 	w4sq, h4sq, _ := ResolveMiniMaxH3Dimensions("1:1", "4K", "", nil)
 	if w4sq != 2880 || h4sq != 2880 {
 		t.Fatalf("unexpected 4K 1:1 dims: %dx%d, want 2880x2880", w4sq, h4sq)
+	}
+	w4wide, h4wide, err := ResolveCloudSelfHostDimensions("minimax-h3-image", "16:9", "4K", "")
+	if err != nil || w4wide != 3840 || h4wide != 2160 {
+		t.Fatalf("unexpected 4K 16:9 dims: %dx%d err=%v, want 3840x2160", w4wide, h4wide, err)
+	}
+	w2ultra, h2ultra, err := ResolveCloudSelfHostDimensions("moss-image-sft", "21:9", "2K", "")
+	if err != nil || w2ultra != 2560 || h2ultra != 1088 {
+		t.Fatalf("unexpected 2K 21:9 dims: %dx%d err=%v, want 2560x1088", w2ultra, h2ultra, err)
+	}
+	w4tall, h4tall, err := ResolveCloudSelfHostDimensions("flux.2-klein-4b", "9:21", "4K", "")
+	if err != nil || w4tall != 1648 || h4tall != 3840 {
+		t.Fatalf("unexpected 4K 9:21 dims: %dx%d err=%v, want 1648x3840", w4tall, h4tall, err)
+	}
+	// 自定义尺寸：H3 32px 对齐，MOSS/Qwen/FLUX 16px 对齐；3840x3840 超过 8,294,400 上限应报错
+	wCustomM, hCustomM, err := ResolveCloudSelfHostDimensions("moss-image-sft", "", "", "1001x1001")
+	if err != nil || wCustomM%16 != 0 || hCustomM%16 != 0 {
+		t.Fatalf("expected 16px aligned custom size for MOSS, got %dx%d err=%v", wCustomM, hCustomM, err)
+	}
+	if _, _, err := ResolveCloudSelfHostDimensions("minimax-h3-image", "1:1", "4K", "3840x3840"); err == nil {
+		t.Fatal("expected 3840x3840 exceeding 8,294,400 max pixels to fail")
+	}
+	if _, _, err := ResolveCloudSelfHostDimensions("qwen-image-2.1-turbo", "", "", "4096x1024"); err == nil {
+		t.Fatal("expected width > 3840 and ratio > 3.5 to fail")
 	}
 	if !IsMiniMaxH3SelfHostBase("http://127.0.0.1:16006") {
 		t.Fatalf("expected 127.0.0.1:16006 to be recognized as self-hosted minimax base")
@@ -356,8 +379,8 @@ func TestNvidiaSelfHostDualModelsOpenAIV1AndAsyncPolling(t *testing.T) {
 	if migrated.Name != "英伟达自建" {
 		t.Fatalf("expected migrated name 英伟达自建, got %q", migrated.Name)
 	}
-	if len(migrated.SupportedModels) < 2 {
-		t.Fatalf("expected dual models preserved after calibration, got %v", migrated.SupportedModels)
+	if len(migrated.SupportedModels) != 4 {
+		t.Fatalf("expected 4 unified models preserved after calibration, got %v", migrated.SupportedModels)
 	}
 
 	// 2. 验证 /v1/models 探测双模型（过滤 dall-e-3）
@@ -411,8 +434,14 @@ func TestNvidiaSelfHostDualModelsOpenAIV1AndAsyncPolling(t *testing.T) {
 	if p, _ := v1Requests[0]["prompt"].(string); strings.Contains(p, "<Picture") {
 		t.Fatalf("Qwen prompt should not inject <Picture N>, got %q", p)
 	}
-	if v1Requests[0]["negative_prompt"] != "blurry" || v1Requests[0]["width"] != float64(1024) {
-		t.Fatalf("expected Qwen pass-through params and 1024 default width, got %+v", v1Requests[0])
+	if v1Requests[0]["negative_prompt"] != "blurry" || v1Requests[0]["size"] != "2048x2048" || v1Requests[0]["image_size"] != "2K" {
+		t.Fatalf("expected Qwen pass-through params and 2048x2048 default size, got %+v", v1Requests[0])
+	}
+	if _, hasOldImages := v1Requests[0]["images"]; hasOldImages {
+		t.Fatalf("expected singular 'image' key rather than legacy 'images', got %+v", v1Requests[0])
+	}
+	if imgs, ok := v1Requests[0]["image"].([]any); !ok || len(imgs) != 1 {
+		t.Fatalf("expected 'image' array with 1 ref, got %+v", v1Requests[0]["image"])
 	}
 	if v1Queries[1] != "async=true" || len(polledPaths) != 1 {
 		t.Fatalf("expected async=true query and 1 poll call, got queries=%v polled=%v", v1Queries, polledPaths)
@@ -668,20 +697,25 @@ func TestPollerConcurrencyGuardAndDeadLinkBlock(t *testing.T) {
 }
 
 func TestSelfHostDualPortAndSSRFValidation(t *testing.T) {
-	// 1. NVIDIA_SELFHOST_URL 不得劫持 qwen-image-2.1-turbo 的 :6007/:16007 端口
+	// 1. 统一单端口网关下，全部 4 模型均路由至统一网关；仅当显式配置 :6007 或 QWEN_IMAGE_SELFHOST_URL 时 Qwen 走独立旧端口
+	t.Setenv("CLOUD_BASE_URL", "")
+	t.Setenv("CLOUD_GPU_BASE_URL", "")
 	t.Setenv("QWEN_IMAGE_SELFHOST_URL", "")
 	t.Setenv("QWEN_IMAGE_BASE_URL", "")
 	t.Setenv("MINIMAX_H3_SELFHOST_URL", "")
 	t.Setenv("NVIDIA_SELFHOST_URL", "http://127.0.0.1:16006")
 
 	if got := resolveEffectiveSelfHostRoot("http://127.0.0.1:6007", "qwen-image-2.1-turbo"); got != "http://127.0.0.1:6007" {
-		t.Fatalf("qwen-image-2.1-turbo 的 :6007 端口不应被 NVIDIA_SELFHOST_URL 劫持，实际=%q", got)
+		t.Fatalf("显式 :6007 端口的 Qwen 不应被 NVIDIA_SELFHOST_URL 覆盖，实际=%q", got)
 	}
-	if got := resolveEffectiveSelfHostRoot("http://127.0.0.1:6006", "qwen-image-2.1-turbo"); got == "http://127.0.0.1:16006" || got == "http://127.0.0.1:6006" {
-		t.Fatalf("qwen-image-2.1-turbo 不应被路由到 H3 :6006/:16006 端口，实际=%q", got)
+	for _, m := range []string{"minimax-h3-image", "moss-image-sft", "qwen-image-2.1-turbo", "flux.2-klein-4b"} {
+		if got := resolveEffectiveSelfHostRoot("http://127.0.0.1:6006", m); got != "http://127.0.0.1:16006" {
+			t.Fatalf("统一网关下模型 %s 应路由到 http://127.0.0.1:16006，实际=%q", m, got)
+		}
 	}
-	if got := resolveEffectiveSelfHostRoot("http://127.0.0.1:6006", "minimax-h3-image"); got != "http://127.0.0.1:16006" {
-		t.Fatalf("minimax-h3-image 应使用 NVIDIA_SELFHOST_URL :16006，实际=%q", got)
+	t.Setenv("QWEN_IMAGE_SELFHOST_URL", "http://127.0.0.1:16007")
+	if got := resolveEffectiveSelfHostRoot("http://127.0.0.1:6006", "qwen-image-2.1-turbo"); got != "http://127.0.0.1:16007" {
+		t.Fatalf("显式 QWEN_IMAGE_SELFHOST_URL 应路由到 :16007，实际=%q", got)
 	}
 
 	// 2. loadH3RefImageBytes SSRF 校验阻断内网/元数据/回环 URL
@@ -783,5 +817,226 @@ func TestStrictSelfHostImageAndRedirectSSRF(t *testing.T) {
 	_ = resp.Body.Close()
 	if authVal, _ := gotAuth.Load().(string); authVal != "" {
 		t.Fatalf("跨源重定向时必须剥离 Authorization 头，实际收到=%q", authVal)
+	}
+}
+
+func TestCloudGpuUnifiedGatewayV1FullFlow(t *testing.T) {
+	tinyPNG := makeTinyPNG(t, 16, 16)
+	expectedKey := "sk-autodl-test-secret"
+
+	var (
+		mu              sync.Mutex
+		loraPaths       []string
+		genRequests     []map[string]any
+		editMultipartOK bool
+		pollCount       atomic.Int32
+	)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/health":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"status":"ok",
+				"mock_backend":false,
+				"models":["minimax-h3-image","moss-image-sft","qwen-image-2.1-turbo","flux.2-klein-4b"],
+				"workers":{
+					"http://127.0.0.1:7001":{"status":"ok","worker_name":"card-0","gpu":"NVIDIA RTX PRO 6000","loaded_models":["minimax-h3-image","moss-image-sft"],"configured_models":["minimax-h3-image","moss-image-sft"],"inflight":1,"completed":5,"vram_used_mb":24000,"vram_total_mb":98304},
+					"http://127.0.0.1:7002":{"status":"ok","worker_name":"card-1","gpu":"NVIDIA RTX 5090","loaded_models":["qwen-image-2.1-turbo","flux.2-klein-4b"],"configured_models":["qwen-image-2.1-turbo","flux.2-klein-4b"],"inflight":2,"completed":8,"vram_used_mb":16000,"vram_total_mb":32768}
+				}
+			}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/models":
+			if r.Header.Get("Authorization") != "Bearer "+expectedKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"message":"invalid bearer key"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"minimax-h3-image"},{"id":"moss-image-sft"},{"id":"qwen-image-2.1-turbo"},{"id":"flux.2-klein-4b"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/loras":
+			mu.Lock()
+			loraPaths = append(loraPaths, r.URL.Path)
+			mu.Unlock()
+			if r.Header.Get("Authorization") != "Bearer "+expectedKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"lora_root":"/loras","loras":[{"alias":"jd_style","filename":"jd_style.safetensors","path":"/loras/jd_style.safetensors","size_mb":120.5,"is_active":false}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/images/generations":
+			if r.Header.Get("Authorization") != "Bearer "+expectedKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			genRequests = append(genRequests, body)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Query().Get("async") == "true" {
+				if r.URL.Query().Get("webhook") == "" {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				_, _ = w.Write([]byte(`{"task_id":"task_unified_99","status":"SUBMITTED"}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model": body["model"],
+				"data":  []map[string]any{{"url": "http://127.0.0.1:6006/v1/files/out_ok.png", "format": "png"}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/images/edits":
+			if r.Header.Get("Authorization") != "Bearer "+expectedKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if err := r.ParseMultipartForm(16 << 20); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			refs := r.MultipartForm.File["image"]
+			masks := r.MultipartForm.File["mask"]
+			mu.Lock()
+			editMultipartOK = len(refs) == 1 && len(masks) == 1 && r.FormValue("model") == "moss-image-sft"
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model": "moss-image-sft",
+				"data":  []map[string]any{{"url": srv.URL + "/v1/files/edit_ok.png", "format": "png"}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/images/tasks/task_unified_99":
+			n := pollCount.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			if n == 1 {
+				_, _ = w.Write([]byte(`{"status":"IN_PROGRESS","data":{"status":"IN_PROGRESS","data":[]}}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "SUCCESS",
+				"data": map[string]any{
+					"status": "SUCCESS",
+					"data":   []map[string]any{{"url": srv.URL + "/v1/files/async_ok.png"}},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/images/tasks/task_unified_fail":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"FAILURE","fail_reason":"OOM on worker card-0","data":{"status":"FAILURE","fail_reason":"OOM on worker card-0"}}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/files/"):
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(tinyPNG)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. 错误 Bearer Key 探测与拉取 LoRA 必须直接报鉴权失败，不能被 /health 掩盖
+	badStatus, badMsg, _ := ProbeMiniMaxH3Site(context.Background(), srv.URL, "sk-wrong")
+	if badStatus != "error" || !strings.Contains(badMsg, "鉴权") {
+		t.Fatalf("expected auth error on wrong key, got status=%s msg=%q", badStatus, badMsg)
+	}
+	if _, err := FetchMiniMaxH3Loras(context.Background(), srv.URL, "sk-wrong"); err == nil || !strings.Contains(err.Error(), "鉴权") {
+		t.Fatalf("expected FetchMiniMaxH3Loras auth error on 401, got %v", err)
+	}
+
+	// 2. 正确 Key：探测 4 模型 + 多卡状态聚合 + /v1/loras 读取
+	okStatus, okMsg, models := ProbeMiniMaxH3Site(context.Background(), srv.URL, expectedKey)
+	if okStatus != "ok" || len(models) != 4 || !strings.Contains(okMsg, "jd_style") {
+		t.Fatalf("expected 4-model unified probe ok, got status=%s msg=%q models=%v", okStatus, okMsg, models)
+	}
+	nodeStatus, _, err := FetchMiniMaxH3RuntimeStatus(context.Background(), srv.URL, expectedKey)
+	if err != nil || nodeStatus == nil || nodeStatus.VramTotalMiB != float64(98304+32768) || nodeStatus.QueuedJobs != 3 {
+		t.Fatalf("expected multi-worker aggregated status (VRAM=131072, Queued=3), got err=%v node=%+v", err, nodeStatus)
+	}
+
+	// 3. Submit: moss-image-sft 不注入 <Picture 1>，参考图字段为 "image"，loopback 返回 /v1/files/ 可被重试抓取落盘
+	st := openTestStore(t)
+	siteID, err := st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "英伟达自建",
+		BaseURL:         srv.URL,
+		APIKey:          expectedKey,
+		ProtocolMode:    "minimax_h3",
+		SupportedModels: DefaultSelfHostModels(),
+		Priority:        150,
+		Enabled:         true,
+	})
+	if err != nil {
+		t.Fatalf("SaveAiProviderSite failed: %v", err)
+	}
+
+	refURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(tinyPNG)
+	mossTask, err := SubmitImageGeneration(context.Background(), st, ImageInvokeRequest{
+		Model:       "moss-image-sft",
+		Prompt:      "第一张图中的背包放在露营桌上",
+		Refs:        []string{refURI},
+		AspectRatio: "3:4",
+		Resolution:  "2K",
+		SiteID:      siteID,
+		DisablePE:   true,
+	})
+	if err != nil || mossTask.Status != "SUCCEEDED" || len(mossTask.ResultURLs) != 1 || !strings.HasPrefix(mossTask.ResultURLs[0], "/api/open/v1/files/") {
+		t.Fatalf("MOSS generation failed: err=%v task=%+v", err, mossTask)
+	}
+
+	// 4. Mask 编辑走 POST /v1/images/edits multipart
+	editTask, err := SubmitImageGeneration(context.Background(), st, ImageInvokeRequest{
+		Model:       "moss-image-sft",
+		Prompt:      "把遮罩区域换成橘猫",
+		Refs:        []string{refURI},
+		Mask:        refURI,
+		AspectRatio: "1:1",
+		Resolution:  "1K",
+		SiteID:      siteID,
+		DisablePE:   true,
+	})
+	if err != nil || editTask.Status != "SUCCEEDED" || len(editTask.ResultURLs) != 1 {
+		t.Fatalf("edits multipart with mask failed: err=%v task=%+v", err, editTask)
+	}
+
+	// 5. Async + Webhook + IN_PROGRESS -> SUCCESS (3层嵌套 data.data.data[]) + FAILURE fail_reason
+	wantAsync := true
+	asyncTask, err := SubmitImageGeneration(context.Background(), st, ImageInvokeRequest{
+		Model:     "flux.2-klein-4b",
+		Prompt:    "minimalist poster",
+		Webhook:   "https://example.invalid/hook",
+		Async:     &wantAsync,
+		SiteID:    siteID,
+		DisablePE: true,
+	})
+	if err != nil || asyncTask.Status != "RUNNING" {
+		t.Fatalf("async submit with webhook failed: err=%v task=%+v", err, asyncTask)
+	}
+	inProg, err := RefreshAiTask(context.Background(), st, asyncTask)
+	if err != nil || inProg.Status != "RUNNING" {
+		t.Fatalf("expected IN_PROGRESS to keep RUNNING, got err=%v task=%+v", err, inProg)
+	}
+	doneTask, err := RefreshAiTask(context.Background(), st, inProg)
+	if err != nil || doneTask.Status != "SUCCEEDED" || len(doneTask.ResultURLs) != 1 {
+		t.Fatalf("expected second poll SUCCESS to persist image, got err=%v task=%+v", err, doneTask)
+	}
+	failTask := &model.AiTask{
+		TaskID: "ai_fail_check", Modality: "image", ModelID: "flux.2-klein-4b",
+		SiteID: siteID, UpstreamTaskID: "task_unified_fail", PollURL: srv.URL + "/v1/images/tasks/task_unified_fail", Status: "RUNNING",
+	}
+	_ = st.SaveAiTask(*failTask)
+	failedRes, _ := RefreshAiTask(context.Background(), st, failTask)
+	if failedRes.Status != "FAILED" || !strings.Contains(failedRes.ErrorMsg, "OOM on worker card-0") {
+		t.Fatalf("expected FAILURE fail_reason preserved, got %+v", failedRes)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !editMultipartOK {
+		t.Fatal("expected /v1/images/edits to carry multipart image + mask for moss-image-sft")
+	}
+	if len(loraPaths) == 0 || loraPaths[0] != "/v1/loras" {
+		t.Fatalf("expected /v1/loras queried first, got %v", loraPaths)
+	}
+	if len(genRequests) < 2 {
+		t.Fatalf("expected at least 2 /v1/images/generations calls, got %d", len(genRequests))
+	}
+	if promptStr, _ := genRequests[0]["prompt"].(string); strings.Contains(promptStr, "<Picture") {
+		t.Fatalf("MOSS prompt must not inject <Picture N>, got %q", promptStr)
 	}
 }

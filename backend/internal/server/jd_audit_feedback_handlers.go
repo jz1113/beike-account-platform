@@ -307,33 +307,23 @@ func (s *Server) handleUpdateJdVisualAssetTags(w http.ResponseWriter, r *http.Re
 		writeErr(w, http.StatusBadRequest, "参数解析失败")
 		return
 	}
-	patch := store.JdVisualAssetTagPatch{
-		PosePool:    strings.TrimSpace(fmt.Sprintf("%v", rawMap["posePool"])),
-		SceneUsage:  strings.TrimSpace(fmt.Sprintf("%v", rawMap["sceneUsage"])),
-		SpaceEnv:    strings.TrimSpace(fmt.Sprintf("%v", rawMap["spaceEnv"])),
-		SeasonTag:   strings.TrimSpace(fmt.Sprintf("%v", rawMap["seasonTag"])),
-		AssetStatus: strings.TrimSpace(fmt.Sprintf("%v", rawMap["assetStatus"])),
-		AdjustNote:  strings.TrimSpace(fmt.Sprintf("%v", rawMap["adjustNote"])),
-	}
-	for _, k := range []string{"posePool", "sceneUsage", "spaceEnv", "seasonTag", "assetStatus", "adjustNote"} {
-		if _, ok := rawMap[k]; !ok || rawMap[k] == nil {
-			switch k {
-			case "posePool":
-				patch.PosePool = ""
-			case "sceneUsage":
-				patch.SceneUsage = ""
-			case "spaceEnv":
-				patch.SpaceEnv = ""
-			case "seasonTag":
-				patch.SeasonTag = ""
-			case "assetStatus":
-				patch.AssetStatus = ""
-			case "adjustNote":
-				patch.AdjustNote = ""
-			}
-		} else if k == "adjustNote" {
-			patch.HasNote = true
+	strField := func(k string) string {
+		if v, ok := rawMap[k]; ok && v != nil {
+			return strings.TrimSpace(fmt.Sprintf("%v", v))
 		}
+		return ""
+	}
+	_, hasNote := rawMap["adjustNote"]
+	patch := store.JdVisualAssetTagPatch{
+		PosePool:     strField("posePool"),
+		PoseCategory: strField("poseCategory"),
+		SceneUsage:   strField("sceneUsage"),
+		CarrierType:  strField("carrierType"),
+		SpaceEnv:     strField("spaceEnv"),
+		SeasonTag:    strField("seasonTag"),
+		AssetStatus:  strField("assetStatus"),
+		AdjustNote:   strField("adjustNote"),
+		HasNote:      hasNote,
 	}
 
 	item, err := s.store.UpdateJdVisualAssetMetaTags(id, patch)
@@ -374,6 +364,7 @@ func (s *Server) handleUpdateJdVisualSceneGroupTags(w http.ResponseWriter, r *ht
 	_, hasNote := rawMap["adjustNote"]
 	patch := store.JdVisualAssetTagPatch{
 		SceneUsage:  strField("sceneUsage"),
+		CarrierType: strField("carrierType"),
 		SpaceEnv:    strField("spaceEnv"),
 		SeasonTag:   strField("seasonTag"),
 		AssetStatus: strField("assetStatus"),

@@ -1370,7 +1370,11 @@ type AiProviderSite struct {
 	AllowAnyModel   bool              `json:"allowAnyModel"`
 	Priority        int               `json:"priority"`
 	Enabled         bool              `json:"enabled"`
-	Source          string            `json:"source"` // manual | beike_yuntu
+	Source          string            `json:"source"`      // manual | beike_yuntu
+	ScopeType       string            `json:"scopeType"`   // global | project
+	ProjectKeys     []string          `json:"projectKeys"` // 当 scopeType == "project" 时允许调用的项目 key 列表
+	GroupName       string            `json:"groupName"`   // 上游置顶分组标签，如 "GPT图像置顶组"
+	LockModels      bool              `json:"lockModels"`  // 锁定分组模型白名单（禁止自动校准覆盖与通配放行）
 	LastCheckStatus string            `json:"lastCheckStatus"`
 	LastCheckMsg    string            `json:"lastCheckMsg"`
 	LastCheckAt     int64             `json:"lastCheckAt"`
@@ -1545,6 +1549,7 @@ type ProjectAiMediaConfig struct {
 	ImageFilterModel      string `json:"imageFilterModel,omitempty"` // 京东图文：多模态-视觉选图模型
 	CopywritingModel      string `json:"copywritingModel,omitempty"` // 京东图文：多模态-标题文案模型
 	PromptGenModel        string `json:"promptGenModel,omitempty"`   // 京东图文：多模态-提示词生成模型
+	MultiviewModel        string `json:"multiviewModel,omitempty"`   // 京东图文/视频：16:9 商品多视图锚点生成模型（默认 gpt-image-2）
 	ImageModel            string `json:"imageModel,omitempty"`
 	ImageResolution       string `json:"imageResolution,omitempty"`  // 1K | 2K | 4K
 	ImageAspectRatio      string `json:"imageAspectRatio,omitempty"` // 1:1 | 3:4 | 4:3 | 9:16 | 16:9 | 2:3 | 3:2 | 21:9
@@ -1556,6 +1561,14 @@ type ProjectAiMediaConfig struct {
 	VideoDuration         int    `json:"videoDuration,omitempty"`         // 默认生成时长（秒）
 	VideoAudio            *bool  `json:"videoAudio,omitempty"`            // 是否生成原生音频
 	CreativeStudioEnabled *bool  `json:"creativeStudioEnabled,omitempty"` // 是否向该项目成员开放贝壳AGI创作工具（nil 默认开放）
+	TokenIsolationMode    string `json:"tokenIsolationMode,omitempty"`    // "" (默认兼容) | "strict" (严格仅用本项目令牌) | "fallback_same_group" (未覆盖模型仅回退全局显式同组令牌)
+	ChatSiteID            int64  `json:"chatSiteId,omitempty"`
+	ImageFilterSiteID     int64  `json:"imageFilterSiteId,omitempty"`
+	CopywritingSiteID     int64  `json:"copywritingSiteId,omitempty"`
+	PromptGenSiteID       int64  `json:"promptGenSiteId,omitempty"`
+	MultiviewSiteID       int64  `json:"multiviewSiteId,omitempty"`
+	ImageSiteID           int64  `json:"imageSiteId,omitempty"`
+	VideoSiteID           int64  `json:"videoSiteId,omitempty"`
 }
 
 // IsCreativeStudioOpen 返回该项目是否向业务成员开放创作工具（未显式配置时默认 true）。
@@ -1997,7 +2010,9 @@ type JdVisualAssetItem struct {
 	ProductMode        string `json:"productMode"`            // wearable | object
 	Gender             string `json:"gender"`                 // 男 | 女 | 通用
 	PosePool           string `json:"posePool,omitempty"`     // WEAR_FULL | WEAR_UPPER | WEAR_FOOT | STILL_PAIR | STILL_ITEM
+	PoseCategory       string `json:"poseCategory,omitempty"` // human_full | human_seated | human_upper | footwear_legs | detail_closeup | still_layout | handheld_closeup | floor_layout
 	SceneUsage         string `json:"sceneUsage,omitempty"`   // human | still
+	CarrierType        string `json:"carrierType,omitempty"`  // human_space | tabletop | handheld_bg | floor_surface
 	SpaceEnv           string `json:"spaceEnv,omitempty"`     // outdoor | indoor
 	SeasonTag          string `json:"seasonTag,omitempty"`    // all_season | autumn_winter | spring_summer
 	AssetStatus        string `json:"assetStatus,omitempty"`  // active | needs_adjust
@@ -2036,49 +2051,57 @@ type JdVisualAssetFilter struct {
 	LightingTag string
 	FocalLength string
 	HasBackPose *bool
-	ProductMode string
-	Enabled     *bool
-	PosePool    string
-	SceneUsage  string
-	SpaceEnv    string
-	SeasonTag   string
-	AssetStatus string
-	UsageFilter string // all | unused | used | hot
-	Keyword     string
+	ProductMode  string
+	Enabled      *bool
+	PosePool     string
+	PoseCategory string
+	SceneUsage   string
+	CarrierType  string
+	SpaceEnv     string
+	SeasonTag    string
+	AssetStatus  string
+	UsageFilter  string // all | unused | used | hot | rejected
+	SortBy       string // default | reject_desc | usage_desc | usage_asc
+	Keyword      string
+	Page         int // >0 且 PageSize>0 时开启服务端分页
+	PageSize     int
 }
 
 // JdVisualAssetStats 定义视觉资产库聚合统计摘要。
 type JdVisualAssetStats struct {
-	Total                 int            `json:"total"`
-	EnabledCount          int            `json:"enabledCount"`
-	NeedsAdjustCount      int            `json:"needsAdjustCount"`
-	PoseCount             int            `json:"poseCount"`
-	PoseUsedCount         int            `json:"poseUsedCount"`
-	PoseUnusedCount       int            `json:"poseUnusedCount"`
-	PosePools             map[string]int `json:"posePools,omitempty"`
-	EnvCount              int            `json:"envCount"`
-	EnvUsedCount          int            `json:"envUsedCount"`
-	EnvUnusedCount        int            `json:"envUnusedCount"`
-	SceneGroupCount       int            `json:"sceneGroupCount"`
-	SceneGroupUsedCount   int            `json:"sceneGroupUsedCount"`
-	SceneGroupUnusedCount int            `json:"sceneGroupUnusedCount"`
-	HotThreshold          int            `json:"hotThreshold"`
-	CardCount             int            `json:"cardCount"`
-	ColorCount          int      `json:"colorCount"`
-	PersonaCount        int      `json:"personaCount"`
-	CameraCount         int      `json:"cameraCount"`
-	LightingCount       int      `json:"lightingCount"`
-	Categories          []string `json:"categories"`
-	PoseCategories      []string `json:"poseCategories"`
-	EnvCategories       []string `json:"envCategories"`
-	ColorCategories     []string `json:"colorCategories"`
-	SceneTypes          []string `json:"sceneTypes"`
-	EnvLightingTags     []string `json:"envLightingTags"`
-	RuleLightingTags    []string `json:"ruleLightingTags"`
-	ColorBuckets        []string `json:"colorBuckets"`
-	CameraFocalLengths  []string `json:"cameraFocalLengths"`
-	CameraHasBodyZones  bool     `json:"cameraHasBodyZones"`
-	CameraHasShotScales bool     `json:"cameraHasShotScales"`
+	Total                   int            `json:"total"`
+	EnabledCount            int            `json:"enabledCount"`
+	NeedsAdjustCount        int            `json:"needsAdjustCount"`
+	PoseCount               int            `json:"poseCount"`
+	PoseUsedCount           int            `json:"poseUsedCount"`
+	PoseUnusedCount         int            `json:"poseUnusedCount"`
+	PoseRejectedCount       int            `json:"poseRejectedCount"`
+	PosePools               map[string]int `json:"posePools,omitempty"`
+	EnvCount                int            `json:"envCount"`
+	EnvUsedCount            int            `json:"envUsedCount"`
+	EnvUnusedCount          int            `json:"envUnusedCount"`
+	EnvRejectedCount        int            `json:"envRejectedCount"`
+	SceneGroupCount         int            `json:"sceneGroupCount"`
+	SceneGroupUsedCount     int            `json:"sceneGroupUsedCount"`
+	SceneGroupUnusedCount   int            `json:"sceneGroupUnusedCount"`
+	SceneGroupRejectedCount int            `json:"sceneGroupRejectedCount"`
+	HotThreshold            int            `json:"hotThreshold"`
+	CardCount               int            `json:"cardCount"`
+	ColorCount              int            `json:"colorCount"`
+	PersonaCount            int            `json:"personaCount"`
+	CameraCount             int            `json:"cameraCount"`
+	LightingCount           int            `json:"lightingCount"`
+	Categories              []string       `json:"categories"`
+	PoseCategories          []string       `json:"poseCategories"`
+	EnvCategories           []string       `json:"envCategories"`
+	ColorCategories         []string       `json:"colorCategories"`
+	SceneTypes              []string       `json:"sceneTypes"`
+	EnvLightingTags         []string       `json:"envLightingTags"`
+	RuleLightingTags        []string       `json:"ruleLightingTags"`
+	ColorBuckets            []string       `json:"colorBuckets"`
+	CameraFocalLengths      []string       `json:"cameraFocalLengths"`
+	CameraHasBodyZones      bool           `json:"cameraHasBodyZones"`
+	CameraHasShotScales     bool           `json:"cameraHasShotScales"`
 }
 
 // JdVisualAssetSnapshotPose 是 index_snapshot.json 中单条启用态动作线稿结构。

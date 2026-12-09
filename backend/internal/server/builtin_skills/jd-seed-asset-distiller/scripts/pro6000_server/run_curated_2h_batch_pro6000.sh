@@ -52,7 +52,7 @@ SSH_HOST="${SSH_HOST:-autodl-h3}"
 LOCAL_TUNNEL_PORT="${LOCAL_TUNNEL_PORT:-6006}"
 SSH_CONFIG_FILE="${SSH_CONFIG_FILE:-}"
 BATCH_SIZE_CATS="${BATCH_SIZE_CATS:-1}"
-MAX_POSTS_PER_BATCH="${MAX_POSTS_PER_BATCH:-40}"
+MAX_POSTS_PER_BATCH="${MAX_POSTS_PER_BATCH:-160}"
 LIVE_SYNC_INTERVAL_SEC="${LIVE_SYNC_INTERVAL_SEC:-20}"
 AUTO_ARCHIVE_CLEANED="${AUTO_ARCHIVE_CLEANED:-1}"
 AUTO_SHUTDOWN_REMOTE="${AUTO_SHUTDOWN_REMOTE:-0}"
@@ -62,10 +62,16 @@ PULL_ONLY="${PULL_ONLY:-0}"
 CLEAN_REMOTE_AFTER_PULL="${CLEAN_REMOTE_AFTER_PULL:-1}"
 SHRINK_UPLOAD_MAX_SIDE="${SHRINK_UPLOAD_MAX_SIDE:-1600}"
 PUSH_STREAMS="${PUSH_STREAMS:-6}"
-PULL_STREAMS="${PULL_STREAMS:-8}"
+PULL_STREAMS="${PULL_STREAMS:-1}"
 USE_TOS_RELAY="${USE_TOS_RELAY:-1}"
 DISTILL_APPEND_ONLY="${DISTILL_APPEND_ONLY:-1}"
 SCAN_PRESET="${SCAN_PRESET:-auto}"
+SKIP_CLOUD_ANALYZE="${SKIP_CLOUD_ANALYZE:-1}"   # 默认 1：云端仅跑 --step gen --defer-vlm，跳过云端 --step analyze（交本机 Mac 离线接管）；设为 0 可恢复云端打标
+if [[ "${SCAN_PRESET}" == "dedup_poses" ]]; then
+  SKIP_CLOUD_POSES="${SKIP_CLOUD_POSES:-0}"   # dedup_poses 模式下默认同时跑去重动作 + 全量场景
+else
+  SKIP_CLOUD_POSES="${SKIP_CLOUD_POSES:-1}"   # 默认 1：云端跳过动作生成，100% 算力专攻场景空镜（--step scenes）；设为 0 可恢复云端动作生成
+fi
 UPLOAD_ALL_RAW="${UPLOAD_ALL_RAW:-0}"
 if [[ "${SCAN_PRESET}" == "raw_all" || "${SCAN_PRESET}" == "full" ]]; then
   UPLOAD_ALL_RAW="1"
@@ -108,8 +114,8 @@ pool_root = Path(sys.argv[2])
 out_root = Path(sys.argv[3])
 upload_all_raw = str(sys.argv[4]).strip() == "1"
 
-IGNORED_NAMES = {"_json", "__pycache__", "清洗完_原图", "清洗完", "已经清洗", "清洗完_成品资产库"}
-sub_names = {d.name for d in root.iterdir() if d.is_dir() and not d.name.startswith(".") and d.name not in IGNORED_NAMES}
+IGNORED_NAMES = {"_json", "__pycache__", "清洗完_原图", "清洗完", "已经清洗", "清洗完_成品资产库", "已完成", "已经完成", "已跑完"}
+sub_names = {d.name for d in root.iterdir() if d.is_dir() and not d.name.startswith(".") and d.name not in IGNORED_NAMES and not d.name.endswith(("_已完成", "_已清洗"))}
 is_three_track = bool(sub_names & {"场景", "动作", "静物"}) and (sub_names <= {"场景", "动作", "静物"})
 cats_set: set[str] = set()
 
@@ -117,14 +123,17 @@ def _is_active_unarchived(p: Path) -> bool:
     if not p.is_file() or not p.is_relative_to(root):
         return False
     rel_parts = p.relative_to(root).parts
-    return not any(tok in IGNORED_NAMES or tok.startswith(".") for tok in rel_parts)
+    return not any(tok in IGNORED_NAMES or tok.startswith(".") or tok.endswith(("_已完成", "_已清洗")) for tok in rel_parts)
 
 if (not upload_all_raw) or is_three_track:
     for c_p in (
+        out_root / ".distill_cache/v70_dedup_full_queue.json",
         out_root / ".distill_cache/v40_scanned_posts_curated_quota.json",
         out_root / ".distill_cache/v40_scanned_posts.json",
+        root / ".distill_cache/v70_dedup_full_queue.json",
         root / ".distill_cache/v40_scanned_posts_curated_quota.json",
         root / ".distill_cache/v40_scanned_posts.json",
+        pool_root / ".distill_cache/v70_dedup_full_queue.json",
         pool_root / ".distill_cache/v40_scanned_posts_curated_quota.json",
     ):
         if not c_p.is_file():
@@ -154,7 +163,7 @@ if not cats_set and not is_three_track:
     mapped_top_dirs: set[str] = set()
     clean_to_top_dirs: dict[str, list[str]] = {}
     for d in sorted(root.iterdir()):
-        if d.is_dir() and not d.name.startswith(".") and d.name not in IGNORED_NAMES:
+        if d.is_dir() and not d.name.startswith(".") and d.name not in IGNORED_NAMES and not d.name.endswith(("_已完成", "_已清洗")):
             clean_to_top_dirs.setdefault(re.sub(r"^\d+_", "", d.name).strip() or d.name, []).append(d.name)
     jdir = root / "_json"
     if jdir.is_dir():
@@ -181,7 +190,7 @@ if not cats_set and not is_three_track:
             except Exception:
                 pass
     for d in sorted(root.iterdir()):
-        if not d.is_dir() or d.name.startswith(".") or d.name in IGNORED_NAMES:
+        if not d.is_dir() or d.name.startswith(".") or d.name in IGNORED_NAMES or d.name.endswith(("_已完成", "_已清洗")):
             continue
         if d.name in mapped_top_dirs:
             continue
@@ -327,8 +336,11 @@ in_files: list[str] = []
 curated_cache_cand = next(
     (
         cp for cp in (
+            out_root / ".distill_cache" / "v70_dedup_full_queue.json",
             out_root / ".distill_cache" / "v40_scanned_posts_curated_quota.json",
+            pool_core / ".distill_cache" / "v70_dedup_full_queue.json",
             pool_core / ".distill_cache" / "v40_scanned_posts_curated_quota.json",
+            pool_root / ".distill_cache" / "v70_dedup_full_queue.json",
             pool_root / ".distill_cache" / "v40_scanned_posts_curated_quota.json",
         )
         if cp.is_file()
@@ -361,7 +373,7 @@ if (not upload_all_raw) and curated_cache_cand is not None:
                 ):
                     if cand_p.is_file() and cand_p.is_relative_to(pool_core):
                         rel_parts_chk = cand_p.relative_to(pool_core).parts
-                        if any(tok in ("清洗完_原图", "清洗完", "已经清洗", "清洗完_成品资产库") or tok.startswith(".") for tok in rel_parts_chk):
+                        if any(tok in ("清洗完_原图", "清洗完", "已经清洗", "清洗完_成品资产库", "已完成", "已经完成", "已跑完") or tok.startswith(".") or tok.endswith(("_已完成", "_已清洗")) for tok in rel_parts_chk):
                             continue
                         hit = cand_p
                         break
@@ -385,7 +397,7 @@ if not in_files:
     parsed_dir_map = {}
     clean_to_pool_dirs = {}
     for _td in sorted(pool_core.iterdir()):
-        if _td.is_dir() and not _td.name.startswith(".") and _td.name not in ("_json", "__pycache__", "清洗完_原图", "清洗完", "已经清洗", "清洗完_成品资产库"):
+        if _td.is_dir() and not _td.name.startswith(".") and _td.name not in ("_json", "__pycache__", "清洗完_原图", "清洗完", "已经清洗", "清洗完_成品资产库", "已完成", "已经完成", "已跑完") and not _td.name.endswith(("_已完成", "_已清洗")):
             clean_to_pool_dirs.setdefault(re.sub(r"^\d+_", "", _td.name).strip() or _td.name, []).append(_td.name)
     if (pool_core / "_json").is_dir():
         for jp in sorted((pool_core / "_json").glob("*_parsed.json")):
@@ -405,7 +417,7 @@ if not in_files:
                 pass
     norm_targets_all = {c.replace("/", "_").strip() for c in target_cats} | target_cats
     for d in sorted(pool_core.iterdir()):
-        if not d.is_dir() or d.name.startswith(".") or d.name in ("_json", "__pycache__", "清洗完_原图", "清洗完", "已经清洗", "清洗完_成品资产库"):
+        if not d.is_dir() or d.name.startswith(".") or d.name in ("_json", "__pycache__", "清洗完_原图", "清洗完", "已经清洗", "清洗完_成品资产库", "已完成", "已经完成", "已跑完") or d.name.endswith(("_已完成", "_已清洗")):
             continue
         if target_cats and not parsed_dir_map and d.name not in norm_targets_all and d.name.lstrip("0123456789_") not in norm_targets_all:
             continue
@@ -456,13 +468,15 @@ if tasks:
 PY
 
 if [[ "${SCAN_PRESET}" != "raw_all" && "${SCAN_PRESET}" != "full" ]]; then
-  if [[ -f "${OUT_ROOT}/.distill_cache/v40_scanned_posts_curated_quota.json" ]]; then
-    rsync -az -e "${RSYNC_SSH}" "${OUT_ROOT}/.distill_cache/v40_scanned_posts_curated_quota.json" "${SSH_HOST}:/root/autodl-tmp/curated_batch/pool_cache/"
-  elif [[ -f "${POOL_ROOT}/.distill_cache/v40_scanned_posts_curated_quota.json" ]]; then
-    rsync -az -e "${RSYNC_SSH}" "${POOL_ROOT}/.distill_cache/v40_scanned_posts_curated_quota.json" "${SSH_HOST}:/root/autodl-tmp/curated_batch/pool_cache/"
-  elif [[ -f "${POOL_CORE}/.distill_cache/v40_scanned_posts_curated_quota.json" ]]; then
-    rsync -az -e "${RSYNC_SSH}" "${POOL_CORE}/.distill_cache/v40_scanned_posts_curated_quota.json" "${SSH_HOST}:/root/autodl-tmp/curated_batch/pool_cache/"
-  fi
+  for cfile in v70_dedup_full_queue.json v40_scanned_posts_curated_quota.json; do
+    if [[ -f "${OUT_ROOT}/.distill_cache/${cfile}" ]]; then
+      rsync -az -e "${RSYNC_SSH}" "${OUT_ROOT}/.distill_cache/${cfile}" "${SSH_HOST}:/root/autodl-tmp/curated_batch/pool_cache/"
+    elif [[ -f "${POOL_ROOT}/.distill_cache/${cfile}" ]]; then
+      rsync -az -e "${RSYNC_SSH}" "${POOL_ROOT}/.distill_cache/${cfile}" "${SSH_HOST}:/root/autodl-tmp/curated_batch/pool_cache/"
+    elif [[ -f "${POOL_CORE}/.distill_cache/${cfile}" ]]; then
+      rsync -az -e "${RSYNC_SSH}" "${POOL_CORE}/.distill_cache/${cfile}" "${SSH_HOST}:/root/autodl-tmp/curated_batch/pool_cache/"
+    fi
+  done
 fi
 else
   echo "=== [SKIP_PUSH=1] 跳过部署与文件上传，直接启动云端批跑与边生成边回传 ==="
@@ -470,7 +484,7 @@ fi
 
 if [[ "${PULL_ONLY}" != "1" ]]; then
 echo "=== [3/5] 云端按批连续极速生成（双实例并发 + 每 40 帖即冻结快照回传，防欠费零丢图） ==="
-ssh "${SSH_EXTRA_OPTS[@]}" "${SSH_HOST}" "TARGET_CATS='${TARGET_CATS}' BATCH_SIZE_CATS='${BATCH_SIZE_CATS}' MAX_POSTS_PER_BATCH='${MAX_POSTS_PER_BATCH}' CLEAN_REMOTE_AFTER_PULL='${CLEAN_REMOTE_AFTER_PULL}' DISTILL_APPEND_ONLY='${DISTILL_APPEND_ONLY}' SCAN_PRESET='${SCAN_PRESET}' bash -s" <<'UPLOAD_SCRIPT_EOF'
+ssh "${SSH_EXTRA_OPTS[@]}" "${SSH_HOST}" "TARGET_CATS='${TARGET_CATS}' BATCH_SIZE_CATS='${BATCH_SIZE_CATS}' MAX_POSTS_PER_BATCH='${MAX_POSTS_PER_BATCH}' CLEAN_REMOTE_AFTER_PULL='${CLEAN_REMOTE_AFTER_PULL}' DISTILL_APPEND_ONLY='${DISTILL_APPEND_ONLY}' SCAN_PRESET='${SCAN_PRESET}' SKIP_CLOUD_ANALYZE='${SKIP_CLOUD_ANALYZE}' SKIP_CLOUD_POSES='${SKIP_CLOUD_POSES}' bash -s" <<'UPLOAD_SCRIPT_EOF'
 set -euo pipefail
 mkdir -p /root/autodl-tmp/curated_batch/ready_batches /root/autodl-tmp/logs
 rm -rf /root/autodl-tmp/curated_batch/ready_batches/*
@@ -489,13 +503,19 @@ MAX_POSTS_PER_BATCH="${MAX_POSTS_PER_BATCH}"
 CLEAN_REMOTE_AFTER_PULL="${CLEAN_REMOTE_AFTER_PULL}"
 SCAN_PRESET_VAL="${SCAN_PRESET}"
 export DISTILL_APPEND_ONLY="${DISTILL_APPEND_ONLY}"
+export SKIP_CLOUD_ANALYZE="${SKIP_CLOUD_ANALYZE:-1}"
+export SKIP_CLOUD_POSES="${SKIP_CLOUD_POSES:-1}"
 EXIT_FILE="/root/autodl-tmp/logs/curated_batch.exitcode"
 
 trap 'rc=\$?; echo "\${rc}" > "\${EXIT_FILE}"' EXIT
 
 mkdir -p "\${IN}/.distill_cache" "\${READY_ROOT}" /root/autodl-tmp/logs
-if [[ "\${SCAN_PRESET_VAL}" != "raw_all" && "\${SCAN_PRESET_VAL}" != "full" && -f /root/autodl-tmp/curated_batch/pool_cache/v40_scanned_posts_curated_quota.json ]]; then
-  cp -f /root/autodl-tmp/curated_batch/pool_cache/v40_scanned_posts_curated_quota.json "\${IN}/.distill_cache/"
+if [[ "\${SCAN_PRESET_VAL}" != "raw_all" && "\${SCAN_PRESET_VAL}" != "full" ]]; then
+  for cf in v70_dedup_full_queue.json v40_scanned_posts_curated_quota.json; do
+    if [[ -f "/root/autodl-tmp/curated_batch/pool_cache/\${cf}" ]]; then
+      cp -f "/root/autodl-tmp/curated_batch/pool_cache/\${cf}" "\${IN}/.distill_cache/"
+    fi
+  done
 fi
 
 if [[ ! -d "\${OUT}/动作" && ! -d "\${OUT}/规则" && -d "\${OUT}/03_system_assets_pack" ]]; then
@@ -524,13 +544,16 @@ env["FAST_VISION_LOCAL_LOOPBACK"] = "1"
 tool = "/root/autodl-tmp/fast_distill/scripts/distiller_tool.py"
 
 curated_cache = in_dir / ".distill_cache" / "v40_scanned_posts_curated_quota.json"
-if scan_preset_cfg in ("raw_all", "full", "curated", "core"):
+dedup_cache = in_dir / ".distill_cache" / "v70_dedup_full_queue.json"
+if scan_preset_cfg in ("raw_all", "full", "curated", "core", "dedup_poses"):
     scan_preset_arg = scan_preset_cfg
 else:
     scan_preset_arg = "curated" if curated_cache.is_file() else "auto"
 
 if scan_preset_arg == "raw_all":
     src_cache_file = out_dir / ".distill_cache" / "v40_scanned_posts_raw_all.json"
+elif scan_preset_arg == "dedup_poses":
+    src_cache_file = dedup_cache if dedup_cache.is_file() else (curated_cache if curated_cache.is_file() else out_dir / ".distill_cache" / "v70_dedup_full_queue.json")
 elif scan_preset_arg == "curated" and curated_cache.is_file():
     src_cache_file = curated_cache
 else:
@@ -652,6 +675,15 @@ for b_idx, mb in enumerate(micro_batches, 1):
     else:
         b_env.pop("DISTILL_BATCH_POST_UIDS_FILE", None)
 
+    skip_cloud_poses = (
+        str(os.environ.get("SKIP_CLOUD_POSES", "1")).strip() == "1"
+        or Path("/root/autodl-tmp/curated_batch/.skip_cloud_poses").is_file()
+    ) and str(os.environ.get("SKIP_CLOUD_POSES", "")).strip() != "0"
+    gen_step = "scenes" if skip_cloud_poses else "gen"
+    if skip_cloud_poses:
+        b_env["SKIP_CLOUD_POSES"] = "1"
+        print(f"[BATCH {b_idx}/{total_batches}] [SKIP_CLOUD_POSES=1] 切换云端 100% 纯场景空镜冲刺 (--step scenes --defer-vlm)", flush=True)
+
     gen_cmd = [
         sys.executable, tool, "distill-dynamic",
         "--input-dir", str(in_dir),
@@ -663,25 +695,32 @@ for b_idx, mb in enumerate(micro_batches, 1):
         "--concurrency", gen_conc,
         "--scan-preset", scan_preset_arg,
         "--defer-vlm",
-        "--step", "gen",
+        "--step", gen_step,
     ]
-    if b_idx == 1:
+    if b_idx == 1 and not skip_cloud_poses:
         gen_cmd.insert(-2, "--repair-broken")
     subprocess.run(gen_cmd, env=b_env, check=True)
 
-    analyze_cmd = [
-        sys.executable, tool, "distill-dynamic",
-        "--input-dir", str(in_dir),
-        "--out-dir", str(out_dir),
-        "--categories", cats_arg,
-        "--h3-url", "http://127.0.0.1:6006",
-        "--vlm-url", "http://127.0.0.1:6006",
-        "--concurrency", ana_conc,
-        "--scan-preset", scan_preset_arg,
-        "--no-refresh-colors",
-        "--step", "analyze",
-    ]
-    subprocess.run(analyze_cmd, env=b_env, check=True)
+    skip_cloud_analyze = (
+        str(os.environ.get("SKIP_CLOUD_ANALYZE", "1")).strip() == "1"
+        or Path("/root/autodl-tmp/curated_batch/.skip_cloud_analyze").is_file()
+    ) and str(os.environ.get("SKIP_CLOUD_ANALYZE", "")).strip() != "0"
+    if skip_cloud_analyze:
+        print(f"[BATCH {b_idx}/{total_batches}] [SKIP_CLOUD_ANALYZE=1] 跳过云端 --step analyze，纯生图完成即刻打包 READY", flush=True)
+    else:
+        analyze_cmd = [
+            sys.executable, tool, "distill-dynamic",
+            "--input-dir", str(in_dir),
+            "--out-dir", str(out_dir),
+            "--categories", cats_arg,
+            "--h3-url", "http://127.0.0.1:6006",
+            "--vlm-url", "http://127.0.0.1:6006",
+            "--concurrency", ana_conc,
+            "--scan-preset", scan_preset_arg,
+            "--no-refresh-colors",
+            "--step", "analyze",
+        ]
+        subprocess.run(analyze_cmd, env=b_env, check=True)
     bp_file.unlink(missing_ok=True)
 
     indexed_rels: set[str] = set()
@@ -793,7 +832,7 @@ fi
 echo "=== [4/5] 启动本机后台流式增量回传监听（与云端 GPU 下一批生成 100% 并行重叠；输入原目录绝对只读） ==="
 
 python3 - "${OUT_ROOT}" "${POOL_ROOT}" "${POOL_CORE}" "${SKILL_SCRIPTS_DIR}" "${AUTO_ARCHIVE_CLEANED}" "${SSH_HOST}" "${SSH_CONFIG_FILE}" "${CLEAN_REMOTE_AFTER_PULL}" "${PULL_STREAMS}" "${USE_TOS_RELAY}" "${SSH_CTL_PATH}" "${LIVE_SYNC_INTERVAL_SEC}" "${SCAN_PRESET}" <<'STREAM_PULL_PY'
-import json, os, shutil, subprocess, sys, tarfile, time
+import json, os, random, shutil, subprocess, sys, tarfile, threading, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -828,9 +867,13 @@ is_zh = (out_root / "动作").is_dir() or (out_root / "规则" / "资产清单.j
 local_pack = out_root if is_zh else (out_root / "03_system_assets_pack")
 remote_pack = "/root/autodl-tmp/curated_batch/out" if is_zh else "/root/autodl-tmp/curated_batch/out/03_system_assets_pack"
 local_pack.mkdir(parents=True, exist_ok=True)
-stage_root = out_root / ".distill_cache" / "pull_stage"
+stage_root = Path(os.environ.get("PULL_NVME_STAGE_ROOT") or (Path.home() / ".cache" / "jd-seed-asset-distiller" / "pull_stage" / ssh_host))
 stage_root.mkdir(parents=True, exist_ok=True)
 uv_bin = os.environ.get("UV_BIN") or shutil.which("uv") or str(Path.home() / ".local" / "bin" / "uv")
+_GLOBAL_TAR_SSH_SEM = threading.Semaphore(max(1, min(pull_streams, 3)))
+_TAR_EXTRA_FLAGS = ["--no-same-owner", "--no-same-permissions"]
+if subprocess.run(["tar", "--no-mac-metadata", "--help"], capture_output=True).returncode == 0:
+    _TAR_EXTRA_FLAGS.append("--no-mac-metadata")
 tool_py = str(skill_scripts_dir / "distiller_tool.py")
 
 def _ssh_ctl_prefix(timeout: int = 30) -> list[str]:
@@ -877,44 +920,72 @@ def run_ssh(cmd: str, timeout: int = 30) -> str:
     raise last_err
 
 def pull_tar_from_root(label: str, remote_base: str, rels: list[str], local_base: Path) -> str:
-    manifest_txt = "\n".join(rels) + "\n"
+    manifest_bytes = ("\n".join(rels) + "\n").encode("utf-8")
     last_err: Exception | None = None
     for attempt in range(1, 4):
         t0 = time.time()
-        p_ssh = subprocess.Popen(
-            _ssh_stream_prefix(30) + [f"tar -cf - -C '{remote_base}' -T -"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
-        p_tar = subprocess.Popen(
-            ["tar", "-xf", "-", "-C", str(local_base)],
-            stdin=p_ssh.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
+        p_ssh: subprocess.Popen[bytes] | None = None
+        p_tar: subprocess.Popen[bytes] | None = None
+        ssh_err_chunks: list[bytes] = []
+        err_t = b""
         try:
-            assert p_ssh.stdin is not None
-            p_ssh.stdin.write(manifest_txt.encode("utf-8"))
-            p_ssh.stdin.close()
-        except Exception:
-            pass
-        if p_ssh.stdout:
-            p_ssh.stdout.close()
-        _, err_t = p_tar.communicate()
-        err_s = p_ssh.stderr.read() if p_ssh.stderr else b""
-        p_ssh.wait()
-        if p_ssh.returncode == 0 and p_tar.returncode == 0:
-            return f"  [STREAM_PULL_OK] {label} ({len(rels)} files) in {time.time()-t0:.1f}s"
-        for proc in (p_tar, p_ssh):
-            if proc.poll() is None:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-        last_err = RuntimeError(
-            f"{label} failed (attempt {attempt}/3): ssh={p_ssh.returncode} ({err_s.decode(errors='replace')}) "
-            f"tar={p_tar.returncode} ({err_t.decode(errors='replace')})"
-        )
+            with _GLOBAL_TAR_SSH_SEM:
+                p_ssh = subprocess.Popen(
+                    _ssh_stream_prefix(30) + [f"tar -cf - -C '{remote_base}' -T -"],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                )
+                p_tar = subprocess.Popen(
+                    ["tar", "-xf", "-", *_TAR_EXTRA_FLAGS, "-C", str(local_base)],
+                    stdin=p_ssh.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                )
+                if p_ssh.stdout:
+                    p_ssh.stdout.close()
+
+                def _write_manifest() -> None:
+                    try:
+                        if p_ssh is not None and p_ssh.stdin is not None:
+                            p_ssh.stdin.write(manifest_bytes)
+                            p_ssh.stdin.flush()
+                            p_ssh.stdin.close()
+                    except Exception:
+                        pass
+
+                def _drain_ssh_err() -> None:
+                    try:
+                        if p_ssh is not None and p_ssh.stderr is not None:
+                            ssh_err_chunks.append(p_ssh.stderr.read())
+                    except Exception:
+                        pass
+
+                t_in = threading.Thread(target=_write_manifest, daemon=True)
+                t_err = threading.Thread(target=_drain_ssh_err, daemon=True)
+                t_in.start()
+                t_err.start()
+                _, err_t = p_tar.communicate(timeout=600)
+                t_in.join(timeout=2.0)
+                t_err.join(timeout=2.0)
+                p_ssh.wait(timeout=15)
+                if p_ssh.returncode == 0 and p_tar.returncode == 0:
+                    return f"  [STREAM_PULL_OK] {label} ({len(rels)} files) in {time.time()-t0:.1f}s"
+                err_s = b"".join(ssh_err_chunks)
+                last_err = RuntimeError(
+                    f"{label} failed (attempt {attempt}/3): ssh={p_ssh.returncode} ({err_s.decode(errors='replace')[:300]}) "
+                    f"tar={p_tar.returncode} ({err_t.decode(errors='replace')[:300]})"
+                )
+        except Exception as exc:
+            last_err = exc
+        finally:
+            for proc in (p_tar, p_ssh):
+                if proc is not None and proc.poll() is None:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=2)
+                    except Exception:
+                        pass
         if attempt < 3:
-            print(f"  [STREAM_PULL_RETRY] {label} 第 {attempt}/3 次拉回失败，{3 * attempt}s 后重试...", flush=True)
-            time.sleep(3 * attempt)
+            delay = round(3 * attempt + random.uniform(0.5, 2.5), 1)
+            print(f"  [STREAM_PULL_RETRY] {label} 第 {attempt}/3 次拉回失败 ({last_err})，{delay}s 后重试...", flush=True)
+            time.sleep(delay)
     assert last_err is not None
     raise last_err
 
@@ -1007,26 +1078,54 @@ def download_batch_to_stage(b_name: str) -> dict:
     img_remote_base = f"{b_remote}/files" if bundle.get("has_files") else remote_pack
 
     stage_dir = stage_root / b_name
-    if stage_dir.exists():
-        shutil.rmtree(stage_dir, ignore_errors=True)
     stage_dir.mkdir(parents=True, exist_ok=True)
 
-    pulled_tos = _try_pull_via_tos(b_name, img_remote_base, delta_files, b_remote, rule_rels, stage_dir)
+    def _already_valid_local(rel: str) -> bool:
+        for base_d in (local_pack, stage_dir):
+            cand = base_d / rel
+            try:
+                if cand.is_file() and cand.stat().st_size > 512:
+                    return True
+            except OSError:
+                pass
+        return False
+
+    missing_deltas = [rel for rel in delta_files if not _already_valid_local(rel)]
+    skipped_cnt = len(delta_files) - len(missing_deltas)
+    if skipped_cnt > 0:
+        print(f"  [PULL_RESUME] {b_name}: 命中本机/暂存已存在 {skipped_cnt}/{len(delta_files)} 图，仅需补拉缺失 {len(missing_deltas)} 图", flush=True)
+
+    pulled_tos = False
+    if missing_deltas or rule_rels:
+        pulled_tos = _try_pull_via_tos(b_name, img_remote_base, missing_deltas, b_remote, rule_rels, stage_dir)
     if not pulled_tos:
-        stream_jobs: list[tuple[str, str, list[str]]] = []
-        if delta_files:
-            buckets: list[list[str]] = [[] for _ in range(pull_streams)]
-            for i, rel in enumerate(delta_files):
-                buckets[i % pull_streams].append(rel)
-            for i, b_list in enumerate(buckets):
-                if b_list:
-                    stream_jobs.append((f"{b_name}_img_{i+1}", img_remote_base, b_list))
+        stream_jobs: list[tuple[str, str, list[str], bool]] = []
+        if missing_deltas:
+            micro_sz = 100
+            chunks = [missing_deltas[i : i + micro_sz] for i in range(0, len(missing_deltas), micro_sz)]
+            for i, b_list in enumerate(chunks, 1):
+                stream_jobs.append((f"{b_name}_img_{i}/{len(chunks)}", img_remote_base, b_list, True))
         if rule_rels:
-            stream_jobs.append((f"{b_name}_rules", b_remote, rule_rels))
+            stream_jobs.append((f"{b_name}_rules", b_remote, rule_rels, False))
         if stream_jobs:
             with ThreadPoolExecutor(max_workers=min(pull_streams, len(stream_jobs))) as ex:
-                for fut in as_completed([ex.submit(pull_tar_from_root, lbl, rbase, rels, stage_dir) for lbl, rbase, rels in stream_jobs]):
-                    print(fut.result(), flush=True)
+                fut_map = {
+                    ex.submit(pull_tar_from_root, lbl, rbase, rels, stage_dir): (lbl, rels, is_img_chunk)
+                    for lbl, rbase, rels, is_img_chunk in stream_jobs
+                }
+                for fut in as_completed(fut_map):
+                    msg = fut.result()
+                    lbl, rels, is_img_chunk = fut_map[fut]
+                    moved_now = 0
+                    if is_img_chunk:
+                        for rel in rels:
+                            sp = stage_dir / rel
+                            dp = local_pack / rel
+                            if sp.is_file():
+                                dp.parent.mkdir(parents=True, exist_ok=True)
+                                shutil.move(str(sp), str(dp))
+                                moved_now += 1
+                    print(f"{msg}" + (f" -> 即刻归位 {moved_now} 图" if moved_now else ""), flush=True)
 
     return {
         "b_name": b_name,
@@ -1062,13 +1161,15 @@ def finalize_staged_batch(dl_info: dict) -> None:
     # 本机 macOS PingFang SC 增量渲染色卡 + 规则 + 门禁校验（中间微批跳过全盘 ExFAT 重复扫盘，分片收尾统一渲染校验）
     if b_tot <= 1 or b_idx >= b_tot:
         if cats_arg:
-            for st in ("colors", "rules"):
+            has_persona_json = (local_pack / "规则" / "素人骨相卡.json").is_file() or (local_pack / "cards" / "persona_cards.json").is_file()
+            final_steps = ("colors", "rules") if has_persona_json else ("personas", "colors", "rules")
+            for st in final_steps:
                 run_uv_distill([
                     "distill-dynamic",
                     "--input-dir", str(pool_core),
                     "--out-dir", str(out_root),
                     "--categories", cats_arg,
-                    "--scan-preset", scan_preset_cfg if scan_preset_cfg in ("raw_all", "full", "curated", "core") else "auto",
+                    "--scan-preset", scan_preset_cfg if scan_preset_cfg in ("raw_all", "full", "curated", "core", "dedup_poses") else "auto",
                     "--step", st,
                 ])
         val_proc = run_uv_distill(["validate-dynamic", "--out-dir", str(out_root)], capture=True, check=False)
@@ -1158,6 +1259,8 @@ def finalize_staged_batch(dl_info: dict) -> None:
 
 def _live_sync_tick() -> None:
     """后台每 20 秒增量热备份远端已生成图，防止云机欠费突然关机丢失当前微批半程产图。"""
+    if any(not f.done() for _, f in pending_dl):
+        return
     rsync_e = "ssh -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=10 -o ServerAliveCountMax=2 -c aes128-gcm@openssh.com"
     if ssh_cfg and Path(ssh_cfg).is_file():
         rsync_e += f" -F {ssh_cfg}"
@@ -1183,7 +1286,7 @@ def _live_sync_tick() -> None:
 pulled: set[str] = set()
 remote_ec = None
 last_live_sync = 0.0
-with ThreadPoolExecutor(max_workers=2) as dl_pool, ThreadPoolExecutor(max_workers=1) as fin_pool:
+with ThreadPoolExecutor(max_workers=1) as dl_pool, ThreadPoolExecutor(max_workers=1) as fin_pool:
     pending_dl: list[tuple[str, object]] = []
     pending_fin: list[tuple[str, object]] = []
 

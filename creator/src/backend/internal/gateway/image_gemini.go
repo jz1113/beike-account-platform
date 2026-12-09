@@ -59,7 +59,7 @@ func geminiLegacy25ImageModel(model string) bool {
 	if !strings.Contains(id, "nano-banana") && !strings.Contains(id, "nanobanana") {
 		return false
 	}
-	for _, token := range []string{"2.1", "3.1", "pro", "lite", "-hd", "-1k", "-2k", "-4k"} {
+	for _, token := range []string{"2.1", "3.1", "nano-banana-3", "pro", "lite", "-hd", "-1k", "-2k", "-4k"} {
 		if strings.Contains(id, token) {
 			return false
 		}
@@ -72,7 +72,7 @@ func geminiSupportsExtendedRatios(model string) bool {
 	if !IsGeminiImageModel(id) || geminiLiteImageModel(id) || strings.Contains(id, "pro") || geminiLegacy25ImageModel(id) {
 		return false
 	}
-	return strings.Contains(id, "2.1") || strings.Contains(id, "3.1-flash") || id == "nano-banana-2" || strings.HasPrefix(id, "nano-banana-2-")
+	return strings.Contains(id, "2.1") || strings.Contains(id, "3.1-flash") || strings.Contains(id, "nano-banana-3") || id == "nano-banana-2" || strings.HasPrefix(id, "nano-banana-2-")
 }
 
 func geminiSupportedRatios(model string) []string {

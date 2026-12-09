@@ -62,6 +62,7 @@ import {
   filterJdProductionItemsByTrack,
   isJdSkuActivelyProducing,
   type ProductionTrackKey,
+  partitionJdProductionRetryTargets,
   resolveJdProductionBarColor,
   resolveJdProductionCardStatusMeta,
 } from './jdProductionPoolTrack';
@@ -219,7 +220,9 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
   });
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
   const [exportingTable, setExportingTable] = useState(false);
-  const [enqueuingAuto, setEnqueuingAuto] = useState(false);
+  const [enqueuingStage, setEnqueuingStage] = useState<
+    'multiview' | 'post' | null
+  >(null);
   const [stoppingAuto, setStoppingAuto] = useState(false);
   const prevFilterDoneRef = useRef<number>(0);
   const prevFilterRunningRef = useRef<boolean>(false);
@@ -346,6 +349,19 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
     [facetMatchedItems, track],
   );
 
+  const retryTargetsSummary = useMemo(() => {
+    const selectedSet = new Set(
+      selectedRowKeys
+        .map((k) => Number(k))
+        .filter((n) => Number.isFinite(n) && n > 0),
+    );
+    const scopeItems =
+      selectedSet.size > 0
+        ? filteredItems.filter((it) => selectedSet.has(it.id))
+        : filteredItems;
+    return partitionJdProductionRetryTargets(scopeItems);
+  }, [filteredItems, selectedRowKeys]);
+
   const pagedCardSkus = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
     return filteredItems.slice(start, start + pageSize);
@@ -465,33 +481,46 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
     history.push(`/jd/graphic/detail?${qs.toString()}`);
   };
 
-  const handleEnqueueRetry = async () => {
-    if (enqueuingAuto) return;
-    const selectedIds = selectedRowKeys
-      .map((k) => Number(k))
-      .filter((n) => Number.isFinite(n) && n > 0);
+  const handleEnqueueByStage = async (stage: 'multiview' | 'post') => {
+    if (enqueuingStage) return;
     const targetIds =
-      selectedIds.length > 0 ? selectedIds : filteredItems.map((it) => it.id);
+      stage === 'multiview'
+        ? retryTargetsSummary.multiviewIds
+        : retryTargetsSummary.postIds;
     if (targetIds.length === 0) {
-      message.warning('当前暂无需要重试或补做的商品');
+      message.warning(
+        stage === 'multiview'
+          ? '当前范围内商品多视图均已就绪，无需补做多视图'
+          : '当前范围内暂无多视图已就绪的待生图商品，请先补做多视图',
+      );
       return;
     }
-    setEnqueuingAuto(true);
+    setEnqueuingStage(stage);
     try {
-      const res = await jdApi.enqueueJdGraphicAutoProduce(targetIds);
+      const res = await jdApi.enqueueJdGraphicAutoProduce(targetIds, stage);
       setSelectedRowKeys([]);
       if (res.enqueued > 0) {
-        message.success(`已将 ${res.enqueued} 个商品排入后台自动制作队列`);
+        message.success(
+          stage === 'multiview'
+            ? `已将 ${res.enqueued} 个商品排入 16:9 多视图生成队列（gpt-image-2 · 50 并发）`
+            : `已将 ${res.enqueued} 个商品排入正式成图生成队列（50 并发）`,
+        );
       } else if (res.alreadyRunning > 0) {
         message.info(`所选商品中有 ${res.alreadyRunning} 个已在后台制作中`);
+      } else if (stage === 'post' && (res.skippedNoMultiview || 0) > 0) {
+        message.info('所选商品尚未完成 16:9 多视图生成，请先补做多视图');
       } else {
-        message.info('当前选定商品暂无待补做或可重做的槽位');
+        message.info(
+          stage === 'multiview'
+            ? '当前选定商品多视图均已就绪'
+            : '当前选定商品暂无待补做或可重做的正式生图槽位',
+        );
       }
       await refreshAll();
     } catch (err) {
       message.error(err instanceof Error ? err.message : '排入后台队列失败');
     } finally {
-      setEnqueuingAuto(false);
+      setEnqueuingStage(null);
     }
   };
 
@@ -623,20 +652,72 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
     summary?.pendingAuditPosts ?? externalSummary?.pendingAuditPosts ?? 0;
 
   const renderTrackPrimaryAction = () => {
-    if (track === 'unproduced') {
+    const hasSelection = selectedRowKeys.length > 0;
+    if (track === 'all') {
+      const mvCount = retryTargetsSummary.multiviewIds.length;
+      const mvHasFailed = retryTargetsSummary.multiviewFailedCount > 0;
+      const mvLabel = hasSelection
+        ? mvHasFailed
+          ? `多视图重试已选 (${mvCount})`
+          : `补做已选多视图 (${mvCount})`
+        : mvHasFailed
+          ? `多视图重试 / 补做 (${mvCount})`
+          : `补做多视图 (${mvCount})`;
+
       return (
-        <Button
-          type="primary"
-          icon={<ReloadOutlined />}
-          loading={enqueuingAuto}
-          disabled={filteredItems.length === 0}
-          style={{ height: 36, borderRadius: 9 }}
-          onClick={() => void handleEnqueueRetry()}
+        <Tooltip
+          title={
+            mvCount === 0
+              ? '当前范围内商品 16:9 多视图均已就绪'
+              : '仅对多视图「待生成/失败」商品生成 16:9 实物档案板（gpt-image-2 · 50 并发），不触发正式生图'
+          }
         >
-          {selectedRowKeys.length > 0
-            ? `重试 / 补做已选 (${selectedRowKeys.length})`
-            : `一键重试 / 补做 (${filteredItems.length})`}
-        </Button>
+          <span style={{ display: 'inline-block' }}>
+            <Button
+              type={mvCount > 0 ? 'primary' : 'default'}
+              danger={mvHasFailed}
+              icon={<AppstoreOutlined />}
+              loading={enqueuingStage === 'multiview'}
+              disabled={mvCount === 0 || enqueuingStage !== null}
+              style={{ height: 36, borderRadius: 9 }}
+              onClick={() => void handleEnqueueByStage('multiview')}
+            >
+              {mvLabel}
+            </Button>
+          </span>
+        </Tooltip>
+      );
+    }
+    if (track === 'unproduced') {
+      const postCount = retryTargetsSummary.postIds.length;
+      const mvPendingCount = retryTargetsSummary.multiviewIds.length;
+      const postLabel = hasSelection
+        ? `正式生图已选 (${postCount})`
+        : `正式生图 / 补做 (${postCount})`;
+
+      return (
+        <Tooltip
+          title={
+            postCount === 0
+              ? mvPendingCount > 0
+                ? '请先切至「全部就绪」完成商品 16:9 多视图补做后再触发正式生图'
+                : '当前范围内暂无待制作商品'
+              : '仅对多视图已就绪的商品执行 3:4 正式种草生图（50 并发）'
+          }
+        >
+          <span style={{ display: 'inline-block' }}>
+            <Button
+              type={postCount > 0 ? 'primary' : 'default'}
+              icon={<ReloadOutlined />}
+              loading={enqueuingStage === 'post'}
+              disabled={postCount === 0 || enqueuingStage !== null}
+              style={{ height: 36, borderRadius: 9 }}
+              onClick={() => void handleEnqueueByStage('post')}
+            >
+              {postLabel}
+            </Button>
+          </span>
+        </Tooltip>
       );
     }
     if (track === 'producing') {
@@ -692,18 +773,19 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
       );
     }
     if (track === 'rejected') {
+      const rejPostCount = retryTargetsSummary.postIds.length;
       return (
         <Button
           type="primary"
           icon={<ReloadOutlined />}
-          loading={enqueuingAuto}
-          disabled={filteredItems.length === 0}
+          loading={enqueuingStage === 'post'}
+          disabled={rejPostCount === 0}
           style={{ height: 36, borderRadius: 9 }}
-          onClick={() => void handleEnqueueRetry()}
+          onClick={() => void handleEnqueueByStage('post')}
         >
-          {selectedRowKeys.length > 0
-            ? `重做已选 (${selectedRowKeys.length})`
-            : `一键重做驳回 (${filteredItems.length})`}
+          {hasSelection
+            ? `重做已选正式成片 (${rejPostCount})`
+            : `一键重做驳回成片 (${rejPostCount})`}
         </Button>
       );
     }
@@ -938,14 +1020,16 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
           <Table<JdSkuPoolItem>
             rowKey="id"
             size="middle"
+            tableLayout="fixed"
             loading={isLoading}
             dataSource={filteredItems}
-            scroll={{ x: 1180 }}
+            scroll={{ x: 1160 }}
             onRow={(record) => ({
               onMouseEnter: () =>
                 preloadJdSkuImages(record, { priority: 'high' }),
             })}
             rowSelection={{
+              columnWidth: 44,
               selectedRowKeys,
               onChange: setSelectedRowKeys,
             }}
@@ -965,14 +1049,21 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
             columns={[
               {
                 title: '就绪商品与商详锚点',
-                width: 280,
                 render: (_, r) => {
                   const displayTitle = r.collectedTitle || r.skuName;
                   const part = partitionCollectedImages(r);
                   const imgCount = part.kept.length;
                   const propCount = Object.keys(r.props || {}).length;
                   return (
-                    <Flex gap={10} align="center">
+                    <Flex
+                      gap={10}
+                      align="center"
+                      style={{
+                        minWidth: 0,
+                        maxWidth: '100%',
+                        overflow: 'hidden',
+                      }}
+                    >
                       <JdThumb
                         src={buildJdThumbImageUrl(r.coverUrl)}
                         width={36}
@@ -980,10 +1071,11 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                         borderRadius={6}
                         iconSize={16}
                         style={{
+                          flexShrink: 0,
                           border: `1px solid ${token.colorBorderSecondary}`,
                         }}
                       />
-                      <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ minWidth: 0, flex: 1, overflow: 'hidden' }}>
                         <Tooltip title={displayTitle}>
                           <a
                             style={{
@@ -1027,6 +1119,7 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                           {r.brand && (
                             <span
                               style={{
+                                minWidth: 0,
                                 overflow: 'hidden',
                                 textOverflow: 'ellipsis',
                               }}
@@ -1059,9 +1152,16 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
               },
               {
                 title: '类目与训练技能簇',
-                width: 170,
+                width: 152,
                 render: (_, r) => (
-                  <div style={{ lineHeight: 1.4, maxWidth: 155 }}>
+                  <div
+                    style={{
+                      lineHeight: 1.4,
+                      minWidth: 0,
+                      maxWidth: '100%',
+                      overflow: 'hidden',
+                    }}
+                  >
                     <div
                       style={{
                         fontSize: 13,
@@ -1080,6 +1180,10 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                           fontSize: 11,
                           lineHeight: '16px',
                           padding: '0 6px',
+                          maxWidth: '100%',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          verticalAlign: 'bottom',
                         }}
                       >
                         {r.skillClusterLabel}
@@ -1089,31 +1193,8 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                 ),
               },
               {
-                title: '归属日期',
-                width: 116,
-                render: (_, r) => (
-                  <div style={{ lineHeight: 1.4, whiteSpace: 'nowrap' }}>
-                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>
-                      {r.assignDate || '-'}
-                    </div>
-                    <Text
-                      type="secondary"
-                      style={{
-                        fontSize: 11.5,
-                        display: 'block',
-                        maxWidth: 100,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                      }}
-                    >
-                      {r.sourceSheet || '分配导表'}
-                    </Text>
-                  </div>
-                ),
-              },
-              {
                 title: '多视图锚点',
-                width: 174,
+                width: 146,
                 render: (_, r) => {
                   const meta = getMultiviewStatusMeta(r.multiview);
                   if (meta.ready && r.multiview?.url) {
@@ -1192,7 +1273,7 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
               },
               {
                 title: '制作进度（产出 / 目标）',
-                width: 126,
+                width: 174,
                 render: (_, r) => (
                   <div style={{ whiteSpace: 'nowrap' }}>
                     <Text strong style={{ whiteSpace: 'nowrap' }}>
@@ -1221,7 +1302,7 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
               },
               {
                 title: '成片与审核定级',
-                width: 156,
+                width: 136,
                 render: (_, r) => {
                   const activelyProducing = isJdSkuActivelyProducing(r);
                   if (r.producedCount === 0 && !activelyProducing) {
@@ -1239,7 +1320,7 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                     );
                   }
                   return (
-                    <Space size={4} style={{ whiteSpace: 'nowrap' }}>
+                    <Space size={[4, 4]} wrap>
                       {activelyProducing && (
                         <Tag
                           icon={<LoadingOutlined />}
@@ -1274,8 +1355,7 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
               },
               {
                 title: '操作',
-                width: 148,
-                fixed: 'right',
+                width: 136,
                 onHeaderCell: () => ({ style: { whiteSpace: 'nowrap' } }),
                 onCell: () => ({ style: { whiteSpace: 'nowrap' } }),
                 render: (_, r) => {
@@ -1312,6 +1392,43 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                     </Space>
                   );
                 },
+              },
+              {
+                title: '归属日期',
+                width: 120,
+                render: (_, r) => (
+                  <div
+                    style={{
+                      lineHeight: 1.4,
+                      minWidth: 0,
+                      maxWidth: '100%',
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <div
+                      style={{
+                        fontSize: 12.5,
+                        fontWeight: 600,
+                        whiteSpace: 'nowrap',
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
+                    >
+                      {r.assignDate || '-'}
+                    </div>
+                    <Text
+                      type="secondary"
+                      style={{
+                        fontSize: 11.5,
+                        display: 'block',
+                        maxWidth: '100%',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {r.sourceSheet || '分配导表'}
+                    </Text>
+                  </div>
+                ),
               },
             ]}
           />
@@ -1365,7 +1482,7 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                       {r.collectedTitle || r.skuName}
                     </div>
                     <Text type="secondary" style={{ fontSize: 11.5 }}>
-                      {r.skuId} · {r.skillClusterLabel || r.catL3 || '-'}
+                      {r.skillClusterLabel || r.catL3 || '-'} · {r.skuId}
                     </Text>
                     <Flex
                       justify="space-between"
@@ -1386,10 +1503,13 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                     </Flex>
                     {(() => {
                       const mvMeta = getMultiviewStatusMeta(r.multiview);
+                      const multiviewUrl = mvMeta.ready
+                        ? r.multiview?.url
+                        : undefined;
                       return (
                         <Flex
                           align="center"
-                          justify="space-between"
+                          justify={multiviewUrl ? 'space-between' : 'flex-end'}
                           gap={8}
                           style={{
                             marginTop: 8,
@@ -1397,6 +1517,33 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                             borderTop: `1px dashed ${token.colorSplit}`,
                           }}
                         >
+                          {multiviewUrl && (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              style={{
+                                width: 48,
+                                height: 27,
+                                borderRadius: 4,
+                                overflow: 'hidden',
+                                border: `1px solid ${token.colorBorderSecondary}`,
+                                background: '#ffffff',
+                                flexShrink: 0,
+                              }}
+                            >
+                              <Image
+                                src={buildJdImageUrl(multiviewUrl)}
+                                alt=""
+                                fallback={JD_IMAGE_FALLBACK_DATA_URI}
+                                width={48}
+                                height={27}
+                                style={{
+                                  objectFit: 'contain',
+                                  display: 'block',
+                                  background: '#ffffff',
+                                }}
+                              />
+                            </div>
+                          )}
                           <Space size={6} align="center">
                             <Text type="secondary" style={{ fontSize: 11.5 }}>
                               16:9 锚点
@@ -1417,33 +1564,6 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                               {mvMeta.label}
                             </Tag>
                           </Space>
-                          {mvMeta.ready && r.multiview?.url && (
-                            <div
-                              onClick={(e) => e.stopPropagation()}
-                              style={{
-                                width: 48,
-                                height: 27,
-                                borderRadius: 4,
-                                overflow: 'hidden',
-                                border: `1px solid ${token.colorBorderSecondary}`,
-                                background: '#ffffff',
-                                flexShrink: 0,
-                              }}
-                            >
-                              <Image
-                                src={buildJdImageUrl(r.multiview.url)}
-                                alt=""
-                                fallback={JD_IMAGE_FALLBACK_DATA_URI}
-                                width={48}
-                                height={27}
-                                style={{
-                                  objectFit: 'contain',
-                                  display: 'block',
-                                  background: '#ffffff',
-                                }}
-                              />
-                            </div>
-                          )}
                         </Flex>
                       );
                     })()}

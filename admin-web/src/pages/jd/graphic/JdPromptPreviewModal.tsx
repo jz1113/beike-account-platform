@@ -453,10 +453,7 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
     }
 
     // Grid 模式（按 @图1 多视图 + @图2～@图5 独立动作/构图线稿(左上→右下) + @图6～@图9 独立空镜(左上→右下) 直传）
-    if (
-      useVisualAssets &&
-      shotsPlan.some((s) => Boolean(s.poseUrl))
-    ) {
+    if (useVisualAssets && shotsPlan.some((s) => Boolean(s.poseUrl))) {
       items.push({
         tag: `@图${nextIdx}～@图${nextIdx + 3}`,
         title: isObjectMode
@@ -1001,11 +998,7 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
                           {(s.gazeMode ||
                             s.expressionVibe ||
                             formatPropTagLabel(s.propTag)) && (
-                            <Flex
-                              gap={3}
-                              wrap="wrap"
-                              style={{ marginTop: 4 }}
-                            >
+                            <Flex gap={3} wrap="wrap" style={{ marginTop: 4 }}>
                               {s.gazeMode && (
                                 <Tag
                                   color="purple"
@@ -1180,7 +1173,8 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
                 )}
                 {selectedShot?.expressionVibe && runMode === 'single' && (
                   <Tag color="magenta" style={{ margin: 0, fontSize: 11 }}>
-                    神态：{formatExpressionVibeLabel(selectedShot.expressionVibe)}
+                    神态：
+                    {formatExpressionVibeLabel(selectedShot.expressionVibe)}
                   </Tag>
                 )}
                 {formatPropTagLabel(selectedShot?.propTag) &&

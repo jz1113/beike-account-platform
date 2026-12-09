@@ -42,7 +42,7 @@ func SanitizeAPIKey(raw string) string {
 	return s
 }
 
-// NormalizeDefaultSiteName 统一规整 4 个默认渠道名称，去除历史同步后缀
+// NormalizeDefaultSiteName 规整内置默认渠道名称并去除历史同步后缀，同时保留用户自定义的分组/项目名称
 func NormalizeDefaultSiteName(name, baseURL string) string {
 	trimmed := strings.TrimSpace(name)
 	trimmed = strings.TrimSuffix(trimmed, "（贝壳云图同步）")
@@ -52,19 +52,19 @@ func NormalizeDefaultSiteName(name, baseURL string) string {
 	lowerName := strings.ToLower(trimmed)
 	switch {
 	case strings.Contains(lowerURL, "api.sandai.cn") || strings.Contains(lowerURL, "api.sand.ai"):
-		if trimmed == "" || strings.Contains(lowerName, "sand ai") || strings.Contains(lowerName, "sandai") {
+		if trimmed == "" || lowerName == "sand ai" || lowerName == "sandai" || lowerName == "sand ai 中国站" || lowerName == "sand ai 中国站（magi-2 官方）" {
 			return "Sand AI"
 		}
 	case strings.Contains(lowerURL, "ai.comfly.org"):
-		if trimmed == "" || strings.Contains(lowerName, "comfly") {
+		if trimmed == "" || lowerName == "comfly" || lowerName == "comfly 主站" {
 			return "Comfly"
 		}
 	case strings.Contains(lowerURL, "api.soonstudio.ai"):
-		if trimmed == "" || strings.Contains(lowerName, "soon") {
+		if trimmed == "" || lowerName == "soon studio" || lowerName == "soonstudio" {
 			return "Soon Studio"
 		}
 	case strings.Contains(lowerURL, "api.openai.com"):
-		if trimmed == "" || strings.Contains(lowerName, "openai") {
+		if trimmed == "" || lowerName == "openai" || lowerName == "openai 官方" {
 			return "OpenAI"
 		}
 	}
@@ -118,22 +118,67 @@ func sanitizeSiteKey(protocolMode, baseURL, raw string) string {
 	return clean
 }
 
-const aiSiteCols = `id, name, base_url, api_key, protocol_mode, region, supported_models_json, model_mapping_json, allow_any_model, priority, enabled, source, last_check_status, last_check_msg, last_check_at, remark, updated_at`
+func parseSiteProjectKeys(raw string) []string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return []string{}
+	}
+	var items []string
+	if strings.HasPrefix(s, "[") {
+		_ = json.Unmarshal([]byte(s), &items)
+	} else {
+		items = strings.Split(s, ",")
+	}
+	seen := make(map[string]bool, len(items))
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		k := strings.TrimSpace(item)
+		low := strings.ToLower(k)
+		if k != "" && !seen[low] {
+			seen[low] = true
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+func normalizeSiteScopeAndProjects(scopeType string, keys []string) (string, []string) {
+	if !strings.EqualFold(strings.TrimSpace(scopeType), "project") {
+		return "global", []string{}
+	}
+	seen := make(map[string]bool, len(keys))
+	out := make([]string, 0, len(keys))
+	for _, item := range keys {
+		k := strings.TrimSpace(item)
+		low := strings.ToLower(k)
+		if k != "" && !seen[low] {
+			seen[low] = true
+			out = append(out, k)
+		}
+	}
+	return "project", out
+}
+
+const aiSiteCols = `id, name, base_url, api_key, protocol_mode, region, supported_models_json, model_mapping_json, allow_any_model, priority, enabled, source, scope_type, project_keys, group_name, lock_models, last_check_status, last_check_msg, last_check_at, remark, updated_at`
 
 func scanAiSite(scanner interface{ Scan(dest ...any) error }) (model.AiProviderSite, error) {
 	var s model.AiProviderSite
-	var modelsJSON, mapJSON string
-	var allowAny, enabled int
+	var modelsJSON, mapJSON, projKeysRaw string
+	var allowAny, enabled, lockModels int
 	err := scanner.Scan(
 		&s.ID, &s.Name, &s.BaseURL, &s.APIKey, &s.ProtocolMode, &s.Region,
 		&modelsJSON, &mapJSON, &allowAny, &s.Priority, &enabled, &s.Source,
+		&s.ScopeType, &projKeysRaw, &s.GroupName, &lockModels,
 		&s.LastCheckStatus, &s.LastCheckMsg, &s.LastCheckAt, &s.Remark, &s.UpdatedAt,
 	)
 	if err != nil {
 		return s, err
 	}
-	s.AllowAnyModel = allowAny == 1
+	s.LockModels = lockModels == 1
+	s.AllowAnyModel = allowAny == 1 && !s.LockModels
 	s.Enabled = enabled == 1
+	s.ScopeType, s.ProjectKeys = normalizeSiteScopeAndProjects(s.ScopeType, parseSiteProjectKeys(projKeysRaw))
+	s.GroupName = strings.TrimSpace(s.GroupName)
 	s.APIKey = sanitizeSiteKey(s.ProtocolMode, s.BaseURL, s.APIKey)
 	s.HasAPIKey = s.APIKey != ""
 	s.APIKeyMasked = MaskAPIKey(s.APIKey)
@@ -213,6 +258,11 @@ func (s *Store) SaveAiProviderSite(site model.AiProviderSite) (int64, error) {
 	if site.Source == "" {
 		site.Source = "manual"
 	}
+	site.ScopeType, site.ProjectKeys = normalizeSiteScopeAndProjects(site.ScopeType, site.ProjectKeys)
+	site.GroupName = strings.TrimSpace(site.GroupName)
+	if site.LockModels {
+		site.AllowAnyModel = false
+	}
 	if site.SupportedModels == nil {
 		site.SupportedModels = []string{}
 	}
@@ -221,6 +271,7 @@ func (s *Store) SaveAiProviderSite(site model.AiProviderSite) (int64, error) {
 	}
 	modelsB, _ := json.Marshal(site.SupportedModels)
 	mapB, _ := json.Marshal(site.ModelMapping)
+	projKeysB, _ := json.Marshal(site.ProjectKeys)
 
 	if site.ID > 0 {
 		tx, err := s.db.Begin()
@@ -256,11 +307,13 @@ func (s *Store) SaveAiProviderSite(site model.AiProviderSite) (int64, error) {
 			UPDATE ai_provider_sites
 			SET name = ?, base_url = ?, api_key = ?, protocol_mode = ?, region = ?,
 			    supported_models_json = ?, model_mapping_json = ?, allow_any_model = ?,
-			    priority = ?, enabled = ?, source = ?, remark = ?, updated_at = ?
+			    priority = ?, enabled = ?, source = ?, scope_type = ?, project_keys = ?,
+			    group_name = ?, lock_models = ?, remark = ?, updated_at = ?
 			WHERE id = ?`,
 			site.Name, site.BaseURL, apiKey, site.ProtocolMode, site.Region,
 			string(modelsB), string(mapB), boolToInt(site.AllowAnyModel),
-			site.Priority, boolToInt(site.Enabled), site.Source, site.Remark, now, site.ID,
+			site.Priority, boolToInt(site.Enabled), site.Source, site.ScopeType, string(projKeysB),
+			site.GroupName, boolToInt(site.LockModels), site.Remark, now, site.ID,
 		)
 		if err != nil {
 			return 0, err
@@ -278,17 +331,19 @@ func (s *Store) SaveAiProviderSite(site model.AiProviderSite) (int64, error) {
 		INSERT INTO ai_provider_sites (
 			name, base_url, api_key, protocol_mode, region,
 			supported_models_json, model_mapping_json, allow_any_model,
-			priority, enabled, source, last_check_status, last_check_msg, last_check_at, remark, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			priority, enabled, source, scope_type, project_keys, group_name, lock_models,
+			last_check_status, last_check_msg, last_check_at, remark, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		site.Name, site.BaseURL, cleanKey, site.ProtocolMode, site.Region,
 		string(modelsB), string(mapB), boolToInt(site.AllowAnyModel),
-		site.Priority, boolToInt(site.Enabled), site.Source, site.LastCheckStatus, site.LastCheckMsg, site.LastCheckAt, site.Remark, now,
+		site.Priority, boolToInt(site.Enabled), site.Source, site.ScopeType, string(projKeysB), site.GroupName, boolToInt(site.LockModels),
+		site.LastCheckStatus, site.LastCheckMsg, site.LastCheckAt, site.Remark, now,
 	)
 }
 
-// CleanupLegacyAiSites 原地自愈历史同步遗留的渠道名称尾巴与 JSON 数组方括号密钥
+// CleanupLegacyAiSites 原地自愈历史同步遗留的渠道名称尾巴与 JSON 数组方括号密钥（保留自定义项目/分组渠道名称）
 func (s *Store) CleanupLegacyAiSites() error {
-	rows, err := s.db.Query(`SELECT id, name, base_url, api_key, protocol_mode FROM ai_provider_sites`)
+	rows, err := s.db.Query(`SELECT id, name, base_url, api_key, protocol_mode, scope_type, group_name, lock_models FROM ai_provider_sites`)
 	if err != nil {
 		return err
 	}
@@ -301,11 +356,15 @@ func (s *Store) CleanupLegacyAiSites() error {
 	var fixes []legacyFix
 	for rows.Next() {
 		var id int64
-		var name, baseURL, rawKey, protocolMode string
-		if rows.Scan(&id, &name, &baseURL, &rawKey, &protocolMode) != nil {
+		var lockModels int
+		var name, baseURL, rawKey, protocolMode, scopeType, groupName string
+		if rows.Scan(&id, &name, &baseURL, &rawKey, &protocolMode, &scopeType, &groupName, &lockModels) != nil {
 			continue
 		}
-		cleanName := NormalizeDefaultSiteName(name, baseURL)
+		cleanName := name
+		if !strings.EqualFold(strings.TrimSpace(scopeType), "project") && strings.TrimSpace(groupName) == "" && lockModels == 0 {
+			cleanName = NormalizeDefaultSiteName(name, baseURL)
+		}
 		cleanKey := sanitizeSiteKey(protocolMode, baseURL, rawKey)
 		if cleanName != name || cleanKey != rawKey {
 			fixes = append(fixes, legacyFix{id: id, name: cleanName, apiKey: cleanKey, originalURL: baseURL, originalName: name, originalKey: rawKey})

@@ -41,8 +41,10 @@ requestRecord.mock.js
 
 # Go 后端编译产物与本地数据（SQLite 主库、WAL、上传文件、密钥与发布包）
 /backend/bin/
+/backend/novel-server
 /bin/
 /backend/setup_jd_graphic_sop
+nohup.out
 /backend/run_jd_multiview
 /backend/run_jd_posts
 /backend/data/

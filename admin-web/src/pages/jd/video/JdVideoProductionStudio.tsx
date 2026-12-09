@@ -49,8 +49,8 @@ import {
   Tag,
   Tooltip,
   Typography,
-  Upload,
   theme,
+  Upload,
 } from 'antd';
 import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -118,6 +118,12 @@ function getCollectFlow(sku: JdSkuPoolItem): {
     sku.imageFilter?.status === 'manual_salvage'
   ) {
     return { label: '无匹配 待回捞', tone: 'orange' };
+  }
+  if (
+    (sku.collectStatus === 'success' || sku.collectStatus === 'manual') &&
+    sku.multiview?.status === 'failed'
+  ) {
+    return { label: '多视图失败 待回捞', tone: 'red' };
   }
   if (sku.collectStatus === 'success') {
     const filterStatus = (sku.imageFilter?.status || '').trim().toLowerCase();
@@ -319,19 +325,17 @@ const JdVideoProductionStudio: React.FC = () => {
     placeholderData: keepPreviousData,
   });
 
-  const { data: collectJob } =
-    useQuery<JdCollectJobStatus>({
-      queryKey: ['jd-video-collect-job'],
-      queryFn: () => jdApi.getJdVideoCollectJob(),
-      refetchInterval: (q) => (q.state.data?.running ? 2000 : false),
-    });
+  const { data: collectJob } = useQuery<JdCollectJobStatus>({
+    queryKey: ['jd-video-collect-job'],
+    queryFn: () => jdApi.getJdVideoCollectJob(),
+    refetchInterval: (q) => (q.state.data?.running ? 2000 : false),
+  });
 
-  const { data: filterJob } =
-    useQuery<JdFilterJobStatus>({
-      queryKey: ['jd-video-filter-job'],
-      queryFn: () => jdApi.getJdVideoFilterJob(),
-      refetchInterval: (q) => (q.state.data?.running ? 2000 : false),
-    });
+  const { data: filterJob } = useQuery<JdFilterJobStatus>({
+    queryKey: ['jd-video-filter-job'],
+    queryFn: () => jdApi.getJdVideoFilterJob(),
+    refetchInterval: (q) => (q.state.data?.running ? 2000 : false),
+  });
 
   useEffect(() => {
     if (!collectJob) return;
@@ -504,7 +508,10 @@ const JdVideoProductionStudio: React.FC = () => {
       preloadJdSkuImages(targetItem, { includeFull: true, priority: 'high' });
     }
     const qs = new URLSearchParams({ id: String(skuId) });
-    if (targetItem?.imageFilter?.status === 'manual_salvage') {
+    if (
+      targetItem?.imageFilter?.status === 'manual_salvage' ||
+      targetItem?.multiview?.status === 'failed'
+    ) {
       qs.set('from', 'salvage');
     } else if (dateRange[0]) {
       qs.set('assignDate', dateRange[0]);
@@ -604,7 +611,15 @@ const JdVideoProductionStudio: React.FC = () => {
     setImportReceipt(receipt);
     await refreshAll();
     if (receipt.created + receipt.updated > 0) {
-      message.success('已导入独立视频 SKU 池（与图文池物理隔离）');
+      const enqueued = receipt.autoProduceEnqueued || 0;
+      const slotsTip = receipt.totalSlots
+        ? `（共 ${receipt.totalSlots} 个视频槽位）`
+        : '';
+      message.success(
+        enqueued > 0
+          ? `已导入独立视频 SKU 池${slotsTip}，并自动排入 ${enqueued} 个就绪商品补齐生成视频`
+          : `已导入独立视频 SKU 池${slotsTip}，将按每品缺口条数自动补齐生成（与图文池物理隔离）`,
+      );
     }
   };
 
@@ -1024,7 +1039,8 @@ const JdVideoProductionStudio: React.FC = () => {
                 title={
                   <Flex justify="space-between" align="center" wrap gap={8}>
                     <span>
-                      视频后台商详采集「{collectJob?.scopeLabel || '当前队列'}」：
+                      视频后台商详采集「{collectJob?.scopeLabel || '当前队列'}
+                      」：
                       {collectJob?.done || 0}/{collectJob?.total || 0}（成功{' '}
                       {collectJob?.succeeded || 0} · 失败{' '}
                       {collectJob?.failed || 0}）
@@ -1072,7 +1088,8 @@ const JdVideoProductionStudio: React.FC = () => {
                 title={
                   <Flex justify="space-between" align="center" wrap gap={8}>
                     <span>
-                      视频后台 AI 筛图「{filterJob?.scopeLabel || '当前队列'}」：
+                      视频后台 AI 筛图「{filterJob?.scopeLabel || '当前队列'}
+                      」：
                       {filterJob?.done || 0}/{filterJob?.total || 0}（成功{' '}
                       {filterJob?.succeeded || 0} · 回捞{' '}
                       {filterJob?.salvageCount || 0} · 失败{' '}
@@ -1413,7 +1430,9 @@ const JdVideoProductionStudio: React.FC = () => {
                             >
                               {r.imageFilter?.status === 'manual_salvage'
                                 ? '挑图回捞'
-                                : '采集与工坊'}
+                                : r.multiview?.status === 'failed'
+                                  ? '多视图回捞'
+                                  : '采集与工坊'}
                             </a>
                             <a
                               style={{ whiteSpace: 'nowrap' }}
@@ -1669,8 +1688,14 @@ const JdVideoProductionStudio: React.FC = () => {
           <Form.Item name="productUrl" label="京东商详页链接">
             <Input suffix={<LinkOutlined />} />
           </Form.Item>
-          <Form.Item name="mainImagesText" label="商品主图 URL（可选，每行一条）">
-            <Input.TextArea rows={2} placeholder="填写或上传本地参考图后自动标为手工建档可用" />
+          <Form.Item
+            name="mainImagesText"
+            label="商品主图 URL（可选，每行一条）"
+          >
+            <Input.TextArea
+              rows={2}
+              placeholder="填写或上传本地参考图后自动标为手工建档可用"
+            />
           </Form.Item>
           <div>
             <Text type="secondary" style={{ fontSize: 12 }}>
@@ -1724,12 +1749,12 @@ const JdVideoProductionStudio: React.FC = () => {
           />
           <Descriptions bordered size="small" column={1}>
             <Descriptions.Item label="SKU 物理隔离">
-              视频与图文 SKU 池完全独立、互不互通；1 个视频 SKU 最多产 5 条，同品
-              5 槽位场景、人设与素人音色自动防碰撞。
+              视频与图文 SKU 池完全独立、互不互通；1 个视频 SKU 最多产 5
+              条，同品 5 槽位场景、人设与素人音色自动防碰撞。
             </Descriptions.Item>
             <Descriptions.Item label="9:16 小黄车安全区">
-              底部 20% 预留给京东商品挂载卡与交互栏，主体示范落在垂直 18%～76%；口播硬字幕与安全花字统一压制在
-              Y≈1440px。
+              底部 20% 预留给京东商品挂载卡与交互栏，主体示范落在垂直
+              18%～76%；口播硬字幕与安全花字统一压制在 Y≈1440px。
             </Descriptions.Item>
             <Descriptions.Item label="真实感与防穿帮">
               缺背面视角锁定正面至 45°
@@ -1737,7 +1762,8 @@ const JdVideoProductionStudio: React.FC = () => {
             </Descriptions.Item>
             <Descriptions.Item label="口播与 5 秒重混">
               15s 口播卡死 52～62 字，禁止直播叫卖腔与 9
-              层违禁词；生成后保留纯净裸片支持 5 秒零视频算力换声、改词与切纯配乐模式。
+              层违禁词；生成后保留纯净裸片支持 5
+              秒零视频算力换声、改词与切纯配乐模式。
             </Descriptions.Item>
           </Descriptions>
         </Flex>

@@ -9,7 +9,7 @@
    - 自动检测地面占比、下半区护栏边缘密度、左侧竖管杂边、斜向暗部电线割颈线。
 2. purify_pose_wireframe & analyze_pose_geometry：
    - 分辨率比例自适应擦除，仅坐姿或检出水平框顶线时擦除垂直底座立柱，零误伤站姿双腿与器物盒体；
-   - 统一输出 #121212 加粗高对比重排线稿提升骨架控制力，并支持贴边幂等不二次缩小。
+   - 统一输出 #121212 抗锯齿高对比净底重排线稿提升骨架控制力，并支持贴边幂等不二次缩小。
 3. auto_plan_shots：
    - 全排列最优匹配空镜与线稿，覆写全焦段（0.7x / 1x / 1.2x / 1.5x / 2x / 3x），深街景坐姿严格缩至 47%。
 4. render_viewfinder_guide：
@@ -506,6 +506,20 @@ def _apply_erase_rects(
     return out
 
 
+def enhance_pose_wireframe_gray(
+    pose_gray_raw: Image.Image, *, scale_hint: float = 1.0
+) -> Image.Image:
+    """通过零膨胀自适应抗锯齿 S 曲线将重排灰度线稿加深为 #121212 高清净底线稿（防关节粘连糊团与浅灰阴影黑斑）。"""
+    arr = np.asarray(pose_gray_raw, dtype=np.float32)
+    sc = max(0.25, min(2.0, float(scale_hint or 1.0)))
+    black_floor = min(135.0, 96.0 + max(0.0, 0.78 - sc) * 115.0)
+    white_cut = 210.0
+    t = np.clip((arr - black_floor) / (white_cut - black_floor), 0.0, 1.0)
+    s = t * t * (3.0 - 2.0 * t)
+    enhanced = np.round(18.0 + (255.0 - 18.0) * s).astype(np.uint8)
+    return Image.fromarray(np.stack([enhanced, enhanced, enhanced], axis=-1))
+
+
 def recompose_pose_canvas(
     pose_path: Path,
     placement: dict[str, Any],
@@ -532,6 +546,7 @@ def recompose_pose_canvas(
     already_has_headroom = src_h_ratio <= 0.83
     mode = str(placement.get("mode", "free_box")).strip()
     canvas = Image.new("RGB", (cw, ch), (255, 255, 255))
+    scale = 1.0
 
     if mode == "free_box":
         patch = im.crop((xmin, ymin, xmax + 1, ymax + 1))
@@ -598,11 +613,9 @@ def recompose_pose_canvas(
     else:
         raise ValueError(f"不支持的 placement.mode: {mode}")
 
-    # 保留加粗前的细腻灰阶副本供取景器 AR 轮廓使用；导出图统一加粗压黑为 #121212
+    # 保留加深前的细腻灰阶副本供取景器 AR 轮廓使用；导出图采用零膨胀抗锯齿 S 曲线加深至 #121212
     pose_gray_raw = canvas.convert("L")
-    pose_thick_arr = np.array(pose_gray_raw.filter(ImageFilter.MinFilter(3)))
-    pose_bin = np.where(pose_thick_arr < 228, 18, 255).astype(np.uint8)
-    clean_canvas = Image.fromarray(np.stack([pose_bin, pose_bin, pose_bin], axis=-1))
+    clean_canvas = enhance_pose_wireframe_gray(pose_gray_raw, scale_hint=scale)
 
     return clean_canvas, {
         "mode": mode,

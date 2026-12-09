@@ -826,6 +826,9 @@ def _is_unrecoverable_job_error(err_msg: str | None) -> bool:
             "env_pure_bokeh_smear",
             "env_blurry_blank",
             "precheck_pure_bokeh_bg",
+            "precheck_collage_grid",
+            "image file is truncated",
+            "cannot identify image file",
         )
     )
 

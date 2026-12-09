@@ -340,6 +340,127 @@ func TestImportVisualAssetsFromDirPreservesPoolsThreeDimsAndAuditState(t *testin
 	}
 }
 
+func TestImportVisualAssetsInvertedSceneAndFlatPoseDirs(t *testing.T) {
+	srv, _, st, _, cleanup := setupDualSurfaceTestEnv(t)
+	defer cleanup()
+
+	packRoot := t.TempDir()
+	stillDir := filepath.Join(packRoot, "动作", "静物平铺")
+	seatedDir := filepath.Join(packRoot, "动作", "人物坐姿")
+	detailDir := filepath.Join(packRoot, "动作", "细节展示")
+	envIndoorDir := filepath.Join(packRoot, "场景", "人物空间", "室内")
+	envDeskDir := filepath.Join(packRoot, "场景", "桌面台面", "室外")
+	ruleDir := filepath.Join(packRoot, "规则")
+	for _, d := range []string{stillDir, seatedDir, detailDir, envIndoorDir, envDeskDir, ruleDir} {
+		_ = os.MkdirAll(d, 0o755)
+	}
+
+	tinyPNG := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+		0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+		0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
+		0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+		0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+		0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+		0x44, 0xAE, 0x42, 0x60, 0x82,
+	}
+	_ = os.WriteFile(filepath.Join(stillDir, "still-01.png"), tinyPNG, 0o644)
+	_ = os.WriteFile(filepath.Join(seatedDir, "seated-01.png"), tinyPNG, 0o644)
+	_ = os.WriteFile(filepath.Join(detailDir, "detail-01.png"), tinyPNG, 0o644)
+	_ = os.WriteFile(filepath.Join(envIndoorDir, "room-v1.png"), tinyPNG, 0o644)
+	_ = os.WriteFile(filepath.Join(envDeskDir, "desk-v1.png"), tinyPNG, 0o644)
+
+	poseIdx, _ := json.Marshal([]map[string]any{
+		{
+			"id":               "still-01",
+			"title":            "平铺桌面俯拍",
+			"product_mode":     "object",
+			"pose_pool":        "STILL_ITEM",
+			"file_path":        "动作/静物平铺/still-01.png",
+			"action_prompt_cn": "平铺静物线稿",
+		},
+		{
+			"id":               "seated-01",
+			"title":            "咖啡厅靠椅坐姿",
+			"slot":             "DYNAMIC_SEATED",
+			"shot_scale":       "SEATED_FULL",
+			"requires_seating": true,
+			"pose_pool":        "WEAR_FULL",
+			"file_path":        "动作/人物坐姿/seated-01.png",
+			"action_prompt_cn": "自然坐姿穿搭",
+		},
+		{
+			"id":               "detail-01",
+			"title":            "服饰细节展示 · 领口门襟工艺特写",
+			"slot":             "HALF_BODY",
+			"shot_scale":       "MACRO_DETAIL",
+			"product_mode":     "wearable",
+			"pose_pool":        "WEAR_UPPER",
+			"file_path":        "动作/细节展示/detail-01.png",
+			"action_prompt_cn": "近距特写聚焦衣领立挺弧度与门襟拉链走线",
+		},
+	})
+	_ = os.WriteFile(filepath.Join(ruleDir, "动作索引.json"), poseIdx, 0o644)
+
+	envIdx, _ := json.Marshal([]map[string]any{
+		{
+			"id":             "env-indoor-01-01",
+			"group_id":       "env-indoor-01",
+			"scene_group_id": "env-indoor-01",
+			"title":          "极简卧室走廊",
+			"view_index":     1,
+			"file_path":      "场景/人物空间/室内/room-v1.png",
+			"env_prompt_cn":  "自然窗光室内走廊",
+		},
+		{
+			"id":             "env-desk-01-01",
+			"group_id":       "env-desk-01",
+			"scene_group_id": "env-desk-01",
+			"title":          "户外露营木桌",
+			"view_index":     1,
+			"file_path":      "场景/桌面台面/室外/desk-v1.png",
+			"env_prompt_cn":  "木质露营桌面",
+		},
+	})
+	_ = os.WriteFile(filepath.Join(ruleDir, "场景索引.json"), envIdx, 0o644)
+
+	_, code, err := srv.ImportVisualAssetsFromDir(packRoot, "test_v8_layout", false)
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("ImportVisualAssetsFromDir failed: code=%d err=%v", code, err)
+	}
+
+	stillItem, _ := st.GetJdVisualAssetByUID("pose:still-01")
+	if stillItem == nil || stillItem.PoseCategory != "still_layout" || stillItem.CatL3 != "" {
+		t.Fatalf("expected flat 动作/静物平铺/ to import with still_layout & empty catL3, got %+v", stillItem)
+	}
+	var stillMeta map[string]any
+	_ = json.Unmarshal([]byte(stillItem.MetaJSON), &stillMeta)
+	if strict, _ := stillMeta["strict_cat_only"].(bool); strict {
+		t.Fatalf("expected flat 动作/静物平铺/ not to force strict_cat_only=true, meta=%+v", stillMeta)
+	}
+	detailItem, _ := st.GetJdVisualAssetByUID("pose:detail-01")
+	if detailItem == nil || detailItem.PoseCategory != "detail_closeup" || detailItem.ShotScale != "MACRO_DETAIL" || detailItem.PosePool != "WEAR_UPPER" {
+		t.Fatalf("expected flat 动作/细节展示/ to import with detail_closeup & MACRO_DETAIL, got %+v", detailItem)
+	}
+
+	seatedItem, _ := st.GetJdVisualAssetByUID("pose:seated-01")
+	if seatedItem == nil || seatedItem.PoseCategory != "human_seated" {
+		t.Fatalf("expected pose:seated-01 poseCategory=human_seated, got %+v", seatedItem)
+	}
+
+	indoorEnv, _ := st.GetJdVisualAssetByUID("env:env-indoor-01-01")
+	if indoorEnv == nil || indoorEnv.CarrierType != "human_space" || indoorEnv.SpaceEnv != "indoor" || indoorEnv.SeasonTag != "all_season" {
+		t.Fatalf("expected 场景/人物空间/室内/ to derive human_space+indoor+all_season, got %+v", indoorEnv)
+	}
+
+	deskEnv, _ := st.GetJdVisualAssetByUID("env:env-desk-01-01")
+	if deskEnv == nil || deskEnv.CarrierType != "tabletop" || deskEnv.SpaceEnv != "outdoor" || deskEnv.SceneUsage != "still" {
+		t.Fatalf("expected 场景/桌面台面/室外/ to derive tabletop+outdoor+still, got %+v", deskEnv)
+	}
+}
+
 type memTestObjectStore struct {
 	mu      sync.Mutex
 	objects map[string]bool
@@ -984,8 +1105,8 @@ func TestJdCoreAuditIsolationAndLifecycleFixes(t *testing.T) {
 			break
 		}
 	}
-	if distSk == nil || distSk.Version != "7.2.0" {
-		t.Fatalf("expected jd-seed-asset-distiller v7.2.0, got %+v", distSk)
+	if distSk == nil || distSk.Version != "7.3.0" {
+		t.Fatalf("expected jd-seed-asset-distiller v7.3.0, got %+v", distSk)
 	}
 	// 模拟磁盘旧版 SKILL.md 与未锁定的 DB PromptContent 一致时，EnsureBuiltinCenterSkills 自动刷新为最新内置正文
 	oldMD := "---\nname: 视觉素材提炼\ndescription: 旧版描述\n---\nOLD_UNLOCKED_BODY"
@@ -1009,5 +1130,244 @@ func TestJdCoreAuditIsolationAndLifecycleFixes(t *testing.T) {
 	lockedDist, _ := st.GetCenterSkill(distSk.ID)
 	if lockedDist.PromptContent != "ADMIN_LOCKED_CUSTOM_PROMPT" {
 		t.Fatalf("locked PromptContent must not be overwritten, got %q", lockedDist.PromptContent)
+	}
+}
+
+func TestJdVisualAssetsRejectFilterSortAndAuditIdempotency(t *testing.T) {
+	srv, handler, st, _, cleanup := setupDualSurfaceTestEnv(t)
+	defer cleanup()
+	const jwtSecret = "test-dual-surface-jwt-secret-key-0123456789"
+
+	auditor, err := st.CreateUser(model.User{
+		Username:        "va_reject_auditor",
+		Nickname:        "质检主管",
+		Role:            "admin",
+		AllowedProjects: []string{"jd_graphic"},
+		Status:          1,
+	}, "Pass1234!")
+	if err != nil {
+		t.Fatalf("create user failed: %v", err)
+	}
+	tok := mustSignToken(t, jwtSecret, auditor)
+
+	// 插入 2 个动作（p1 驳回 2 次使用 1 次，p2 无驳回使用 2 次）与 2 个空镜视角（同组 env-rej-g1 各有 1 个）
+	posePath := filepath.Join(st.JdVisualAssetsDir(), "pose_single", "p1.png")
+	envPath := filepath.Join(st.JdVisualAssetsDir(), "env_sheet", "e1.png")
+	_ = os.MkdirAll(filepath.Dir(posePath), 0o755)
+	_ = os.MkdirAll(filepath.Dir(envPath), 0o755)
+	_ = os.WriteFile(posePath, []byte("POSE"), 0o644)
+	_ = os.WriteFile(envPath, []byte("ENV"), 0o644)
+	if _, _, uErr := st.UpsertJdVisualAssetsBatch([]model.JdVisualAssetItem{
+		{
+			AssetUID:    "pose:rej-p1",
+			AssetKind:   model.JdVisualAssetKindPoseSingle,
+			Slot:        "FULL_BODY",
+			ProductMode: "wearable",
+			Gender:      "女",
+			FilePath:    posePath,
+			FileURL:     "/api/jd/graphic/visual-assets/files/pose_single/p1.png",
+			Enabled:     true,
+			MetaJSON:    `{"title":"高驳回动作","reject_count":2,"pass_count":1}`,
+		},
+		{
+			AssetUID:    "pose:rej-p2",
+			AssetKind:   model.JdVisualAssetKindPoseSingle,
+			Slot:        "FULL_BODY",
+			ProductMode: "wearable",
+			Gender:      "女",
+			FilePath:    posePath,
+			FileURL:     "/api/jd/graphic/visual-assets/files/pose_single/p2.png",
+			Enabled:     true,
+			MetaJSON:    `{"title":"高频零驳回动作","reject_count":0,"pass_count":4}`,
+		},
+		{
+			AssetUID:     "env:ENV-REJ-G1_V1",
+			AssetKind:    model.JdVisualAssetKindEnvSheet,
+			Slot:         "ENV_CLEAN",
+			SceneGroupID: "ENV-REJ-G1",
+			ViewIndex:    1,
+			ProductMode:  "wearable",
+			FilePath:     envPath,
+			FileURL:      "/api/jd/graphic/visual-assets/files/env_sheet/e1.png",
+			Enabled:      true,
+			MetaJSON:     `{"title":"驳回测试场景 V1","scene_group_id":"ENV-REJ-G1","view_index":1}`,
+		},
+		{
+			AssetUID:     "env:ENV-REJ-G2_V1",
+			AssetKind:    model.JdVisualAssetKindEnvSheet,
+			Slot:         "ENV_CLEAN",
+			SceneGroupID: "ENV-REJ-G2",
+			ViewIndex:    1,
+			ProductMode:  "wearable",
+			FilePath:     envPath,
+			FileURL:      "/api/jd/graphic/visual-assets/files/env_sheet/e2.png",
+			Enabled:      true,
+			MetaJSON:     `{"title":"正常场景 V1","scene_group_id":"ENV-REJ-G2","view_index":1}`,
+		},
+	}); uErr != nil {
+		t.Fatalf("UpsertJdVisualAssetsBatch failed: %v", uErr)
+	}
+	_ = st.RecordJdVisualAssetUsageForContent(1001, 1, "SKU-U1", 1, "ENV-REJ-G1", []string{"env:ENV-REJ-G1_V1"}, []string{"pose:rej-p1"}, 1700000001)
+	_ = st.RecordJdVisualAssetUsageForContent(1002, 2, "SKU-U2", 1, "ENV-REJ-G2", []string{"env:ENV-REJ-G2_V1"}, []string{"pose:rej-p2"}, 1700000002)
+	_ = st.RecordJdVisualAssetUsageForContent(1003, 3, "SKU-U3", 1, "ENV-REJ-G2", []string{"env:ENV-REJ-G2_V1"}, []string{"pose:rej-p2"}, 1700000003)
+
+	// 1. 构造一篇绑定 ENV-REJ-G1 与 pose:rej-p2 的 pending 成片，通过 HTTP 接口连续驳回两次：状态仅变一次，只应增加 1 次 rejectCount
+	cid, cErr := st.SaveJdContent(model.JdContentItem{
+		BizType:     "graphic",
+		SkuID:       "SKU-AUDIT-IDEM",
+		ProductName: "驳回幂等测试品",
+		Title:       "驳回幂等测试标题",
+		AuditStatus: "pending",
+	})
+	if cErr != nil || cid <= 0 {
+		t.Fatalf("SaveJdContent failed: %v", cErr)
+	}
+	recipeDir := filepath.Join(st.DataDir(), "jd", strconv.FormatInt(cid, 10))
+	_ = os.MkdirAll(recipeDir, 0o755)
+	_ = os.WriteFile(filepath.Join(recipeDir, "recipe_meta.json"), []byte(`{
+		"selected_assets":{"scene_group_id":"ENV-REJ-G1"},
+		"shots_plan":[{"pose_uid":"pose:rej-p2","shot_label":"首图"}]
+	}`), 0o644)
+
+	code, _ := doAuthedJSONReq(t, handler, tok, http.MethodPatch, "/api/jd/graphic/items/"+strconv.FormatInt(cid, 10)+"/audit", map[string]any{
+		"status":       "rejected",
+		"qualityGrade": "rejected",
+		"note":         "初次驳回计次",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("audit reject failed: code=%d", code)
+	}
+	batchCode, _ := doAuthedJSONReq(t, handler, tok, http.MethodPost, "/api/jd/graphic/audit-batch", map[string]any{
+		"ids":          []int64{cid},
+		"status":       "rejected",
+		"qualityGrade": "rejected",
+		"note":         "批审对已驳回稿件幂等防重",
+	})
+	if batchCode != http.StatusOK {
+		t.Fatalf("batch-audit reject failed: code=%d", batchCode)
+	}
+
+	p2After, _ := st.GetJdVisualAssetByUID("pose:rej-p2")
+	if p2After == nil || p2After.RejectCount != 1 {
+		t.Fatalf("同一稿件连续点两次驳回只应累计 1 次 rejectCount，实际=%+v", p2After)
+	}
+	e1After, _ := st.GetJdVisualAssetByUID("env:ENV-REJ-G1_V1")
+	if e1After == nil || e1After.RejectCount != 1 {
+		t.Fatalf("空镜组 ENV-REJ-G1 只应累计 1 次 rejectCount，实际=%+v", e1After)
+	}
+	snap, _ := srv.loadOrRefreshVisualAssetsSnapshot()
+	foundSnapReject := false
+	for _, sp := range snap.Poses {
+		if sp.AssetUID == "pose:rej-p2" && sp.RejectCount == 1 {
+			foundSnapReject = true
+		}
+	}
+	if !foundSnapReject {
+		t.Fatalf("RecordJdVisualAssetAuditOutcome 后应即时刷新 index_snapshot.json 的 reject_count")
+	}
+
+	// 2. 验证 usageFilter=rejected & sortBy=reject_desc / usage_desc / usage_asc 与 stats 统计字段
+	code, listRes := doAuthedJSONReq(t, handler, tok, http.MethodGet, "/api/jd/graphic/visual-assets?kind=pose_single&usageFilter=rejected&sortBy=reject_desc", nil)
+	if code != http.StatusOK {
+		t.Fatalf("list rejected poses failed: %d", code)
+	}
+	dataMap := listRes["data"].(map[string]any)
+	rawItems := dataMap["items"].([]any)
+	if len(rawItems) != 2 {
+		t.Fatalf("有驳回动作应命中 2 条，实际=%d", len(rawItems))
+	}
+	if rawItems[0].(map[string]any)["assetUid"] != "pose:rej-p1" {
+		t.Fatalf("reject_desc 应将 rejectCount=2 的 rej-p1 排第一，实际=%v", rawItems[0].(map[string]any)["assetUid"])
+	}
+	statsMap := dataMap["stats"].(map[string]any)
+	if int(statsMap["poseRejectedCount"].(float64)) != 2 || int(statsMap["sceneGroupRejectedCount"].(float64)) != 1 {
+		t.Fatalf("stats 驳回汇总异常: %+v", statsMap)
+	}
+
+	_, usageAscRes := doAuthedJSONReq(t, handler, tok, http.MethodGet, "/api/jd/graphic/visual-assets?kind=pose_single&sortBy=usage_asc", nil)
+	ascItems := usageAscRes["data"].(map[string]any)["items"].([]any)
+	if ascItems[0].(map[string]any)["assetUid"] != "pose:rej-p1" {
+		t.Fatalf("usage_asc 应将 usage=1 的 rej-p1 排第一，实际=%v", ascItems[0].(map[string]any)["assetUid"])
+	}
+
+	// 3. 验证服务端分页 (?page=1&pageSize=1) 与统计缓存命中
+	codePaged, pagedRes := doAuthedJSONReq(t, handler, tok, http.MethodGet, "/api/jd/graphic/visual-assets?kind=pose_single&page=1&pageSize=1", nil)
+	if codePaged != http.StatusOK {
+		t.Fatalf("paged poses failed: code=%d", codePaged)
+	}
+	pagedData := pagedRes["data"].(map[string]any)
+	if int(pagedData["totalMatched"].(float64)) != 2 || len(pagedData["items"].([]any)) != 1 {
+		t.Fatalf("paged poses totalMatched/items mismatch: %+v", pagedData)
+	}
+}
+
+func TestPruneMissingJdEnvAssetsFromPackDir(t *testing.T) {
+	srv, _, st, _, cleanup := setupDualSurfaceTestEnv(t)
+	defer cleanup()
+
+	keepFile := filepath.Join(st.JdVisualAssetsDir(), "env_sheet", "env-keep", "k1.jpg")
+	staleFile := filepath.Join(st.JdVisualAssetsDir(), "env_sheet", "env-stale", "s1.jpg")
+	_ = os.MkdirAll(filepath.Dir(keepFile), 0o755)
+	_ = os.MkdirAll(filepath.Dir(staleFile), 0o755)
+	_ = os.WriteFile(keepFile, []byte("keep-jpg"), 0o644)
+	_ = os.WriteFile(staleFile, []byte("stale-jpg"), 0o644)
+
+	if _, _, err := st.UpsertJdVisualAssetsBatch([]model.JdVisualAssetItem{
+		{
+			AssetUID:     "env:env-keep-01",
+			AssetKind:    model.JdVisualAssetKindEnvSheet,
+			Title:        "保留空镜",
+			Slot:         "ENV_CLEAN",
+			SceneGroupID: "env-keep",
+			ViewIndex:    1,
+			ProductMode:  "wearable",
+			FilePath:     keepFile,
+			FileURL:      "/api/jd/graphic/visual-assets/files/env_sheet/env-keep/k1.jpg",
+			Enabled:      true,
+			MetaJSON:     `{"title":"保留空镜","scene_group_id":"env-keep","view_index":1}`,
+		},
+		{
+			AssetUID:     "env:env-stale-01",
+			AssetKind:    model.JdVisualAssetKindEnvSheet,
+			Title:        "淘汰空镜",
+			Slot:         "ENV_CLEAN",
+			SceneGroupID: "env-stale",
+			ViewIndex:    1,
+			ProductMode:  "wearable",
+			FilePath:     staleFile,
+			FileURL:      "/api/jd/graphic/visual-assets/files/env_sheet/env-stale/s1.jpg",
+			Enabled:      true,
+			MetaJSON:     `{"title":"淘汰空镜","scene_group_id":"env-stale","view_index":1}`,
+		},
+	}); err != nil {
+		t.Fatalf("UpsertJdVisualAssetsBatch failed: %v", err)
+	}
+
+	packDir := filepath.Join(t.TempDir(), "pack")
+	_ = os.MkdirAll(filepath.Join(packDir, "规则"), 0o755)
+	_ = os.WriteFile(
+		filepath.Join(packDir, "规则", "场景索引.json"),
+		[]byte(`[{"id":"env-keep-01","asset_uid":"env:env-keep-01","group_id":"env-keep"}]`),
+		0o644,
+	)
+
+	delDB, _, delLocal, pErr := srv.PruneMissingJdEnvAssetsFromPackDir(context.Background(), packDir)
+	if pErr != nil {
+		t.Fatalf("PruneMissingJdEnvAssetsFromPackDir failed: %v", pErr)
+	}
+	if delDB != 1 || delLocal < 1 {
+		t.Fatalf("expected 1 DB & >=1 local deleted, got db=%d local=%d", delDB, delLocal)
+	}
+	if gotStale, _ := st.GetJdVisualAssetByUID("env:env-stale-01"); gotStale != nil {
+		t.Fatalf("expected env:env-stale-01 deleted from DB")
+	}
+	if _, err := os.Stat(staleFile); !os.IsNotExist(err) {
+		t.Fatalf("expected staleFile removed from disk")
+	}
+	if gotKeep, _ := st.GetJdVisualAssetByUID("env:env-keep-01"); gotKeep == nil {
+		t.Fatalf("expected env:env-keep-01 preserved")
+	}
+	if _, err := os.Stat(keepFile); err != nil {
+		t.Fatalf("expected keepFile preserved: %v", err)
 	}
 }

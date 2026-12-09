@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "python3 scripts/start.py",
     "stop": "python3 scripts/stop.py",
+    "sync": "bash deploy/fast-sync.sh",
     "build": "npm --prefix admin-web run build && npx --yes pnpm@10.13.1 --dir creator run build:ui && node scripts/backend-go.mjs build -o bin/novel-server ./cmd/server",
     "test": "npm --prefix admin-web test && npx --yes pnpm@10.13.1 --dir creator run test && node scripts/backend-go.mjs test ./... && npx --yes pnpm@10.13.1 --dir creator run check:go && python3 -m unittest discover -s deploy/tests",
     "lint": "npm --prefix admin-web run lint && npx --yes pnpm@10.13.1 --dir creator run lint:all && node scripts/backend-go.mjs vet ./...",

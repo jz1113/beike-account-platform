@@ -1,12 +1,15 @@
 import {
+  AppstoreOutlined,
+  CheckOutlined,
   DeleteOutlined,
   ExclamationCircleOutlined,
   LinkOutlined,
+  PictureOutlined,
   ReloadOutlined,
   SearchOutlined,
   ToolOutlined,
 } from '@ant-design/icons';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { history, useAccess, useSearchParams } from '@umijs/max';
 import {
   App,
@@ -15,6 +18,7 @@ import {
   DatePicker,
   Empty,
   Flex,
+  Image,
   Input,
   Select,
   Space,
@@ -26,15 +30,25 @@ import {
 } from 'antd';
 import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { jdApi } from '@/services/manage/jd';
+import { FilterTabs } from '@/components/FilterTabs';
+import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
 import type { JdSkuPoolItem } from '@/services/manage/types';
 import { partitionCollectedImages } from './JdGraphicSplitView';
 import {
   buildJdThumbImageUrl,
+  JD_IMAGE_FALLBACK_DATA_URI,
   JdThumb,
   preloadJdSkuImages,
 } from './JdSafeImage';
 import { buildCleanJdSpecRows } from './jdSkuSpecCleaner';
+import {
+  filterJdSalvageItemsBySource,
+  isJdImageFilterSalvage,
+  isJdMultiviewFailedSalvage,
+  type JdSalvageSourceFilter,
+  normalizeJdSalvageSourceFilter,
+  resolveJdSalvageQuickTargets,
+} from './jdSalvageHelpers';
 
 const { Text } = Typography;
 const { RangePicker } = DatePicker;
@@ -54,6 +68,7 @@ export const JdManualSalvagePoolView: React.FC<
   const { token } = theme.useToken();
   const { message, modal } = App.useApp();
   const access = useAccess();
+  const queryClient = useQueryClient();
 
   const [searchParams, setSearchParams] = useSearchParams();
   const searchParamsRef = useRef(searchParams);
@@ -79,12 +94,18 @@ export const JdManualSalvagePoolView: React.FC<
   const [appliedKeyword, setAppliedKeyword] = useState<string>(
     () => searchParams.get('keyword') || '',
   );
+  const [sourceFilter, setSourceFilter] = useState<JdSalvageSourceFilter>(() =>
+    normalizeJdSalvageSourceFilter(searchParams.get('source')),
+  );
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
   const [deletingBatch, setDeletingBatch] = useState(false);
+  const [enqueuingMultiview, setEnqueuingMultiview] = useState(false);
+  const [acceptingId, setAcceptingId] = useState<number | null>(null);
 
   useEffect(() => {
     const next = new URLSearchParams();
     next.set('tab', 'salvage');
+    if (sourceFilter !== 'all') next.set('source', sourceFilter);
     if (dateRange[0]) next.set('startDate', dateRange[0]);
     if (dateRange[1]) next.set('endDate', dateRange[1]);
     if (catL1Filter !== 'ALL') next.set('catL1', catL1Filter);
@@ -95,6 +116,7 @@ export const JdManualSalvagePoolView: React.FC<
       setSearchParams(next, { replace: true });
     }
   }, [
+    sourceFilter,
     dateRange,
     catL1Filter,
     catL2Filter,
@@ -124,9 +146,49 @@ export const JdManualSalvagePoolView: React.FC<
     queryKey: ['jd-graphic-salvage-skus', queryParams],
     queryFn: () => jdApi.listJdSkus(queryParams),
     placeholderData: keepPreviousData,
+    refetchInterval: (q) =>
+      q.state.data?.items?.some(
+        (it) => it.autoProducing || it.multiview?.status === 'generating',
+      )
+        ? 3000
+        : false,
   });
 
   const items = poolData?.items || [];
+  const mvFailedCount = useMemo(
+    () => items.filter((it) => isJdMultiviewFailedSalvage(it)).length,
+    [items],
+  );
+  const filterSalvageCount = useMemo(
+    () => items.filter((it) => isJdImageFilterSalvage(it)).length,
+    [items],
+  );
+  const displayedItems = useMemo(
+    () => filterJdSalvageItemsBySource(items, sourceFilter),
+    [items, sourceFilter],
+  );
+  const { salvageTargets, multiviewRetryIds } = useMemo(
+    () => resolveJdSalvageQuickTargets(displayedItems, selectedRowKeys),
+    [displayedItems, selectedRowKeys],
+  );
+  const hasSelection = selectedRowKeys.length > 0;
+  const hasFilter =
+    sourceFilter !== 'all' ||
+    Boolean(dateRange[0] || dateRange[1]) ||
+    catL1Filter !== 'ALL' ||
+    catL2Filter !== 'ALL' ||
+    catL3Filter !== 'ALL' ||
+    Boolean(appliedKeyword);
+  const resetFilters = () => {
+    setSourceFilter('all');
+    setDateRange(['', '']);
+    setCatL1Filter('ALL');
+    setCatL2Filter('ALL');
+    setCatL3Filter('ALL');
+    setKeywordInput('');
+    setAppliedKeyword('');
+    setSelectedRowKeys([]);
+  };
 
   useEffect(() => {
     if (items.length === 0) return;
@@ -220,6 +282,31 @@ export const JdManualSalvagePoolView: React.FC<
     });
   };
 
+  const handleAcceptMultiview = async (r: JdSkuPoolItem) => {
+    if (acceptingId !== null) return;
+    setAcceptingId(r.id);
+    try {
+      await jdApi.acceptJdSkuMultiview(r.id);
+      message.success('已采用该多视图并放行返回制作池');
+      setSelectedRowKeys((prev) => prev.filter((k) => k !== r.id));
+      await Promise.all([
+        refetch(),
+        queryClient.invalidateQueries({ queryKey: ['jd-graphic-skus'] }),
+        queryClient.invalidateQueries({
+          queryKey: ['jd-graphic-production-skus'],
+        }),
+        queryClient.invalidateQueries({ queryKey: ['jd-summary', 'graphic'] }),
+      ]);
+      await onChanged?.();
+    } catch (err) {
+      message.error(
+        err instanceof Error ? err.message : '采用多视图返回制作池失败',
+      );
+    } finally {
+      setAcceptingId(null);
+    }
+  };
+
   const extractHighlightSpecs = (r: JdSkuPoolItem): string[] => {
     const cleaned = buildCleanJdSpecRows(r.props, {
       brand: r.brand,
@@ -250,6 +337,48 @@ export const JdManualSalvagePoolView: React.FC<
     return tags;
   };
 
+  const handleBatchRetryMultiview = async () => {
+    if (enqueuingMultiview) return;
+    if (multiviewRetryIds.length === 0) {
+      message.warning('当前范围内暂无可重跑的多视图失败商品');
+      return;
+    }
+    setEnqueuingMultiview(true);
+    try {
+      const res = await jdApi.enqueueJdGraphicAutoProduce(
+        multiviewRetryIds,
+        'multiview',
+      );
+      setSelectedRowKeys([]);
+      if (res.enqueued > 0) {
+        message.success(
+          `已将 ${res.enqueued} 个多视图失败商品排入后台重跑队列（gpt-image-2 · 50 并发）`,
+        );
+      } else if (res.alreadyRunning > 0) {
+        message.info(`所选商品中有 ${res.alreadyRunning} 个已在后台生成多视图`);
+      } else {
+        message.info('当前选定商品无需重跑多视图');
+      }
+      await Promise.all([
+        refetch(),
+        queryClient.invalidateQueries({ queryKey: ['jd-graphic-salvage-skus'] }),
+        queryClient.invalidateQueries({
+          queryKey: ['jd-graphic-salvage-queue'],
+        }),
+        queryClient.invalidateQueries({ queryKey: ['jd-graphic-skus'] }),
+        queryClient.invalidateQueries({
+          queryKey: ['jd-graphic-production-skus'],
+        }),
+        queryClient.invalidateQueries({ queryKey: ['jd-summary', 'graphic'] }),
+      ]);
+      await onChanged?.();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '重跑多视图入队失败');
+    } finally {
+      setEnqueuingMultiview(false);
+    }
+  };
+
   const openSalvageDetail = (skuPoolId: number) => {
     const targetItem = items.find((it) => it.id === skuPoolId);
     if (targetItem) {
@@ -259,6 +388,7 @@ export const JdManualSalvagePoolView: React.FC<
       id: String(skuPoolId),
       from: 'salvage',
     });
+    if (sourceFilter !== 'all') qs.set('source', sourceFilter);
     if (dateRange[0]) qs.set('startDate', dateRange[0]);
     if (dateRange[1]) qs.set('endDate', dateRange[1]);
     if (catL1Filter !== 'ALL') qs.set('catL1', catL1Filter);
@@ -272,10 +402,89 @@ export const JdManualSalvagePoolView: React.FC<
     <Flex vertical gap={12}>
       <Card
         variant="outlined"
-        styles={{ body: { padding: '14px 18px' } }}
+        styles={{ body: { padding: '16px 20px' } }}
         style={{ borderRadius: 12 }}
       >
-        <Flex justify="space-between" align="center" wrap="wrap" gap={8}>
+        {/* 第 1 行：来源分类胶囊 + 右上角多视图补修 / 去回捞快速动作 */}
+        <Flex justify="space-between" align="center" wrap="wrap" gap={12}>
+          <FilterTabs<JdSalvageSourceFilter>
+            value={sourceFilter}
+            showCounts
+            items={[
+              { key: 'all', label: '全部', count: items.length },
+              {
+                key: 'multiview_failed',
+                label: '多视图失败',
+                count: mvFailedCount,
+              },
+              {
+                key: 'image_filter',
+                label: '筛图无匹配',
+                count: filterSalvageCount,
+              },
+            ]}
+            onChange={(nextKey) => {
+              setSourceFilter(nextKey);
+              setSelectedRowKeys([]);
+            }}
+          />
+
+          <Space wrap size={8}>
+            {sourceFilter !== 'image_filter' && (
+              <Tooltip
+                title={
+                  multiviewRetryIds.length === 0
+                    ? '当前范围内暂无可重跑的多视图失败商品'
+                    : '对范围内「多视图失败」商品批量重新生成 16:9 实物档案板（gpt-image-2 · 50 并发），成功后自动回到制作池'
+                }
+              >
+                <span style={{ display: 'inline-block' }}>
+                  <Button
+                    icon={<AppstoreOutlined />}
+                    loading={enqueuingMultiview}
+                    disabled={
+                      multiviewRetryIds.length === 0 || enqueuingMultiview
+                    }
+                    style={{ height: 36, borderRadius: 9 }}
+                    onClick={() => void handleBatchRetryMultiview()}
+                  >
+                    {hasSelection
+                      ? `重跑已选多视图 (${multiviewRetryIds.length})`
+                      : `重跑多视图 (${multiviewRetryIds.length})`}
+                  </Button>
+                </span>
+              </Tooltip>
+            )}
+            <Button
+              type="primary"
+              icon={<ToolOutlined />}
+              disabled={salvageTargets.length === 0}
+              style={{ height: 36, borderRadius: 9 }}
+              onClick={() => {
+                if (salvageTargets[0]) {
+                  openSalvageDetail(salvageTargets[0].id);
+                }
+              }}
+            >
+              {hasSelection
+                ? `去回捞已选 (${salvageTargets.length})`
+                : `去回捞 (${salvageTargets.length})`}
+            </Button>
+          </Space>
+        </Flex>
+
+        {/* 第 2 行：统一 36px 高度的类目、日期、搜索与批量删除 */}
+        <Flex
+          justify="space-between"
+          align="center"
+          wrap="wrap"
+          gap={8}
+          style={{
+            marginTop: 12,
+            paddingTop: 12,
+            borderTop: `1px solid ${token.colorSplit}`,
+          }}
+        >
           <Space wrap size={8}>
             <Select
               style={{ width: 136, height: 36 }}
@@ -352,28 +561,40 @@ export const JdManualSalvagePoolView: React.FC<
                 查询
               </Button>
             </Space.Compact>
+            {hasFilter && (
+              <Button
+                style={{ height: 36, borderRadius: 9 }}
+                onClick={resetFilters}
+              >
+                重置
+              </Button>
+            )}
+          </Space>
+
+          <Space size={8}>
+            {access.canDeleteData && (
+              <Button
+                danger
+                icon={<DeleteOutlined />}
+                disabled={selectedRowKeys.length === 0}
+                loading={deletingBatch}
+                style={{ height: 36, borderRadius: 9 }}
+                onClick={handleBatchDelete}
+              >
+                批量放弃删除
+                {selectedRowKeys.length > 0
+                  ? ` (${selectedRowKeys.length})`
+                  : ''}
+              </Button>
+            )}
             <Tooltip title="刷新回捞列表">
               <Button
-                style={{ height: 36 }}
+                style={{ width: 36, height: 36, borderRadius: 9 }}
                 icon={<ReloadOutlined />}
                 onClick={() => void refetch()}
               />
             </Tooltip>
           </Space>
-
-          {access.canDeleteData && (
-            <Button
-              danger
-              icon={<DeleteOutlined />}
-              disabled={selectedRowKeys.length === 0}
-              loading={deletingBatch}
-              style={{ height: 36, borderRadius: 8 }}
-              onClick={handleBatchDelete}
-            >
-              批量放弃删除
-              {selectedRowKeys.length > 0 ? ` (${selectedRowKeys.length})` : ''}
-            </Button>
-          )}
         </Flex>
       </Card>
 
@@ -385,20 +606,16 @@ export const JdManualSalvagePoolView: React.FC<
         <Table<JdSkuPoolItem>
           rowKey="id"
           loading={isLoading}
-          dataSource={items}
-          scroll={{ x: 1080 }}
+          dataSource={displayedItems}
+          scroll={{ x: 1180 }}
           onRow={(record) => ({
             onMouseEnter: () =>
               preloadJdSkuImages(record, { priority: 'high' }),
           })}
-          rowSelection={
-            access.canDeleteData
-              ? {
-                  selectedRowKeys,
-                  onChange: setSelectedRowKeys,
-                }
-              : undefined
-          }
+          rowSelection={{
+            selectedRowKeys,
+            onChange: setSelectedRowKeys,
+          }}
           locale={{
             emptyText: (
               <Empty
@@ -460,10 +677,95 @@ export const JdManualSalvagePoolView: React.FC<
               },
             },
             {
-              title: '全部保留原图（点击详情页逐张挑图）',
-              width: 360,
+              title: '多视图成图 / 保留原图',
+              width: 390,
               render: (_, r) => {
                 const imgs = partitionCollectedImages(r).kept.map((e) => e.url);
+                if (isJdMultiviewFailedSalvage(r)) {
+                  const mvUrl = (r.multiview?.url || '').trim();
+                  const visible = imgs.slice(0, 3);
+                  const extra = imgs.length - visible.length;
+                  return (
+                    <Flex align="center" gap={10}>
+                      {mvUrl ? (
+                        <div
+                          style={{
+                            width: 144,
+                            height: 81,
+                            flexShrink: 0,
+                            borderRadius: 6,
+                            overflow: 'hidden',
+                            border: `1px solid ${token.colorBorderSecondary}`,
+                            background: '#ffffff',
+                          }}
+                        >
+                          <Image
+                            width={144}
+                            height={81}
+                            src={buildJdThumbImageUrl(mvUrl)}
+                            preview={{ src: buildJdImageUrl(mvUrl) }}
+                            fallback={JD_IMAGE_FALLBACK_DATA_URI}
+                            alt=""
+                            style={{
+                              width: 144,
+                              height: 81,
+                              objectFit: 'contain',
+                              display: 'block',
+                              background: '#ffffff',
+                            }}
+                          />
+                        </div>
+                      ) : (
+                        <Flex
+                          vertical
+                          align="center"
+                          justify="center"
+                          gap={2}
+                          style={{
+                            width: 144,
+                            height: 81,
+                            flexShrink: 0,
+                            borderRadius: 6,
+                            border: `1px dashed ${token.colorBorder}`,
+                            background: token.colorFillQuaternary,
+                            color: token.colorTextTertiary,
+                            fontSize: 11,
+                          }}
+                        >
+                          <PictureOutlined style={{ fontSize: 16 }} />
+                          <span>未产出候选图</span>
+                        </Flex>
+                      )}
+                      <Flex vertical gap={4} style={{ minWidth: 0 }}>
+                        <Text type="secondary" style={{ fontSize: 11.5 }}>
+                          保留参考图 ({imgs.length} 张)
+                        </Text>
+                        <Flex align="center" gap={4} wrap="wrap">
+                          {visible.map((u) => (
+                            <JdThumb
+                              key={`${r.id}-${u}`}
+                              src={buildJdThumbImageUrl(u)}
+                              width={38}
+                              height={38}
+                              borderRadius={5}
+                            />
+                          ))}
+                          {extra > 0 && (
+                            <Tag
+                              style={{
+                                margin: 0,
+                                fontSize: 11,
+                                padding: '1px 6px',
+                              }}
+                            >
+                              +{extra}
+                            </Tag>
+                          )}
+                        </Flex>
+                      </Flex>
+                    </Flex>
+                  );
+                }
                 const visible = imgs.slice(0, 6);
                 const extra = imgs.length - visible.length;
                 return (
@@ -496,29 +798,116 @@ export const JdManualSalvagePoolView: React.FC<
               },
             },
             {
-              title: 'AI 无匹配说明',
-              width: 240,
-              render: (_, r) => (
-                <div style={{ fontSize: 12, lineHeight: 1.5 }}>
-                  <Tag
-                    color="orange"
-                    style={{ margin: '0 0 4px', fontSize: 11 }}
-                  >
-                    零匹配 · 已保留全图
-                  </Tag>
-                  <div style={{ color: token.colorTextSecondary }}>
-                    {r.imageFilter?.summary || 'AI 核验未见匹配当前规格的图片'}
+              title: '回捞类型与失败原因',
+              width: 260,
+              render: (_, r) => {
+                if (isJdMultiviewFailedSalvage(r)) {
+                  const errText =
+                    r.multiview?.error || '多视图生成或质检终审未通过';
+                  return (
+                    <div style={{ fontSize: 12, lineHeight: 1.5 }}>
+                      <Space size={4} wrap style={{ marginBottom: 4 }}>
+                        <Tag color="red" style={{ margin: 0, fontSize: 11 }}>
+                          多视图失败
+                        </Tag>
+                        {r.multiview?.hasBack ? (
+                          <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>
+                            正+背
+                          </Tag>
+                        ) : (
+                          <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>
+                            仅正面
+                          </Tag>
+                        )}
+                      </Space>
+                      <Tooltip title={errText}>
+                        <div
+                          style={{
+                            color: token.colorErrorText,
+                            display: '-webkit-box',
+                            WebkitLineClamp: 3,
+                            WebkitBoxOrient: 'vertical',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          {errText}
+                        </div>
+                      </Tooltip>
+                    </div>
+                  );
+                }
+                return (
+                  <div style={{ fontSize: 12, lineHeight: 1.5 }}>
+                    <Tag
+                      color="orange"
+                      style={{ margin: '0 0 4px', fontSize: 11 }}
+                    >
+                      零匹配 · 已保留全图
+                    </Tag>
+                    <div style={{ color: token.colorTextSecondary }}>
+                      {r.imageFilter?.summary ||
+                        'AI 核验未见匹配当前规格的图片'}
+                    </div>
                   </div>
-                </div>
-              ),
+                );
+              },
             },
             {
               title: '操作',
-              width: 176,
+              width: 248,
               fixed: 'right',
               render: (_, r) => {
                 const jdHref =
                   r.productUrl || `https://item.jd.com/${r.skuId}.html`;
+                if (isJdMultiviewFailedSalvage(r)) {
+                  const hasPreview = Boolean((r.multiview?.url || '').trim());
+                  return (
+                    <Space size={8} wrap={false} style={{ whiteSpace: 'nowrap' }}>
+                      <Tooltip
+                        title={
+                          hasPreview
+                            ? '核准采用当前多视图，立即移回制作池'
+                            : '暂无已生成的多视图，请进详情重绘或放弃删除'
+                        }
+                      >
+                        <Button
+                          size="small"
+                          color="green"
+                          variant="solid"
+                          icon={<CheckOutlined />}
+                          disabled={!hasPreview}
+                          loading={acceptingId === r.id}
+                          onClick={() => void handleAcceptMultiview(r)}
+                        >
+                          能用 · 返回
+                        </Button>
+                      </Tooltip>
+                      <a
+                        style={{ fontWeight: 500 }}
+                        onClick={() => openSalvageDetail(r.id)}
+                      >
+                        详情
+                      </a>
+                      <Tooltip title="打开京东原商品页核实">
+                        <a
+                          href={jdHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          <LinkOutlined />
+                        </a>
+                      </Tooltip>
+                      {access.canDeleteData && (
+                        <a
+                          style={{ color: token.colorError }}
+                          onClick={() => handleDeleteSingle(r)}
+                        >
+                          删除
+                        </a>
+                      )}
+                    </Space>
+                  );
+                }
                 return (
                   <Space size={10} style={{ whiteSpace: 'nowrap' }}>
                     <a

@@ -321,7 +321,11 @@ const JdVideoPreviewRemuxDrawer: React.FC<JdVideoPreviewRemuxDrawerProps> = ({
                     title="该条记录为手工上传或未留存原始净片，暂不支持免算力重压"
                   />
                 ) : (
-                  <Space orientation="vertical" size={12} style={{ width: '100%' }}>
+                  <Space
+                    orientation="vertical"
+                    size={12}
+                    style={{ width: '100%' }}
+                  >
                     <Alert
                       type="success"
                       showIcon
@@ -330,7 +334,10 @@ const JdVideoPreviewRemuxDrawer: React.FC<JdVideoPreviewRemuxDrawerProps> = ({
                     />
 
                     <div>
-                      <Text strong style={{ display: 'block', marginBottom: 4 }}>
+                      <Text
+                        strong
+                        style={{ display: 'block', marginBottom: 4 }}
+                      >
                         声画模式
                       </Text>
                       <Radio.Group
@@ -368,7 +375,10 @@ const JdVideoPreviewRemuxDrawer: React.FC<JdVideoPreviewRemuxDrawerProps> = ({
                     ) : null}
 
                     <div>
-                      <Text strong style={{ display: 'block', marginBottom: 4 }}>
+                      <Text
+                        strong
+                        style={{ display: 'block', marginBottom: 4 }}
+                      >
                         短视频标题（12～20 字）
                       </Text>
                       <Input
@@ -380,7 +390,10 @@ const JdVideoPreviewRemuxDrawer: React.FC<JdVideoPreviewRemuxDrawerProps> = ({
 
                     {audioMode === 'voiceover' ? (
                       <div>
-                        <Flex justify="space-between" style={{ marginBottom: 4 }}>
+                        <Flex
+                          justify="space-between"
+                          style={{ marginBottom: 4 }}
+                        >
                           <Text strong>15s 口播台词（甜区 52～62 字）</Text>
                           <Text
                             type={
@@ -402,7 +415,10 @@ const JdVideoPreviewRemuxDrawer: React.FC<JdVideoPreviewRemuxDrawerProps> = ({
                     ) : null}
 
                     <div>
-                      <Text strong style={{ display: 'block', marginBottom: 4 }}>
+                      <Text
+                        strong
+                        style={{ display: 'block', marginBottom: 4 }}
+                      >
                         安全区卖点短签（逗号分隔，2～3 条）
                       </Text>
                       <Input
@@ -428,7 +444,11 @@ const JdVideoPreviewRemuxDrawer: React.FC<JdVideoPreviewRemuxDrawerProps> = ({
                   <div style={{ marginTop: 16 }}>
                     <Text
                       type="secondary"
-                      style={{ display: 'block', marginBottom: 4, fontSize: 12 }}
+                      style={{
+                        display: 'block',
+                        marginBottom: 4,
+                        fontSize: 12,
+                      }}
                     >
                       MAGI-2 15s 时间轴提示词记录
                     </Text>

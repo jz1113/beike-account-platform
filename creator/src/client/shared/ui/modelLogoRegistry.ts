@@ -70,6 +70,7 @@ const SHADED_MONOCHROME_LOGOS = new Set([
   'comfly.svg',
   'hunyuan.svg',
   'meshy.svg',
+  'openmoss.svg',
   'sora.svg',
   'xiaomi.svg',
   'luma.svg',
@@ -242,6 +243,11 @@ export function getModelLogoPath(modelId: string = ''): string {
   // 11. MiniMax / 海螺 AI (Hailuo Video / T2V / I2V / abab)
   if (has('minimax') || has('hailuo') || has('abab') || has('海螺') || /(?:^|\/)h3$/i.test(m)) {
     return '/logo/minimax.svg';
+  }
+
+  // 11b. OpenMOSS (MOSS-Image-SFT)
+  if (has('openmoss') || has('moss')) {
+    return '/logo/openmoss.svg';
   }
 
   // 12. DeepSeek (DeepSeek-V3 / DeepSeek-R1 / DeepSeek-Coder)

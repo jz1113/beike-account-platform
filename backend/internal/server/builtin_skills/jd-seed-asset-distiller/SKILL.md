@@ -1,126 +1,90 @@
 ---
 name: 视觉素材提炼
-description: 京东种草实拍数据清洗、全量素材动态提炼与 LoRA 炼丹包构建工具。支持原文件夹零搬移只读扫描（自动解析 _json/*_parsed.json）、本机 Apple Vision 零 GPU 多核去重预筛、PRO 6000 / Colab 云端流式提炼、极简四件套输出（场景/、动作/{人物,静物}/、色卡/、规则/）、场景 1 张起留应提尽提、5 大核心真实感基因（微表情/风格/比例尺/机位高度/接触物理）及与贝壳 AIGC 平台的无缝入库闭环。
-when_to_use: 当需要从电商/种草实拍图库直接执行零搬移只读预筛（prescreen）与全量动态提炼（distill-dynamic）动作线稿、实景空镜、通用色卡、纯文本素人骨相及 5 大真实感规则 JSON，或维护同步资产包（sync-pack / reorganize-pack / merge-packs）并构建 LoRA 炼丹包导入贝壳平台时自动激活
+description: 京东种草实拍数据清洗、全量素材动态提炼与 LoRA 炼丹包构建工具（v8.0.0）。重构为标准「7 步敏捷清洗流水线」：Step 1 本机盘点 + 源头同质 >=3 视角预拆组 + 试洗/微批切波（plan-batches）、Step 2 云端 30 秒起飞体检与自动热同步（cloud-preflight）、Step 3 云端纯 GPU 极速生图（--step gen --defer-vlm 零 VLM 打标）、Step 4 四合一安全拉回与清云归档（cloud-pull-close）、Step 5~7 分片前置质检与本地离线 MLX VLM 精标 + 无损合库与推贝壳平台（local-finish）。严禁 1/2 视角残组，支持 <45GB 4B 6 步零接缝与 >=48GB 9B 自适应、双布局无损合并（动作 7 池 × 场景 8 池主库 & v7.3 极简分片）。
+when_to_use: 当需要从电商/种草实拍图库执行零搬移只读预筛、新类目 15 分钟试洗与正式微批规划（plan-batches）、云端起飞前体检与热同步（cloud-preflight）、云端纯 GPU 提炼动作线稿与 3/4 视角实景空镜、安全拉回收口（cloud-pull-close）、本机 M4 免费质检/离线 Qwen3-VL-4B 打标与合库推贝壳（local-finish）或构建 LoRA 炼丹包时自动激活
 builtin_tools: [run_skill_script]
 python_packages: [pillow, numpy]
 system_bins: [python3, swiftc]
-version: 7.3.0
+version: 8.0.0
 ---
 
-# 视觉素材提炼技能
+# 视觉素材提炼技能（v8.0.0）
 
-面向任意电商/种草品类的实拍图库，在**严格保持原始采集图库绝对只读、零目录搬移**的前提下，遵循「**有多少合格实拍素材，就动态洗出多少资产（场景 1 张起留、绝不漏提）**」（全部 `--max-*` 默认 `0` 表示不限）原则，持续生产双轨视觉资产：
+标准 7 步流水线：**本地 `¥0` 切波 → 云端纯 GPU 生图（`<=350 MB/波`）→ 直连秒拉清云停费 → 分片前置本机 M4 `¥0` 质检与 MLX VLM → 无损合库入贝壳**（数据契约 `v7.3.0` / `v7.2.0` 向后兼容）。详见 [试洗与微批节奏 SOP](references/washing-cadence-sop.md) ｜ [契约矩阵与底层参数](references/distillation-guide.md)。
 
-1. **轨道 A（中文极简四件套视觉资产包 · `v7.3.0`）**：直铺落盘于独立新建资产库根目录（默认 `/Volumes/H/种草图文资产库` 或 `JD_ASSET_PACK_ROOT`，向下兼容旧版 `v7.2`/`03_system_assets_pack/`），与贝壳 AIGC 平台、[图文Prompt编排](../jd-graphic-prompt-orchestrator/SKILL.md) 及 [视频Prompt编排](../jd-video-prompt-orchestrator/SKILL.md) 全链路贯通；
-2. **轨道 B（独立 LoRA 炼丹包 · `lora_alchemy_pack/`）**：物理隔离于系统视觉资产目录，输出无 EXIF 的 `3:4` 纯净 JPG + 零 `#HEX` 自然中文 `.txt` 解耦打标 + `ai-toolkit` 训练配置与 `lora_alchemy_pack.tar.gz`。
+## 一、核心规则
 
-开始清洗前请一并参阅 [实拍清洗与双轨炼丹规范](references/distillation-guide.md)（历史版本详情已归档至 [changelog-archive.md](references/changelog-archive.md)）。
-
----
-
-## 一、脚本模块架构划分
-
-- `scripts/distiller_tool.py`：精简 CLI 统一总入口（含 `--self-test` 离线冒烟门禁）；
-- `scripts/corpus_prescreener.py` + `scripts/vision_probe.swift`：Stage 0 本机 Apple Vision 零 GPU 多核断点预筛（探针按 `.swift` 内容哈希按需编译至 `~/.cache/jd-seed-asset-distiller/`，技能目录内不留存任何编译二进制与 `__pycache__`）；
-- `scripts/distiller_core/`：核心领域模块化子包（`dynamic_distiller.py` 作为 100% 向后兼容重导出门面）：
-  - `schema_and_recipes.py`：场景 8 池 / 动作 7 池布局、6 类桌面 `sub_surface` 与 58 个一级类目镜头配方；
-  - `vision_and_cache.py`：Apple Vision 按需缓存编译、SHA-16 内容断点缓存、406 快败并发调度；
-  - `corpus_scanner.py`：实拍语料扫描、拼图/锐度门禁与标尺筛选；
-  - `pose_distiller.py`：动作/手部/静物/地面线稿蒸馏、水密闭合门禁与 `#181818` BJD 画风归一化；
-  - `scene_distiller.py`：实景空镜擦除蒸馏、纯度校验、同质子簇拆组与 `dhash` / 绿意占比计算；
-  - `rules_and_cards.py`：纯文本素人骨相、HSV 动态色卡渲染、机位/光影规则闭合与延迟 VLM 微批精校；
-  - `pack_ops.py`：`validate-dynamic`、`audit-pack`、`reorganize-pack`、Finder 友好 `sync-pack`、多卡 `merge-packs`、`compact-pack` 与贝壳平台导出/直推；
-  - `lora_builder.py`：轨道 B `prepare-lora` 与 `export-lora-tar`；
-- `scripts/pro6000_server/` & `scripts/colab_runner/`：PRO 6000 与 Google Colab 远端引擎部署、流式微批「边生成边回传」与按类目增量拉回；
-- `scripts/tools/`：离线运维辅助工具（`cloud_gpu_telemetry_daemon.py` 遥测守护与 `h3_image3_4k_preview.py` 只读 4K 抽样评测页生成器）。
+1. **源头同质 `>=3` 视角（`min_scene_views=3`）**：预筛、`plan-batches`、`distill-dynamic`、`audit-scenes-local`、`merge-packs` 均按 `(室内/室外, 白昼/夜晚)` 同质 `>=3` 张拦截，直接在本机淘汰 `2+2` 混拍伪多图帖。
+2. **穿搭动作自动跳过（`skip_poses=auto`）**：主库 [种草图文资产库](file:///Volumes/H/种草图文资产库) 穿戴动作 `>=2,000` 张时，纯穿戴类目默认跳过云端动作生图，全算力专攻场景空镜；仅手持 3C、桌面静物、落地大件或特殊新姿态（滑雪/游泳等）提取动作。
+3. **微批切波与目录跳过**：试洗 `30` 帖，正式每波 `120~250` 帖（`<=350 MB`，直连拉回 `<60s`）；扫描自动跳过 `清洗完_原图/`、`已完成/`、`已经完成/`、`已跑完/`、`*_已完成`、`*_已清洗`。
+4. **先分片 M4 质检，再 MLX VLM 仅扫存活图**：先在拉回分片上跑 5A 视觉治理并裁剪 `deferred_vlm_manifest.json`，再由本机 `:18777` `Qwen3-VL-4B-Instruct-4bit` 仅对存活精品图跑 5B 细标，随后无损合库。
 
 ---
 
-## 二、五大执行铁律
-
-1. **原库绝对只读零搬移、全量动态驱动**：`v7.3` 彻底取消原图物理拆池搬移，你交进去的文件夹保持原样；自动识别 `_json/*_parsed.json` 精准类目并清洗 `01_` 目录前缀；扫描缓存只写入新资产库 `.distill_cache`。
-2. **极简四件套输出（提速零双倍拷贝 + 场景 1 张起留）**：
-   - `场景/场景1-1.jpg, 场景1-2.jpg ... 场景2-1.jpg ...`（零子目录直铺；1 张起留、放开室内近景 <=75% 与低机位实景，仅排除纯白底棚拍与 `dHash<=4` 纯重复帧）；
-   - `动作/人物/人物1.jpg ...` & `动作/静物/静物1.jpg ...`（线稿默认 100% 纯白净底防下游重排干扰，可选 `--dashed-thirds` 叠加浅灰虚线三分线）；
-   - 精细分类字段（`pose_category`、`strict_cat_only`、`cat_l3`、`is_shape_archetype`、`space_env`、`carrier_type`、`sub_surface`）、**5 大核心真实感基因**（`candid_micro_expr_cn`、`style_vibe`、`scale_anchor_cn`、`camera_height_mode`、`contact_physics_cn`）与**12 类日常配饰/生活道具**（`prop_tag`/`accessory_tags`/`accessory_desc_cn`：涵盖帽子、口罩、架发/佩戴墨镜、日常眼镜、双肩/帆布/斜挎/运动包及咖啡杯/水壶运动小件）全部写进 `规则/*.json`。
-3. **媒体目录零混排与零 EXIF**：`动作/`、`场景/`（无 EXIF `4:4:4` `.jpg`）与 `色卡/`（`1200×900` `.png`）内部**严禁存放 `.json`、`.txt`、`.backup_*` 或原图绝对路径**；全部 8 份索引、配方与规则集中收纳于 `规则/`。
-4. **纯文本骨相与光学光影规则分离**：`规则/素人骨相卡.json` 锁定 `prompt_only: true`、`file_path: ""`（废除 `1×4` 设定板）；机位与光影规则纯文本化，彻底清除 `CAM-*.png` 占位图。
-5. **双层闭环门禁与安全同步**：线稿/空镜生成前过像素纯度 + YOLO/VLM 双检；日常在 Finder 删除或跨目录拖拽/补图后，运行 `sync-pack` 无损重整（默认不删除手动新增图片）；入库前必过 `validate-dynamic`（含 `--self-test` 离线回归）。
-
----
-
-## 三、6 阶段提炼全流程（Stage 0 ~ Stage 5）
+## 二、标准 7 步清洗流水线
 
 ```bash
-# 运行脚本前缀建议始终携带 -B，避免在技能目录产生 __pycache__
 PY="python3 -B"
 TOOL="$HOME/.gemini/config/skills/jd-seed-asset-distiller/scripts/distiller_tool.py"
 ```
 
-### Stage 0：零代码逻辑冒烟与本机零 GPU 多核预筛（`prescreen` · 原目录只读）
-```bash
-# 0) 零成本离线门禁自检（dry-run 蒸馏 + sync-pack 校验 PASS）
-$PY "$TOOL" --self-test
+1. **Step 1 · `plan-batches`（本机备料切波）**：盘点主库并决策 `skip_poses`，按同质 `>=3` 视角预拆输出 `batch_plan_v8.json` 与 `waves/wave_NNN_uids.json`（试洗 `--mode pilot --pilot-posts 30`；正式 `--mode prod --batch-posts 180`）。
+2. **Step 2 · `cloud-preflight`（30 秒起飞体检与热同步）**：探测 SSH 与下行带宽（`<2 MB/s` 阻塞提示切换直连）、`ps -eo` 残流检查、GPU 显存档位（`<45GB` `4B 6步` 单流 / `>=48GB` `9B` 多流）与 `models/` 完好度，并自动 `rsync` 同步最新脚本 + 远端 `py_compile`。
+3. **Step 3 · `distill-dynamic --step gen --defer-vlm`（云端纯 GPU 生图）**：设 `SKIP_CLOUD_ANALYZE=1 MIN_SCENE_GROUP_VIEWS=3`，配合 `DISTILL_BATCH_POST_UIDS_FILE` 与 `run_curated_2h_batch_pro6000.sh` 仅处理本波次。
+4. **Step 4 · `cloud-pull-close`（拉回 + 校验 + 清云 + 归档停费）**：断点 `rsync` 拉回 → 核验 `本机 >= 云端` + JSON 完整 + 清理漏网 `<3` 视角 → 清空远端批次目录（严保 `models/` 与 `fast_distill/`） → 已洗原帖移入 `清洗完_原图/` → 暂停看板（支持 `--shutdown-remote`）。
+5. **Step 5~7 · `local-finish`（分片前置质检 + 本地 MLX VLM + 合库推贝壳）**：
+   - **5A**：在分片上（`skip_pack_validation=True`）依次执行 `refine-poses-local`（自适应极简分片）→ `dedup-poses-local` → `audit-scenes-local` → `prune-small-scene-groups`，同步裁剪 `deferred_vlm_manifest.json`；
+   - **5B**：自动拉起或复用本机 `127.0.0.1:18777` `Qwen3-VL-4B-4bit` 对存活图跑 `--step analyze` 后释放内存；
+   - **6 & 7**：`merge-packs` 幂等合入 动作 7 池 × 场景 8 池主库 → `validate-dynamic PASS`（加 `--cleanup-shard` 删分片、`--push-beike` 推送贝壳）。
 
-# 1) 本机多核断点预筛（直接扫描只读采集根目录，自动读取 _json/*_parsed.json，去重队列写入 $OUT_DIR/.distill_cache）
-$PY "$TOOL" prescreen \
-  --input-dir "/Volumes/H/运动户外_优质" \
-  --out-dir "/Volumes/H/清洗完_成品资产库" \
-  --v70-deep-rescreen --pose-dedup-angle 12.0
+---
+
+## 三、标准调用模板
+
+### 模板 1：新类目 15 分钟单卡试洗（`30` 帖）
+```bash
+$PY "$TOOL" plan-batches --input-dir "/Volumes/H/新类目原图" --work-dir "/Volumes/H/新类目_试洗工作区" \
+  --library-dir "/Volumes/H/种草图文资产库" --categories "新三级类目" --mode pilot --pilot-posts 30
+
+$PY "$TOOL" cloud-preflight --host autodl-h3
+
+DISTILL_BATCH_POST_UIDS_FILE="/Volumes/H/新类目_试洗工作区/waves/wave_001_uids.json" \
+  SKIP_CLOUD_ANALYZE=1 MIN_SCENE_GROUP_VIEWS=3 $PY "$TOOL" distill-dynamic \
+  --input-dir "/root/autodl-tmp/pilot_in" --out-dir "/root/autodl-tmp/curated_batch/out" \
+  --scan-preset dedup_poses --step gen --defer-vlm --min-scene-views 3 --concurrency 8
+
+$PY "$TOOL" cloud-pull-close --host autodl-h3 --shard-dir "/Volumes/H/新类目_试洗工作区/shard_pilot" \
+  --raw-root "/Volumes/H/新类目原图" --shutdown-remote
+
+$PY "$TOOL" local-finish --shard-dir "/Volumes/H/新类目_试洗工作区/shard_pilot" \
+  --input-dir "/Volumes/H/新类目原图" --target-dir ""
 ```
 
-### Stage 1：云端 / 多卡「40 帖微批边生成边回传 + 欠费实时抢救」（`distill-dynamic` + `merge-packs`）
+### 模板 2：正式制作微批 1 小时闭环（`180` 帖/波）
 ```bash
-# 方式 A-0：新租空白机 / 无卡模式预装 7 项权重（Qwen2.1-Turbo 动作 + FLUX.2-klein-9B 场景 + 3D多视角LoRA + BiRefNet + YOLO11x-seg/pose + big-lama.pt）并打通隧道
-bash ~/.gemini/config/skills/jd-seed-asset-distiller/scripts/pro6000_server/deploy_and_tunnel_pro6000.sh "ssh -p 端口号 root@机器域名"
+$PY "$TOOL" plan-batches --input-dir "/Volumes/H/运动户外_优质" --work-dir "/Volumes/H/分片工作区" \
+  --library-dir "/Volumes/H/种草图文资产库" --categories "卫衣/套头衫" --mode prod --batch-posts 180
 
-# 方式 A：单机（含单机 1~8 卡）每 40 帖微批生成完立刻回传（支持 SCAN_PRESET=raw_all 全量零去重应提尽提：仅拦纯白底空镜/吊牌微距/拼图截图）
-INPUT_DIR="/Volumes/H/运动户外_优质" OUT_ROOT="/Volumes/H/清洗完_成品资产库" SCAN_PRESET=raw_all AUTO_SHUTDOWN_REMOTE=1 \
-  bash ~/.gemini/config/skills/jd-seed-asset-distiller/scripts/pro6000_server/run_curated_2h_batch_pro6000.sh
+$PY "$TOOL" cloud-preflight --host autodl-bjb2
 
-# 方式 B：直连云端服务执行两阶段提炼（可选 --scan-preset curated 精选去重 或 --scan-preset raw_all 方案 A 全量零去重）
-$PY "$TOOL" distill-dynamic \
-  --input-dir "/Volumes/H/运动户外_优质" \
-  --out-dir "/Volumes/H/清洗完_成品资产库" \
-  --scan-preset raw_all --step all --defer-vlm --concurrency 48
-
-# 方式 C：跨多台云机分片跑完后按 SHA-256 幂等合包并保留 v7.2 全量分类字段
-$PY "$TOOL" merge-packs --target-dir "/Volumes/H/种草图文资产库" --shard-dirs "/tmp/shard_1,/tmp/shard_2"
+# 跑完 wave_001 纯生图后收口并合库推贝壳：
+$PY "$TOOL" cloud-pull-close --host autodl-bjb2 --shard-dir "/Volumes/H/分片工作区/shard_wave_001" \
+  --raw-root "/Volumes/H/运动户外_优质" --shutdown-remote
+$PY "$TOOL" local-finish --shard-dir "/Volumes/H/分片工作区/shard_wave_001" \
+  --input-dir "/Volumes/H/运动户外_优质" --target-dir "/Volumes/H/种草图文资产库" --cleanup-shard --push-beike
 ```
 
-### Stage 2：日常结构治理、无损瘦身与 Finder 安全同步（`reorganize-pack` / `sync-pack` / `compact-pack`）
-```bash
-# 将历史资产库迁入 v7.2 场景 8 池 × 动作 7 池标准目录
-$PY "$TOOL" reorganize-pack --src-dir "/Volumes/H/旧资产库" --dst-dir "/Volumes/H/种草图文资产库"
+---
 
-# Finder 删图、跨子目录拖拽重分类或手动拖入新图后一键同步（自动追踪移动图与纳管新图，仅加 --purge-unindexed 时清理孤儿图）
-$PY "$TOOL" sync-pack --out-dir "/Volumes/H/种草图文资产库"
+## 四、模块与单步调试命令速查
 
-# 4:4:4 高清 JPG 无损瘦身与 .distill_cache 重复中间大图清理
-$PY "$TOOL" compact-pack --out-dir "/Volumes/H/种草图文资产库"
-```
+- **核心模块**：`scripts/distiller_tool.py`、`scripts/corpus_prescreener.py` + `vision_probe.swift`、`scripts/local_mac_vlm_server.py`、`scripts/distiller_core/pipeline_v8.py`、`local_mac_refiner.py`、`scene_distiller.py`、`pose_distiller.py`、`rules_and_cards.py`、`pack_ops.py`、`lora_builder.py`、`corpus_scanner.py`、`schema_and_recipes.py`、`vision_and_cache.py`、`scripts/pro6000_server/`（`deploy_and_tunnel_pro6000.sh` / `run_curated_2h_batch_pro6000.sh` / `fast_vision_server.py` / `start_fast_vision_6006.sh`）。
 
-### Stage 3：双层体检与强契约门禁（`audit-pack` -> `validate-dynamic`）
-```bash
-$PY "$TOOL" audit-pack --out-dir "/Volumes/H/种草图文资产库" --vlm-url "http://127.0.0.1:16008" --concurrency 12
-$PY "$TOOL" validate-dynamic --out-dir "/Volumes/H/种草图文资产库"
-```
-
-### Stage 4：轨道 B 独立 LoRA 炼丹包（可选，`prepare-lora` -> `export-lora-tar`）
-```bash
-$PY "$TOOL" prepare-lora --input-dir "/Volumes/H/运动户外_精品池/在产类目" --out-dir "/Volumes/H/种草图文资产库" --arch minimax_h3
-$PY "$TOOL" export-lora-tar --out-dir "/Volumes/H/种草图文资产库"
-```
-
-### Stage 5：导出与推入贝壳平台（`export-system-zip` / `push-to-system`）
-```bash
-# 打包 jd_visual_assets_bundle.zip（含 动作/、场景/、色卡/ 及 规则/ 类目镜头配方等全部 8 份索引）
-$PY "$TOOL" export-system-zip --out-dir "/Volumes/H/种草图文资产库"
-
-# 直推贝壳平台（--replace-all 在 zip 与 local 模式下均生效，自动覆盖刷新系统快照 index_snapshot.json）
-$PY "$TOOL" push-to-system \
-  --out-dir "/Volumes/H/种草图文资产库" \
-  --server "http://127.0.0.1:8080" \
-  --mode zip --rebuild --replace-all
-```
+| 分类 | 单步 / 维护子命令 | 用途 |
+| :--- | :--- | :--- |
+| **校验回归** | `--self-test` / `validate-dynamic` / `audit-pack` | 离线冒烟测试、强契约与双层校验 |
+| **底层预筛/推流** | `prescreen` / `distill-dynamic` / `move-curated` / `calibrate-and-clean` | 底层多核预筛（`--min-env-views 3`）与推流 |
+| **M4 单步治理** | `refine-poses-local` / `dedup-poses-local` / `audit-scenes-local` / `prune-small-scene-groups` | 分步精修、去重、审景与剔除 `<3` 视角 |
+| **库维护与交付** | `merge-packs` / `sync-pack` / `reorganize-pack` / `compact-pack` / `export-system-zip` / `push-to-system` | 合并、同步（`--layout auto`）、4:4:4 瘦身与推贝壳 |
+| **LoRA 轨道 B** | `prepare-lora` / `export-lora-tar` | 导出无 `#HEX` 中文打标独立训练集 |
+| **存量修复** | `normalize-wireframes` / `restore-poses-jpg` / `reorganize-env-groups` / `upgrade-pack` / `merge-tiers` / `move-system-cats` | 早期存量库线稿、EXIF 与老契约迁移 |

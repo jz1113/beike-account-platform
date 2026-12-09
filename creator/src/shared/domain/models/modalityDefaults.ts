@@ -63,7 +63,8 @@ export const DEFAULT_MODALITY_MODELS: Record<ModalityStorageKind, DefaultModalit
     seed('img_google', 'Nano Banana 2.1', 'image', 'google', 'gemini-nano-banana-2.1'),
     ...catalogSeeds('image', [
       'gpt-image-2.6-sunburst', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'gpt-image-2',
-      'minimax-h3-image', 'seedream-v5.5', 'doubao-seedream-5-0-flash-260915', 'qwen-image-3', 'qwen-image-2.1-turbo',
+      'minimax-h3-image', 'moss-image-sft', 'seedream-v5.5', 'doubao-seedream-5-0-flash-260915',
+      'qwen-image-3', 'qwen-image-2.1-turbo', 'flux.2-klein-4b',
     ]),
   ],
   video: [

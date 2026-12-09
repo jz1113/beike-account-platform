@@ -6,20 +6,26 @@ import {
 } from '@tanstack/react-query';
 import { history, useSearchParams } from '@umijs/max';
 import { App, Button, Flex, Space, Spin, Tag, Typography } from 'antd';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { jdApi } from '@/services/manage/jd';
 import type { JdContentItem } from '@/services/manage/types';
 import { JdAuditFeedbackLogDrawer } from './JdAuditFeedbackLogDrawer';
 import {
-  JdGraphicRejectModal,
   type JdGraphicRejectConfirmPayload,
+  JdGraphicRejectModal,
 } from './JdGraphicRejectModal';
 import { JdGraphicSplitView } from './JdGraphicSplitView';
+import { preloadJdPostImages, preloadJdSkuImages } from './JdSafeImage';
 import {
   type AuditHotkeyGuardParams,
   shouldIgnoreAuditHotkey,
 } from './jdGraphicSplitHelpers';
-import { preloadJdPostImages, preloadJdSkuImages } from './JdSafeImage';
 
 const { Text } = Typography;
 
@@ -57,7 +63,11 @@ export const JdGraphicAuditStudio: React.FC = () => {
   });
 
   useEffect(() => {
-    if (locateKey !== '0|0|' && pendingList.length > 0 && initialLocateKeyRef.current !== locateKey) {
+    if (
+      locateKey !== '0|0|' &&
+      pendingList.length > 0 &&
+      initialLocateKeyRef.current !== locateKey
+    ) {
       initialLocateKeyRef.current = locateKey;
       const matchedIdx = pendingList.findIndex(
         (it) =>
@@ -116,7 +126,9 @@ export const JdGraphicAuditStudio: React.FC = () => {
     const latestFromSku = resolvedSku?.items?.find(
       (it) => it.id === overridePost.id,
     );
-    const latestFromPending = pendingList.find((it) => it.id === overridePost.id);
+    const latestFromPending = pendingList.find(
+      (it) => it.id === overridePost.id,
+    );
     return latestFromSku || latestFromPending || overridePost;
   }, [overridePost, current, resolvedSku?.items, pendingList]);
 
@@ -125,26 +137,49 @@ export const JdGraphicAuditStudio: React.FC = () => {
   }, [activeItem?.id]);
 
   useEffect(() => {
-    if (resolvedSku) {
-      preloadJdSkuImages(resolvedSku, { includeFull: false, priority: 'low' });
-      for (const sibling of resolvedSku.items || []) {
-        if (sibling.id !== activeItem?.id) {
-          preloadJdPostImages(sibling, { priority: 'high' });
+    // 延后并降级邻帖预加载为低优先级，绝不抢占当前待审帖首屏 6 个并发连接
+    let idleId: number | undefined;
+    const timerId = window.setTimeout(() => {
+      const runPreload = () => {
+        if (resolvedSku) {
+          preloadJdSkuImages(resolvedSku, {
+            includeFull: false,
+            priority: 'low',
+          });
+          for (const sibling of resolvedSku.items || []) {
+            if (sibling.id !== activeItem?.id) {
+              preloadJdPostImages(sibling, { priority: 'low' });
+            }
+          }
         }
+        const next1 = pendingList[cursor + 1];
+        if (next1) {
+          preloadJdPostImages(next1, { priority: 'low' });
+        }
+        const next2 = pendingList[cursor + 2];
+        if (next2) {
+          preloadJdPostImages(next2, { priority: 'low' });
+        }
+        const next3 = pendingList[cursor + 3];
+        if (next3) {
+          preloadJdPostImages(next3, { priority: 'low' });
+        }
+      };
+      if (typeof window.requestIdleCallback === 'function') {
+        idleId = window.requestIdleCallback(runPreload, { timeout: 1200 });
+      } else {
+        runPreload();
       }
-    }
-    const next1 = pendingList[cursor + 1];
-    if (next1) {
-      preloadJdPostImages(next1, { priority: 'high' });
-    }
-    const next2 = pendingList[cursor + 2];
-    if (next2) {
-      preloadJdPostImages(next2, { priority: 'low' });
-    }
-    const next3 = pendingList[cursor + 3];
-    if (next3) {
-      preloadJdPostImages(next3, { priority: 'low' });
-    }
+    }, 600);
+    return () => {
+      window.clearTimeout(timerId);
+      if (
+        idleId !== undefined &&
+        typeof window.cancelIdleCallback === 'function'
+      ) {
+        window.cancelIdleCallback(idleId);
+      }
+    };
   }, [resolvedSku, activeItem?.id, pendingList, cursor]);
 
   const refreshAll = useCallback(async () => {
@@ -153,7 +188,9 @@ export const JdGraphicAuditStudio: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['jd-summary', 'graphic'] }),
       queryClient.invalidateQueries({ queryKey: ['jd-graphic-skus'] }),
       queryClient.invalidateQueries({ queryKey: ['jd-graphic-audit-stats'] }),
-      queryClient.invalidateQueries({ queryKey: ['jd-graphic-audit-feedback'] }),
+      queryClient.invalidateQueries({
+        queryKey: ['jd-graphic-audit-feedback'],
+      }),
       queryClient.invalidateQueries({ queryKey: ['jd-graphic-visual-assets'] }),
       queryClient.invalidateQueries({ queryKey: ['bizDashboard'] }),
       queryClient.invalidateQueries({ queryKey: ['novel-dashboard-stats'] }),
@@ -219,7 +256,9 @@ export const JdGraphicAuditStudio: React.FC = () => {
             );
           }
         } else {
-          message.warning('已驳回该条成品（未关联商品池ID，请前往制作池重生成）');
+          message.warning(
+            '已驳回该条成品（未关联商品池ID，请前往制作池重生成）',
+          );
         }
       } else {
         message.warning('已驳回并记录资产处置与反馈');
