@@ -34,6 +34,31 @@ const useIsomorphicLayoutEffect =
 
 const JD_LOADED_URL_MAX_SIZE = 1024;
 const jdLoadedUrls = new Set<string>();
+const JD_DIRECT_PREVIEW_FAILED_MAX_SIZE = 256;
+const jdDirectPreviewFailedUrls = new Set<string>();
+// 直连外链原图超过该时间仍未就绪且存在同源代理地址时，自动切换至后端 /api/jd/proxy-image
+const JD_PREVIEW_DIRECT_FALLBACK_TIMEOUT_MS = 8000;
+
+export function markJdDirectPreviewFailed(url?: string) {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return;
+  if (jdDirectPreviewFailedUrls.size >= JD_DIRECT_PREVIEW_FAILED_MAX_SIZE) {
+    const oldest = jdDirectPreviewFailedUrls.values().next().value;
+    if (oldest) jdDirectPreviewFailedUrls.delete(oldest);
+  }
+  jdDirectPreviewFailedUrls.add(trimmed);
+}
+
+export function clearJdDirectPreviewFailed(url?: string) {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return;
+  jdDirectPreviewFailedUrls.delete(trimmed);
+}
+
+export function isJdDirectPreviewFailed(url?: string): boolean {
+  const trimmed = (url || '').trim();
+  return Boolean(trimmed && jdDirectPreviewFailedUrls.has(trimmed));
+}
 
 export function markJdImageLoaded(url?: string) {
   const trimmed = (url || '').trim();
@@ -406,10 +431,11 @@ export function supportsJdThumbProxy(rawUrl?: string): boolean {
 export function deriveJdGridImageUrls(rawUrl?: string): {
   thumbSrc: string;
   fullSrc: string;
+  proxyFullSrc: string;
 } {
   const trimmed = (rawUrl || '').trim();
   if (!trimmed) {
-    return { thumbSrc: '', fullSrc: '' };
+    return { thumbSrc: '', fullSrc: '', proxyFullSrc: '' };
   }
   const fullSrc = buildJdImageUrl(trimmed);
   // 仅当后端确实能生成更轻量的 s360x360 缩略图时才区分 thumbSrc，
@@ -417,7 +443,10 @@ export function deriveJdGridImageUrls(rawUrl?: string): {
   const thumbSrc = supportsJdThumbProxy(trimmed)
     ? buildJdImageUrl(trimmed, { thumb: true })
     : fullSrc;
-  return { thumbSrc, fullSrc };
+  const candidateProxy = buildJdImageUrl(trimmed, { forceProxy: true });
+  const proxyFullSrc =
+    candidateProxy && candidateProxy !== fullSrc ? candidateProxy : '';
+  return { thumbSrc, fullSrc, proxyFullSrc };
 }
 
 /** 全站列表与卡片缩略图统一入口：命中 360buyimg s800x800 自动使用 thumb=1 轻量 WebP 通道并与详情页网格共享缓存 */
@@ -548,7 +577,7 @@ export const JdGridPreviewImage: React.FC<JdGridPreviewImageProps> = ({
     dispatch({ type: 'SYNC_URL', rawUrl });
   }, [rawUrl]);
 
-  const { thumbSrc, fullSrc } = useMemo(
+  const { thumbSrc, fullSrc, proxyFullSrc } = useMemo(
     () => deriveJdGridImageUrls(rawUrl),
     [rawUrl],
   );
@@ -597,11 +626,12 @@ export const JdGridPreviewImage: React.FC<JdGridPreviewImageProps> = ({
             >
           }
           fullSrc={fullSrc}
+          proxyFullSrc={proxyFullSrc}
           thumbSrc={thumbSrc}
         />
       ),
     }),
-    [singlePreviewOpen, fullSrc, thumbSrc],
+    [singlePreviewOpen, fullSrc, proxyFullSrc, thumbSrc],
   );
 
   return (
@@ -736,69 +766,241 @@ export const JdGridPreviewImage: React.FC<JdGridPreviewImageProps> = ({
 interface JdPreviewStageImageProps {
   originalNode: React.ReactElement<React.ImgHTMLAttributes<HTMLImageElement>>;
   fullSrc: string;
+  proxyFullSrc?: string;
   thumbSrc: string;
+}
+
+/** 构造预览弹窗候选加载链路（去重）：直连原图 -> 服务端代理原图 -> 已缓存缩略图兜底 */
+export function buildJdPreviewCandidateUrls(
+  fullSrc: string,
+  proxyFullSrc?: string,
+  thumbSrc?: string,
+): string[] {
+  const resolvedProxy = (() => {
+    const explicit = (proxyFullSrc || '').trim();
+    if (explicit) return explicit;
+    const f = (fullSrc || '').trim();
+    if (!f) return '';
+    const auto = buildJdImageUrl(f, { forceProxy: true });
+    return auto && auto !== f ? auto : '';
+  })();
+
+  const list: string[] = [];
+  const pushUnique = (u?: string) => {
+    const trimmed = (u || '').trim();
+    if (trimmed && !list.includes(trimmed)) {
+      list.push(trimmed);
+    }
+  };
+  pushUnique(fullSrc);
+  pushUnique(resolvedProxy);
+  pushUnique(thumbSrc);
+  return list;
 }
 
 /**
  * 预览弹窗内的单图过渡舞台：
- * - 通过容器 DOM 原生监听 img 的 load/error 事件，绕开 @rc-component/image PreviewImage 对 props.onLoad 的覆盖；
- * - 原图未下载完时先用已缓存的缩略图秒出占位 + 居中加载提示，原图就绪后无闪烁切入。
+ * - 精准定位 `img[data-jd-preview-primary="true"]` 监听 load/error，避免误选中占位缩略图 <img>；
+ * - 原图未下载完时先用已缓存的缩略图秒出占位 + 居中加载提示，原图就绪后无闪烁切入；
+ * - 直连原图失败或超时时自动无缝降级到 `/api/jd/proxy-image` 服务端热缓存代理，仍失败则兜底展示已缓存缩略图，确保随时可放大缩放。
  */
 export const JdPreviewStageImage: React.FC<JdPreviewStageImageProps> = ({
   originalNode,
   fullSrc,
+  proxyFullSrc,
   thumbSrc,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const [loaded, setLoaded] = useState<boolean>(() =>
-    Boolean(
-      fullSrc &&
-        (jdPreloadedFullUrls.has(fullSrc) || jdLoadedUrls.has(fullSrc)),
-    ),
+  const candidates = useMemo(
+    () => buildJdPreviewCandidateUrls(fullSrc, proxyFullSrc, thumbSrc),
+    [fullSrc, proxyFullSrc, thumbSrc],
   );
+  const resolvedProxyFullSrc = useMemo(() => {
+    const explicit = (proxyFullSrc || '').trim();
+    if (explicit) return explicit;
+    const f = (fullSrc || '').trim();
+    if (!f) return '';
+    const auto = buildJdImageUrl(f, { forceProxy: true });
+    return auto && auto !== f ? auto : '';
+  }, [fullSrc, proxyFullSrc]);
+
+  const initialCandidateIdx = useMemo(() => {
+    if (
+      candidates.length > 1 &&
+      fullSrc &&
+      resolvedProxyFullSrc &&
+      candidates[0] === fullSrc &&
+      isJdDirectPreviewFailed(fullSrc)
+    ) {
+      const proxyIdx = candidates.indexOf(resolvedProxyFullSrc);
+      if (proxyIdx > 0) return proxyIdx;
+    }
+    return 0;
+  }, [candidates, fullSrc, resolvedProxyFullSrc]);
+
+  const [candidateIdx, setCandidateIdx] = useState<number>(initialCandidateIdx);
+  const [retryTick, setRetryTick] = useState<number>(0);
+
+  useEffect(() => {
+    setCandidateIdx(initialCandidateIdx);
+  }, [fullSrc, resolvedProxyFullSrc, thumbSrc, initialCandidateIdx]);
+
+  const activeSrc =
+    candidates[candidateIdx] || candidates[0] || fullSrc || thumbSrc || '';
+  const isAlreadyCached = Boolean(
+    activeSrc &&
+      (jdPreloadedFullUrls.has(activeSrc) || jdLoadedUrls.has(activeSrc)),
+  );
+  const [phase, setPhase] = useState<'loading' | 'loaded' | 'failed'>(() =>
+    !activeSrc ? 'failed' : isAlreadyCached ? 'loaded' : 'loading',
+  );
+
+  // 当候选切换（如直连失败切代理、或重试）时同步刷新阶段状态
+  useEffect(() => {
+    if (!activeSrc) {
+      setPhase('failed');
+      return;
+    }
+    if (jdPreloadedFullUrls.has(activeSrc) || jdLoadedUrls.has(activeSrc)) {
+      setPhase('loaded');
+    } else {
+      setPhase('loading');
+    }
+  }, [activeSrc, retryTick]);
+
+  const loaded = phase === 'loaded';
   const showThumbPlaceholder = Boolean(
-    !loaded && thumbSrc && thumbSrc !== fullSrc,
+    phase === 'loading' && thumbSrc && thumbSrc !== activeSrc,
+  );
+  const isUsingProxyFallback = Boolean(
+    resolvedProxyFullSrc && activeSrc === resolvedProxyFullSrc,
+  );
+  const isUsingThumbFallback = Boolean(
+    phase === 'loaded' &&
+      thumbSrc &&
+      activeSrc === thumbSrc &&
+      fullSrc &&
+      thumbSrc !== fullSrc,
   );
 
   useIsomorphicLayoutEffect(() => {
-    const imgEl = stageRef.current?.querySelector('img');
+    if (phase === 'failed' || !activeSrc) return;
+    const imgEl = stageRef.current?.querySelector(
+      'img[data-jd-preview-primary="true"]',
+    ) as HTMLImageElement | null;
     if (!imgEl) return;
+
+    let settled = false;
+    const advanceOrFail = () => {
+      if (settled) return;
+      settled = true;
+      if (
+        candidateIdx === 0 &&
+        resolvedProxyFullSrc &&
+        activeSrc === fullSrc
+      ) {
+        markJdDirectPreviewFailed(fullSrc);
+      }
+      if (candidateIdx + 1 < candidates.length) {
+        setCandidateIdx((prev) => prev + 1);
+      } else {
+        setPhase('failed');
+      }
+    };
+
     if (imgEl.complete && imgEl.naturalWidth > 0) {
-      if (fullSrc) markJdImagePreloaded(fullSrc);
-      setLoaded(true);
+      markJdImagePreloaded(activeSrc);
+      setPhase('loaded');
       return;
     }
+
     const handleLoad = () => {
-      if (fullSrc) markJdImagePreloaded(fullSrc);
-      setLoaded(true);
+      if (settled) return;
+      settled = true;
+      if (activeSrc === fullSrc) {
+        clearJdDirectPreviewFailed(fullSrc);
+      }
+      markJdImagePreloaded(activeSrc);
+      setPhase('loaded');
     };
     const handleError = () => {
-      setLoaded(true);
+      advanceOrFail();
     };
     imgEl.addEventListener('load', handleLoad);
     imgEl.addEventListener('error', handleError);
+
+    const fallbackTimer =
+      candidateIdx === 0 &&
+      resolvedProxyFullSrc &&
+      activeSrc === fullSrc &&
+      typeof window !== 'undefined'
+        ? window.setTimeout(() => {
+            if (!settled && !(imgEl.complete && imgEl.naturalWidth > 0)) {
+              advanceOrFail();
+            }
+          }, JD_PREVIEW_DIRECT_FALLBACK_TIMEOUT_MS)
+        : undefined;
+
     return () => {
+      settled = true;
+      if (fallbackTimer !== undefined && typeof window !== 'undefined') {
+        window.clearTimeout(fallbackTimer);
+      }
       imgEl.removeEventListener('load', handleLoad);
       imgEl.removeEventListener('error', handleError);
     };
-  }, [fullSrc]);
+  }, [
+    activeSrc,
+    candidateIdx,
+    candidates.length,
+    fullSrc,
+    phase,
+    resolvedProxyFullSrc,
+    retryTick,
+  ]);
+
+  const handleRetryFull = useCallback(
+    (ev: React.MouseEvent) => {
+      ev.stopPropagation();
+      if (fullSrc) {
+        clearJdDirectPreviewFailed(fullSrc);
+      }
+      // 重试时优先走服务端代理（若存在），避免重复踩直连异常
+      const preferredIdx =
+        resolvedProxyFullSrc && candidates.includes(resolvedProxyFullSrc)
+          ? candidates.indexOf(resolvedProxyFullSrc)
+          : 0;
+      setCandidateIdx(preferredIdx);
+      setPhase('loading');
+      setRetryTick((prev) => prev + 1);
+    },
+    [candidates, fullSrc, resolvedProxyFullSrc],
+  );
 
   const origProps = originalNode.props || {};
-  const clonedNode = React.cloneElement(originalNode, {
-    style: {
-      ...(origProps.style || {}),
-      maxWidth: 'min(86vw, 1240px)',
-      maxHeight: 'calc(100vh - 208px)',
-      width: 'auto',
-      height: 'auto',
-      objectFit: 'contain',
-      pointerEvents: 'auto',
-      opacity: loaded ? 1 : 0,
-      transition: origProps.style?.transition
-        ? `${origProps.style.transition}, opacity 0.16s ease`
-        : 'opacity 0.16s ease',
+  const clonedNode = React.cloneElement(
+    originalNode as React.ReactElement<
+      React.ImgHTMLAttributes<HTMLImageElement> & Record<string, unknown>
+    >,
+    {
+      key: `${activeSrc}-${retryTick}`,
+      'data-jd-preview-primary': 'true',
+      src: activeSrc,
+      style: {
+        ...(origProps.style || {}),
+        maxWidth: 'min(86vw, 1240px)',
+        maxHeight: 'calc(100vh - 208px)',
+        width: 'auto',
+        height: 'auto',
+        objectFit: 'contain',
+        pointerEvents: 'auto',
+        opacity: loaded ? 1 : 0,
+        transition: origProps.style?.transition
+          ? `${origProps.style.transition}, opacity 0.16s ease`
+          : 'transform 0.3s cubic-bezier(0.215, 0.61, 0.355, 1), opacity 0.16s ease',
+      },
     },
-  });
+  );
 
   return (
     <div
@@ -818,6 +1020,7 @@ export const JdPreviewStageImage: React.FC<JdPreviewStageImageProps> = ({
     >
       {showThumbPlaceholder && (
         <img
+          data-jd-preview-placeholder="true"
           src={thumbSrc}
           alt=""
           aria-hidden="true"
@@ -832,7 +1035,7 @@ export const JdPreviewStageImage: React.FC<JdPreviewStageImageProps> = ({
           }}
         />
       )}
-      {!loaded && (
+      {phase === 'loading' && (
         <div
           aria-live="polite"
           style={{
@@ -851,10 +1054,65 @@ export const JdPreviewStageImage: React.FC<JdPreviewStageImageProps> = ({
           }}
         >
           <LoadingOutlined spin />
-          <span>图片加载中...</span>
+          <span>
+            {isUsingProxyFallback ? '正在通过服务代理加载高清图...' : '图片加载中...'}
+          </span>
         </div>
       )}
-      {clonedNode}
+      {isUsingThumbFallback && (
+        <button
+          type="button"
+          onClick={handleRetryFull}
+          style={{
+            position: 'absolute',
+            top: 18,
+            zIndex: 3,
+            pointerEvents: 'auto',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '5px 12px',
+            borderRadius: 999,
+            border: '1px solid rgba(255,255,255,0.22)',
+            background: 'rgba(15, 23, 42, 0.72)',
+            color: '#f8fafc',
+            fontSize: 12,
+            cursor: 'pointer',
+            boxShadow: '0 4px 14px rgba(0,0,0,0.28)',
+          }}
+        >
+          <ReloadOutlined />
+          <span>高清原图暂不可达，已用缩略图兜底 · 点击重试</span>
+        </button>
+      )}
+      {phase === 'failed' ? (
+        <button
+          type="button"
+          aria-label="原图加载失败·点击重试"
+          onClick={handleRetryFull}
+          style={{
+            pointerEvents: 'auto',
+            display: 'inline-flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 10,
+            padding: '22px 28px',
+            borderRadius: 12,
+            border: '1px solid rgba(255,255,255,0.18)',
+            background: 'rgba(15, 23, 42, 0.78)',
+            color: '#f8fafc',
+            fontSize: 13,
+            cursor: 'pointer',
+            boxShadow: '0 8px 28px rgba(0,0,0,0.35)',
+          }}
+        >
+          <ReloadOutlined style={{ fontSize: 22 }} />
+          <span>图片加载失败 · 点击重试</span>
+        </button>
+      ) : (
+        clonedNode
+      )}
     </div>
   );
 };
@@ -877,13 +1135,20 @@ export const JdImagePreviewGroup: React.FC<JdImagePreviewGroupProps> = ({
   const [previewOpen, setPreviewOpen] = useState(false);
   const [currentIdx, setCurrentIdx] = useState(0);
 
-  const derivedList = useMemo(
-    () => rawUrls.map((raw) => deriveJdGridImageUrls(raw)),
+  const validDerivedList = useMemo(
+    () =>
+      rawUrls
+        .map((raw) => deriveJdGridImageUrls(raw))
+        .filter((item) => Boolean(item.fullSrc)),
     [rawUrls],
   );
   const fullUrls = useMemo(
-    () => derivedList.map((item) => item.fullSrc).filter(Boolean),
-    [derivedList],
+    () => validDerivedList.map((item) => item.fullSrc),
+    [validDerivedList],
+  );
+  const safeCurrentIdx = Math.min(
+    currentIdx,
+    Math.max(fullUrls.length - 1, 0),
   );
 
   const openPreview = useCallback(
@@ -905,12 +1170,12 @@ export const JdImagePreviewGroup: React.FC<JdImagePreviewGroupProps> = ({
   const previewConfig = useMemo(
     () => ({
       open: previewOpen,
-      current: currentIdx,
+      current: safeCurrentIdx,
       mask: { blur: true },
       onOpenChange: (open: boolean, info?: { current: number }) => {
         setPreviewOpen(open);
         if (open) {
-          const idx = info?.current ?? currentIdx;
+          const idx = info?.current ?? safeCurrentIdx;
           preloadJdImageNeighbors(fullUrls, idx, 3);
         }
       },
@@ -922,8 +1187,9 @@ export const JdImagePreviewGroup: React.FC<JdImagePreviewGroupProps> = ({
         originalNode: React.ReactElement,
         info: { current: number; image: { url?: string } },
       ) => {
-        const entry = derivedList[info.current];
+        const entry = validDerivedList[info.current];
         const fullSrc = entry?.fullSrc || info.image?.url || '';
+        const proxyFullSrc = entry?.proxyFullSrc || '';
         const thumbSrc = entry?.thumbSrc || '';
         return (
           <JdPreviewStageImage
@@ -934,12 +1200,13 @@ export const JdImagePreviewGroup: React.FC<JdImagePreviewGroupProps> = ({
               >
             }
             fullSrc={fullSrc}
+            proxyFullSrc={proxyFullSrc}
             thumbSrc={thumbSrc}
           />
         );
       },
     }),
-    [previewOpen, currentIdx, derivedList, fullUrls],
+    [previewOpen, safeCurrentIdx, validDerivedList, fullUrls],
   );
 
   return (

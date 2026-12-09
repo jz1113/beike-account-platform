@@ -65,6 +65,8 @@ function readBrowserWanbangHeaders(): Record<string, string> {
 
 export interface BuildJdImageUrlOptions {
   thumb?: boolean;
+  /** 强制经由后端 /api/jd/proxy-image 代理外链图片（用于直连云存储失败/超时时的自动自愈回退） */
+  forceProxy?: boolean;
 }
 
 const DIRECT_CLOUD_STORAGE_SUFFIXES = [
@@ -149,10 +151,23 @@ export function buildJdImageUrl(
         parsed.origin === window.location.origin &&
         parsed.pathname.startsWith('/api/')
       ) {
+        if (!parsed.searchParams.has('token')) {
+          return buildAuthedDownloadUrl(`${parsed.pathname}${parsed.search}`);
+        }
         return normalized;
       }
+      // HTTPS 生产页禁止直连 http:// 外链（避免浏览器 Mixed Content 拦截导致裂图），统一改走同源安全代理
+      const isMixedContentHttp =
+        typeof window !== 'undefined' &&
+        window.location.protocol === 'https:' &&
+        parsed.protocol === 'http:';
       // 无 CDN 的直连 .volces.com 源站缩略图统一走本机热缓存通道 (/api/jd/proxy-image?thumb=1)，避开源站实时转码慢响应
-      if (!(options?.thumb && isVolcTosOriginUrl(parsed)) && isDirectCloudStorageUrl(parsed)) {
+      if (
+        !options?.forceProxy &&
+        !isMixedContentHttp &&
+        !(options?.thumb && isVolcTosOriginUrl(parsed)) &&
+        isDirectCloudStorageUrl(parsed)
+      ) {
         if (
           options?.thumb &&
           isVolcCdnRasterUrl(parsed) &&

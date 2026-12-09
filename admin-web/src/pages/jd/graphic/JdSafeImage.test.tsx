@@ -13,7 +13,9 @@ vi.mock('@/requestErrorConfig', () => ({
 
 import { buildJdImageUrl } from '@/services/manage/jd';
 import {
+  buildJdPreviewCandidateUrls,
   buildJdThumbImageUrl,
+  clearJdDirectPreviewFailed,
   createInitialJdGridImageState,
   deriveJdGridImageUrls,
   isJdImageLoaded,
@@ -23,6 +25,7 @@ import {
   JdPreviewStageImage,
   JdThumb,
   jdGridImageReducer,
+  markJdDirectPreviewFailed,
   markJdImageLoaded,
   preloadJdPostImages,
   preloadJdSkuImages,
@@ -282,6 +285,80 @@ describe('JdSafeImage (JdThumb & JdGridPreviewImage)', () => {
     expect(html).toContain('min(86vw, 1240px)');
     expect(html).toContain('pointer-events:none');
     expect(html).toContain('pointer-events:auto');
+    expect(html).toContain('data-jd-preview-placeholder="true"');
+    expect(html).toContain('data-jd-preview-primary="true"');
+    expect(html).toContain('transform 0.3s');
+  });
+
+  it('外链直连预览支持 forceProxy、HTTPS 混合内容防拦截以及多级候选自愈链路', () => {
+    mocks.getAuthToken.mockReturnValue(null);
+    const tosUrl =
+      'https://jdtw.tos-cn-beijing.volces.com/posts/demo-slot/3.jpg';
+    const proxyFull = buildJdImageUrl(tosUrl, { forceProxy: true });
+    expect(proxyFull).toBe(
+      `/api/jd/proxy-image?url=${encodeURIComponent(tosUrl)}`,
+    );
+
+    const derived = deriveJdGridImageUrls(tosUrl);
+    expect(derived.fullSrc).toBe(tosUrl);
+    expect(derived.proxyFullSrc).toBe(proxyFull);
+    expect(derived.thumbSrc).toBe(`${proxyFull}&thumb=1`);
+
+    // 候选链路按 直连原图 -> 服务端代理原图 -> 缩略图 顺序去重
+    expect(
+      buildJdPreviewCandidateUrls(
+        derived.fullSrc,
+        derived.proxyFullSrc,
+        derived.thumbSrc,
+      ),
+    ).toEqual([tosUrl, proxyFull, `${proxyFull}&thumb=1`]);
+
+    // 未显式传 proxyFullSrc 时也能自动推导服务端代理候选
+    expect(buildJdPreviewCandidateUrls(tosUrl, undefined, derived.thumbSrc)).toEqual([
+      tosUrl,
+      proxyFull,
+      `${proxyFull}&thumb=1`,
+    ]);
+
+    // 本地接口不重复套代理
+    expect(
+      deriveJdGridImageUrls('/api/jd/files/10/3.jpg').proxyFullSrc,
+    ).toBe('');
+
+    // 直连已标记失败时，JdPreviewStageImage 首帧直接切换至服务端代理原图
+    markJdDirectPreviewFailed(tosUrl);
+    const fallbackHtml = renderToStaticMarkup(
+      <JdPreviewStageImage
+        originalNode={<img src={tosUrl} alt="成品图" />}
+        fullSrc={tosUrl}
+        proxyFullSrc={proxyFull}
+        thumbSrc={derived.thumbSrc}
+      />,
+    );
+    expect(fallbackHtml).toContain(
+      `src="/api/jd/proxy-image?url=${encodeURIComponent(tosUrl)}"`,
+    );
+    expect(fallbackHtml).toContain('正在通过服务代理加载高清图');
+    clearJdDirectPreviewFailed(tosUrl);
+
+    // HTTPS 生产页下遇到 http:// 云存储外链强制走同源代理，杜绝 Mixed Content 裂图
+    vi.stubGlobal('window', {
+      location: {
+        href: 'https://beikeagc.online/manage/jd/graphic/audit',
+        origin: 'https://beikeagc.online',
+        protocol: 'https:',
+      },
+    });
+    const httpTosUrl =
+      'http://jdtw.tos-cn-beijing.volces.com/posts/demo-slot/3.jpg';
+    expect(buildJdImageUrl(httpTosUrl)).toBe(
+      `/api/jd/proxy-image?url=${encodeURIComponent(httpTosUrl)}`,
+    );
+    mocks.getAuthToken.mockReturnValue('prod-jwt-token');
+    expect(buildJdImageUrl(httpTosUrl)).toBe(
+      `https://beikeagc.online/api/jd/proxy-image?url=${encodeURIComponent(httpTosUrl)}&token=prod-jwt-token`,
+    );
+    vi.unstubAllGlobals();
   });
 
   it('preloadJdPostImages 对无 CDN 的 TOS 源站统一走本机热缓存缩略图代理，对 volccdn CDN 走直连 WebP 缩略图', () => {
