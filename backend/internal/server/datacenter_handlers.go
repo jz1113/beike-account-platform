@@ -1504,14 +1504,15 @@ func (s *Server) handleSaveTechKey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "无效的接口凭证 ID")
 		return
 	}
-	if idStr := strings.TrimSpace(r.PathValue("id")); idStr != "" {
+	if r.Method != http.MethodPost || r.PathValue("id") != "" {
+		idStr := strings.TrimSpace(r.PathValue("id"))
 		parsedID, err := strconv.ParseInt(idStr, 10, 64)
 		if err != nil || parsedID <= 0 {
 			writeErr(w, http.StatusBadRequest, "无效的接口凭证 ID")
 			return
 		}
 		k.ID = parsedID
-	} else if r.Method == http.MethodPost {
+	} else {
 		k.ID = 0
 	}
 	isCreate := k.ID == 0

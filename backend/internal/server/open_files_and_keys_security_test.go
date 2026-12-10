@@ -399,8 +399,8 @@ func TestTechApiKeysMaskedInListAndPreservedOnUpdate(t *testing.T) {
 		t.Fatalf("轮换后新密钥应通过网关返回 200，实际=%d body=%s", recNew.Code, recNew.Body.String())
 	}
 
-	// 6. 边界校验：非法路径 ID 返回 400；负 ID 返回 400；POST 携带既有 ID 时强制新建不覆盖旧记录
-	for _, badPath := range []string{"/api/tech/keys/abc", "/api/tech/keys/0", "/api/tech/keys/-3"} {
+	// 6. 边界校验：非法/空白路径 ID 返回 400；负 ID 返回 400；POST 携带既有 ID 时强制新建不覆盖旧记录
+	for _, badPath := range []string{"/api/tech/keys/abc", "/api/tech/keys/0", "/api/tech/keys/-3", "/api/tech/keys/%20"} {
 		recBad := doJSONRequest(t, h, http.MethodPut, badPath, adminTok, map[string]any{
 			"name":      "非法ID更新",
 			"direction": "inbound",

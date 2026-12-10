@@ -198,14 +198,32 @@ describe('manage transport 文件上传快照与导出下载', () => {
     expect(fakeAnchor.click).toHaveBeenCalledOnce();
   });
 
-  it('requestDownloadTicket 申请短时单次票据并由 openAuthedUrlWithTicket 拼接 ?ticket= 而非 ?token=', async () => {
-    const openMock = vi.fn(() => ({}) as Window);
+  it('requestDownloadTicket 申请短时单次票据，同源路径同步预开空白窗、置空 opener 并通过 location.replace 跳转（不触发 <a> 回退）', async () => {
+    const callOrder: string[] = [];
+    const fakePopup = {
+      opener: {} as unknown,
+      closed: false,
+      close: vi.fn(),
+      location: {
+        replace: vi.fn(),
+      },
+    };
+    const openMock = vi.fn(() => {
+      callOrder.push('window.open');
+      return fakePopup as unknown as Window;
+    });
+    const createElementMock = vi.fn();
+    vi.stubGlobal('document', {
+      createElement: createElementMock,
+      body: { appendChild: vi.fn() },
+    });
     vi.stubGlobal('window', {
       location: new URL('https://example.test/manage/datacenter/materials'),
       open: openMock,
     });
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(
+    const fetchMock = vi.fn().mockImplementation(async () => {
+      callOrder.push('fetch');
+      return new Response(
         JSON.stringify({
           success: true,
           code: 0,
@@ -213,8 +231,8 @@ describe('manage transport 文件上传快照与导出下载', () => {
           data: { ticket: 'dl_short_ticket_xyz', expiresInSec: 60 },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
-      ),
-    );
+      );
+    });
     vi.stubGlobal('fetch', fetchMock);
 
     const ticket = await requestDownloadTicket();
@@ -228,8 +246,10 @@ describe('manage transport 文件上传快照与导出下载', () => {
       'Bearer test-jwt-token',
     );
 
-    fetchMock.mockResolvedValueOnce(
-      new Response(
+    callOrder.length = 0;
+    fetchMock.mockImplementationOnce(async () => {
+      callOrder.push('fetch');
+      return new Response(
         JSON.stringify({
           success: true,
           code: 0,
@@ -237,8 +257,8 @@ describe('manage transport 文件上传快照与导出下载', () => {
           data: { ticket: 'dl_once_999', expiresInSec: 60 },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
-      ),
-    );
+      );
+    });
     const opened = await openAuthedUrlWithTicket(
       '/api/datacenter/materials/42/download?inline=1',
     );
@@ -246,15 +266,25 @@ describe('manage transport 文件上传快照与导出下载', () => {
       'https://example.test/api/datacenter/materials/42/download?inline=1&ticket=dl_once_999',
     );
     expect(opened).not.toContain('token=');
-    expect(openMock).toHaveBeenCalledWith(
+    // 必须在 fetch 之前同步调用 window.open('', '_blank')，保留用户点击手势
+    expect(callOrder).toEqual(['window.open', 'fetch']);
+    expect(openMock).toHaveBeenCalledExactlyOnceWith('', '_blank');
+    expect(fakePopup.opener).toBeNull();
+    expect(fakePopup.location.replace).toHaveBeenCalledExactlyOnceWith(
       'https://example.test/api/datacenter/materials/42/download?inline=1&ticket=dl_once_999',
-      '_blank',
-      'noopener,noreferrer',
     );
+    expect(fakePopup.close).not.toHaveBeenCalled();
+    expect(createElementMock).not.toHaveBeenCalled();
   });
 
-  it('openAuthedUrlWithTicket 不会向外部域名或非 /api/ 路径申请或泄露票据', async () => {
-    const openMock = vi.fn(() => ({}) as Window);
+  it('非同源外链传 noopener,noreferrer 返回 null 时仅调用 1 次 window.open，不申请票据也不触发 <a> 二次导航', async () => {
+    // WHATWG HTML 规范：携带 noopener/noreferrer 时浏览器恒返回 null
+    const openMock = vi.fn(() => null);
+    const createElementMock = vi.fn();
+    vi.stubGlobal('document', {
+      createElement: createElementMock,
+      body: { appendChild: vi.fn() },
+    });
     vi.stubGlobal('window', {
       location: new URL('https://example.test/manage/'),
       open: openMock,
@@ -267,16 +297,18 @@ describe('manage transport 文件上传快照与导出下载', () => {
     );
     expect(externalUrl).toBe('https://cdn.other.test/file.pdf');
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(openMock).toHaveBeenCalledWith(
+    expect(openMock).toHaveBeenCalledExactlyOnceWith(
       'https://cdn.other.test/file.pdf',
       '_blank',
       'noopener,noreferrer',
     );
+    expect(createElementMock).not.toHaveBeenCalled();
   });
 
-  it('window.open 被弹窗拦截返回 null 时，自动回退为临时 <a> 标签触发下载', async () => {
+  it('同源路径同步预开空白窗确实返回 null 时，仅触发 1 次带 rel="noopener noreferrer" 且 target 一致的 <a> 导航', async () => {
     const fakeAnchor = {
       href: '',
+      target: '',
       rel: '',
       click: vi.fn(),
       remove: vi.fn(),
@@ -310,16 +342,28 @@ describe('manage transport 文件上传快照与导出下载', () => {
     expect(opened).toBe(
       'https://example.test/api/datacenter/skills/8/download?ticket=dl_fallback_777',
     );
-    expect(openMock).toHaveBeenCalledOnce();
+    expect(openMock).toHaveBeenCalledExactlyOnceWith('', '_blank');
     expect(fakeAnchor.href).toBe(opened);
+    expect(fakeAnchor.target).toBe('_blank');
     expect(fakeAnchor.rel).toBe('noopener noreferrer');
-    expect(appendChild).toHaveBeenCalledWith(fakeAnchor);
+    expect(appendChild).toHaveBeenCalledExactlyOnceWith(fakeAnchor);
     expect(fakeAnchor.click).toHaveBeenCalledOnce();
     expect(fakeAnchor.remove).toHaveBeenCalledOnce();
   });
 
-  it('requestDownloadTicket 失败时 openAuthedUrlWithTicket 吞错返回空串而不抛出未捕获拒绝', async () => {
-    const openMock = vi.fn();
+  it('同源路径票据申请失败时关闭同步预开的空白窗并返回空串，不抛出未捕获拒绝', async () => {
+    const fakePopup = {
+      opener: {} as unknown,
+      closed: false,
+      close: vi.fn(),
+      location: { replace: vi.fn() },
+    };
+    const openMock = vi.fn(() => fakePopup as unknown as Window);
+    const createElementMock = vi.fn();
+    vi.stubGlobal('document', {
+      createElement: createElementMock,
+      body: { appendChild: vi.fn() },
+    });
     vi.stubGlobal('window', {
       location: new URL('https://example.test/manage/datacenter/materials'),
       open: openMock,
@@ -340,7 +384,11 @@ describe('manage transport 文件上传快照与导出下载', () => {
       '/api/datacenter/materials/9/download',
     );
     expect(opened).toBe('');
-    expect(openMock).not.toHaveBeenCalled();
+    expect(openMock).toHaveBeenCalledExactlyOnceWith('', '_blank');
+    expect(fakePopup.opener).toBeNull();
+    expect(fakePopup.close).toHaveBeenCalledOnce();
+    expect(fakePopup.location.replace).not.toHaveBeenCalled();
+    expect(createElementMock).not.toHaveBeenCalled();
     expect(mocks.messageError).toHaveBeenCalledWith('票据服务暂不可用');
   });
 });

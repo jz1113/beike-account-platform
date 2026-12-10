@@ -287,10 +287,13 @@ export function buildTicketedDownloadUrl(path: string, ticket: string): string {
   }
 }
 
-function triggerFallbackAnchorNavigation(href: string) {
+function triggerFallbackAnchorNavigation(href: string, target: string) {
   if (typeof document === 'undefined' || !document.body) return;
   const a = document.createElement('a');
   a.href = href;
+  if (target) {
+    a.target = target;
+  }
   a.rel = 'noopener noreferrer';
   document.body.appendChild(a);
   a.click();
@@ -304,23 +307,40 @@ export async function openAuthedUrlWithTicket(
 ): Promise<string> {
   if (typeof window === 'undefined') return path;
   if (!isSameOriginApiPath(path)) {
-    const popup = window.open(path, target, 'noopener,noreferrer');
-    if (!popup) {
-      triggerFallbackAnchorNavigation(path);
-    }
+    // 按 WHATWG HTML 规范，携带 noopener/noreferrer 时 window.open 恒返回 null，绝不追加当前页回退导航
+    window.open(path, target, 'noopener,noreferrer');
     return path;
   }
+
+  // 在同步点击手势阶段预开空白窗口（不传 noopener 以保留句柄），立即清空 opener 防 tabnabbing
+  let popup: Window | null = null;
+  if (target === '_blank') {
+    popup = window.open('', target);
+    if (popup) {
+      try {
+        popup.opener = null;
+      } catch {
+        // 某些受限环境 opener 只读时静默忽略
+      }
+    }
+  }
+
   let ticket = '';
   try {
     ticket = await requestDownloadTicket();
   } catch {
+    if (popup && !popup.closed) {
+      popup.close();
+    }
     // 错误提示或 401 会话失效已由 requestDownloadTicket 统一处理，避免调用方产生未捕获 Promise Rejection
     return '';
   }
+
   const ticketedUrl = buildTicketedDownloadUrl(path, ticket);
-  const popup = window.open(ticketedUrl, target, 'noopener,noreferrer');
-  if (!popup) {
-    triggerFallbackAnchorNavigation(ticketedUrl);
+  if (popup && !popup.closed) {
+    popup.location.replace(ticketedUrl);
+  } else {
+    triggerFallbackAnchorNavigation(ticketedUrl, target);
   }
   return ticketedUrl;
 }
