@@ -208,13 +208,13 @@ func TestWriteInternalErrHidesUnderlyingDetails(t *testing.T) {
 		// 1. 构造模拟大模型上游网关返回敏感 500 内部错误体，验证 agent_runner.go 脱敏
 		mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"error":"sqlite3: table users at /var/lib/beike/secret.db: sql: no rows in result set; upstream_key=sk-upstream-leak-999"}`))
+			_, _ = w.Write([]byte(`{"error":"sqlite3: table users at /var/lib/beike/secret.db: sql: no rows in result set; upstream_key=fixture-upstream-leak-999"}`))
 		}))
 		if err := st.SaveTechApiKey(model.TechApiKey{
 			Name:      "脱敏测试LLM",
 			Channel:   "AIGC大模型中台",
 			Endpoint:  mockLLM.URL + "/v1",
-			AppSecret: "sk-upstream-leak-999",
+			AppSecret: "fixture-upstream-leak-999",
 			Enabled:   true,
 		}); err != nil {
 			t.Fatalf("保存测试 LLM 渠道失败: %v", err)
@@ -230,7 +230,7 @@ func TestWriteInternalErrHidesUnderlyingDetails(t *testing.T) {
 			"sqlite3: table users",
 			"/var/lib/beike/secret.db",
 			"sql: no rows in result set",
-			"sk-upstream-leak-999",
+			"fixture-upstream-leak-999",
 			mockLLM.URL,
 		})
 
@@ -519,14 +519,14 @@ func TestWriteInternalErrClientOrInternalAndTruncateHelpers(t *testing.T) {
 			t.Fatalf("期望包含截断后缀，实际=%q", truncated)
 		}
 
-		apiKey := "sk-cross-boundary-secret-token-abcdef123456"
+		apiKey := "test-cross-boundary-secret-token-abcdef123456"
 		// 构造 500 字节前缀使 apiKey 横跨 512 字节截断边界
 		raw := []byte(strings.Repeat("A", 500) + apiKey + strings.Repeat("Z", 100))
 		sanitized := sanitizeLogBody(raw, 512, apiKey)
 		if !utf8.ValidString(sanitized) {
 			t.Fatalf("脱敏截断后必须为合法 UTF-8")
 		}
-		if strings.Contains(sanitized, apiKey) || strings.Contains(sanitized, "sk-cross-bou") {
+		if strings.Contains(sanitized, apiKey) || strings.Contains(sanitized, "test-cross-b") {
 			t.Fatalf("跨 512 字节边界的密钥未被完整脱敏，实际=%q", sanitized)
 		}
 		if !strings.Contains(sanitized, "[REDACTED]") {
@@ -623,17 +623,17 @@ func TestAgentUpstreamLogRedactsCrossBoundaryAPIKey(t *testing.T) {
 	}
 	tokAdmin := makeAuthToken(t, secret, adminUser)
 
-	const apiKey = "sk-agent-cross-boundary-key-9876543210xyz"
+	const apiKey = "test-agent-cross-boundary-key-9876543210xyz"
 	mode := "http500"
 	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if mode == "http500" {
-			// prefix 共 10 + 488 = 498 字节，41 字节 apiKey 横跨 512 字节截断边界（498..539）
+			// prefix 共 10 + 488 = 498 字节，43 字节 apiKey 横跨 512 字节截断边界（498..541）
 			payload := strings.Repeat("X", 488) + apiKey + strings.Repeat("Y", 80)
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte(`{"error":"` + payload + `"}`))
 			return
 		}
-		// prefix 共 15 + 483 = 498 字节，41 字节 apiKey 同样横跨 512 字节截断边界（498..539）
+		// prefix 共 15 + 483 = 498 字节，43 字节 apiKey 同样横跨 512 字节截断边界（498..541）
 		payload := strings.Repeat("X", 483) + apiKey + strings.Repeat("Y", 80)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`not-valid-json-` + payload))
@@ -667,10 +667,10 @@ func TestAgentUpstreamLogRedactsCrossBoundaryAPIKey(t *testing.T) {
 			}
 			assertNoSensitiveLeak(t, testMode+" response", rec.Body.String(), []string{
 				apiKey,
-				"sk-agent-cross",
+				"test-agent-cross",
 			})
 			logged := logBuf.String()
-			if strings.Contains(logged, apiKey) || strings.Contains(logged, "sk-agent-cross") {
+			if strings.Contains(logged, apiKey) || strings.Contains(logged, "test-agent-cross") {
 				t.Fatalf("%s 服务端日志泄露了跨边界 apiKey 或其前缀，logged=%q", testMode, logged)
 			}
 			if !strings.Contains(logged, "[REDACTED]") {
