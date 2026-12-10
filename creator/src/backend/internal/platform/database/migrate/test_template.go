@@ -20,7 +20,12 @@ import (
 
 const disableTestTemplateEnv = "BEIKE_DISABLE_TEST_DB_TEMPLATE"
 
-var errTestTemplateTargetExists = errors.New("目标数据库文件已存在")
+var (
+	errTestTemplateTargetExists = errors.New("目标数据库文件已存在")
+	// testTemplatePublishMu 串行化目标路径的“判空 → 清池/清侧车 → 硬链原子发布”极短临界区，
+	// 防止同路径并发时后发协程驱逐先发协程的连接池或误删活跃 WAL/SHM。
+	testTemplatePublishMu sync.Mutex
+)
 
 type testTemplateKey struct {
 	cleanRoot   string
@@ -233,19 +238,18 @@ func writeTestTemplate(databasePath string, data []byte) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	database.ClosePath(databasePath)
 
 	tmpFile, err := os.CreateTemp(dir, ".beike-migrate-tmpl-*.db")
 	if err != nil {
 		return err
 	}
 	tmpPath := tmpFile.Name()
-	committed := false
+	closed := false
 	defer func() {
-		if !committed {
+		if !closed {
 			_ = tmpFile.Close()
-			_ = os.Remove(tmpPath)
 		}
+		_ = os.Remove(tmpPath)
 	}()
 
 	if err := tmpFile.Chmod(0o600); err != nil {
@@ -254,19 +258,39 @@ func writeTestTemplate(databasePath string, data []byte) error {
 	if _, err := tmpFile.Write(data); err != nil {
 		return err
 	}
+	if err := tmpFile.Sync(); err != nil {
+		return err
+	}
 	if err := tmpFile.Close(); err != nil {
 		return err
 	}
+	closed = true
 
-	if _, statErr := os.Stat(databasePath); !errors.Is(statErr, os.ErrNotExist) {
+	return publishTestTemplate(tmpPath, databasePath)
+}
+
+func publishTestTemplate(tmpPath, databasePath string) error {
+	testTemplatePublishMu.Lock()
+	defer testTemplatePublishMu.Unlock()
+
+	if _, statErr := os.Stat(databasePath); statErr == nil {
 		return errTestTemplateTargetExists
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
 	}
-	_ = os.Remove(databasePath + "-wal")
-	_ = os.Remove(databasePath + "-shm")
-	if err := os.Rename(tmpPath, databasePath); err != nil {
+
+	database.ClosePath(databasePath)
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if rmErr := os.Remove(databasePath + suffix); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return rmErr
+		}
+	}
+	if err := os.Link(tmpPath, databasePath); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return errTestTemplateTargetExists
+		}
 		return err
 	}
-	committed = true
 	return nil
 }
 
