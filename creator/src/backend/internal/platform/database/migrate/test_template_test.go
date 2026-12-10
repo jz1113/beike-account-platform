@@ -64,6 +64,12 @@ func TestTestTemplateConcurrentIsolation(t *testing.T) {
 				errCh <- fmt.Errorf("worker %d 权限为 %04o，期望 0600", idx, perm)
 				return
 			}
+			for _, suffix := range []string{"-wal", "-shm"} {
+				if _, statErr := os.Stat(dbPath + suffix); !os.IsNotExist(statErr) {
+					errCh <- fmt.Errorf("worker %d 模板落盘后不应残留 %s 文件: err=%v", idx, suffix, statErr)
+					return
+				}
+			}
 			if err := database.Check(dbPath); err != nil {
 				errCh <- fmt.Errorf("worker %d database.Check 失败: %w", idx, err)
 				return
@@ -336,38 +342,98 @@ func TestTestTemplateSeedChangeInvalidationAndNoFailurePoisoning(t *testing.T) {
 		t.Fatalf("更新种子 v2 后期望读取到 配方V2，实际=%v", names)
 	}
 
-	// 4. 写入非法 JSON 触发构建失败 -> 必须返回错误且绝不毒化缓存，后续修复后立即恢复正常。
+	// 4. 写入非法 JSON 触发构建失败 -> 必须返回错误，且失败键绝不滞留在缓存表中。
 	if err := os.WriteFile(seedFile, []byte(`{invalid-json`), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	brokenKey, err := buildTestTemplateKey(seedRoot)
+	if err != nil {
+		t.Fatalf("构造损坏种子缓存键失败: %v", err)
 	}
 	db4 := filepath.Join(t.TempDir(), "broken.db")
 	if err := Run(db4, seedRoot, false); err == nil {
 		t.Fatal("损坏的官方种子 JSON 必须返回错误")
 	}
+	if hasCachedTemplateKey(brokenKey) {
+		t.Fatalf("损坏种子构建失败后缓存键 %+v 不应滞留在缓存中", brokenKey)
+	}
+
+	// 5. 同一缓存键真实构建失败后不毒化：临时破坏 TMPDIR 令模板构建失败并自动回退真实迁移，
+	//    恢复 TMPDIR 后使用完全相同的 root 与种子（同一 testTemplateKey）重试应成功建模板并命中复用。
 	if err := os.WriteFile(seedFile, []byte(`[{"id":"r1","name":"配方V3","category":"c","tag":"t","desc":"d","promptSnippet":"p"}]`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	db5 := filepath.Join(t.TempDir(), "v3.db")
-	if err := Run(db5, seedRoot, false); err != nil {
-		t.Fatalf("种子修复为 v3 后建库失败（疑似缓存被毒化）: %v", err)
+	v3Key, err := buildTestTemplateKey(seedRoot)
+	if err != nil {
+		t.Fatalf("构造 v3 缓存键失败: %v", err)
 	}
-	if names := readOfficialRecipeNames(t, db5); len(names) != 1 || names[0] != "配方V3" {
-		t.Fatalf("种子修复后期望读取到 配方V3，实际=%v", names)
+	if hasCachedTemplateKey(v3Key) {
+		t.Fatalf("v3 缓存键 %+v 首次使用前不应存在", v3Key)
+	}
+	missingTmpDir := filepath.Join(t.TempDir(), "nonexistent", "tmp")
+	dbFallback := filepath.Join(t.TempDir(), "v3-fallback.db")
+	dbRetry1 := filepath.Join(t.TempDir(), "v3-retry-1.db")
+	dbRetry2 := filepath.Join(t.TempDir(), "v3-retry-2.db")
+
+	t.Run("same-key-build-failure-fallback", func(t *testing.T) {
+		t.Setenv("TMPDIR", missingTmpDir)
+		beforeFallback := testTemplateMetrics()
+		if err := Run(dbFallback, seedRoot, false); err != nil {
+			t.Fatalf("模板构建失败时应自动回退真实迁移并成功: %v", err)
+		}
+		afterFallback := testTemplateMetrics()
+		if afterFallback != beforeFallback {
+			t.Fatalf("模板构建失败回退路径不应增加模板计数: before=%+v after=%+v", beforeFallback, afterFallback)
+		}
+		if hasCachedTemplateKey(v3Key) {
+			t.Fatalf("同一缓存键 %+v 构建失败后绝不可滞留在缓存中", v3Key)
+		}
+		if names := readOfficialRecipeNames(t, dbFallback); len(names) != 1 || names[0] != "配方V3" {
+			t.Fatalf("回退真实迁移后期望读取到 配方V3，实际=%v", names)
+		}
+	})
+
+	retryKey, err := buildTestTemplateKey(seedRoot)
+	if err != nil {
+		t.Fatalf("恢复 TMPDIR 后重新计算 v3 缓存键失败: %v", err)
+	}
+	if retryKey != v3Key {
+		t.Fatalf("重试阶段必须命中完全相同的缓存键: got=%+v want=%+v", retryKey, v3Key)
+	}
+	beforeRetry := testTemplateMetrics()
+	if err := Run(dbRetry1, seedRoot, false); err != nil {
+		t.Fatalf("恢复 TMPDIR 后同一缓存键重试建库失败（疑似缓存被毒化）: %v", err)
+	}
+	afterRetry := testTemplateMetrics()
+	if afterRetry.Builds != beforeRetry.Builds+1 || afterRetry.Applied != beforeRetry.Applied+1 || afterRetry.Hits != beforeRetry.Hits {
+		t.Fatalf("同一缓存键恢复后首次建库应触发 Builds+1/Applied+1: before=%+v after=%+v", beforeRetry, afterRetry)
+	}
+	if !hasCachedTemplateKey(v3Key) {
+		t.Fatalf("同一缓存键 %+v 重试成功后应写入缓存", v3Key)
+	}
+	if names := readOfficialRecipeNames(t, dbRetry1); len(names) != 1 || names[0] != "配方V3" {
+		t.Fatalf("同一缓存键重试建库后期望读取到 配方V3，实际=%v", names)
 	}
 
-	// 5. 相同种子内容再次建库 -> 应稳定命中内存缓存（Builds 不变，Hits +1）。
+	// 6. 同一缓存键再次建库 -> 应稳定命中内存缓存（Builds 不变，Hits +1，Applied +1）。
 	beforeReuse := testTemplateMetrics()
-	db6 := filepath.Join(t.TempDir(), "v3-reuse.db")
-	if err := Run(db6, seedRoot, false); err != nil {
+	if err := Run(dbRetry2, seedRoot, false); err != nil {
 		t.Fatalf("复用 v3 缓存建库失败: %v", err)
 	}
 	afterReuse := testTemplateMetrics()
-	if afterReuse.Builds != beforeReuse.Builds || afterReuse.Hits != beforeReuse.Hits+1 {
-		t.Fatalf("相同种子应命中缓存而非重建: before=%+v after=%+v", beforeReuse, afterReuse)
+	if afterReuse.Builds != beforeReuse.Builds || afterReuse.Hits != beforeReuse.Hits+1 || afterReuse.Applied != beforeReuse.Applied+1 {
+		t.Fatalf("相同缓存键应命中缓存而非重建: before=%+v after=%+v", beforeReuse, afterReuse)
 	}
-	if names := readOfficialRecipeNames(t, db6); len(names) != 1 || names[0] != "配方V3" {
+	if names := readOfficialRecipeNames(t, dbRetry2); len(names) != 1 || names[0] != "配方V3" {
 		t.Fatalf("复用缓存建库后期望读取到 配方V3，实际=%v", names)
 	}
+}
+
+func hasCachedTemplateKey(key testTemplateKey) bool {
+	globalTestTemplateCache.mu.Lock()
+	defer globalTestTemplateCache.mu.Unlock()
+	_, ok := globalTestTemplateCache.entries[key]
+	return ok
 }
 
 func TestProductionMigrateFilesDoNotImportTesting(t *testing.T) {
