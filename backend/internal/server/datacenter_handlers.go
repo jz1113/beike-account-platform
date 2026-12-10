@@ -350,6 +350,14 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var createdStorageDir string
+	savedOK := false
+	defer func() {
+		if !savedOK && createdStorageDir != "" {
+			_ = os.RemoveAll(createdStorageDir)
+		}
+	}()
+
 	var fm parsedSkillFrontmatter
 	if strings.HasPrefix(ct, "multipart/form-data") {
 		if err := r.ParseMultipartForm(64 << 20); err != nil {
@@ -376,6 +384,19 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 		payload.SystemBins = parseFlexibleStringSlice(r.FormValue("systemBins"))
 		payload.Enabled = r.FormValue("enabled") != "false" && r.FormValue("enabled") != "0"
 
+		// 在解包写盘前预先校验目标作用域管理权限，防止未授权请求落盘消耗磁盘或遗留孤儿目录
+		preScopeType, preProjectKeys, preBizScope := payload.ScopeType, payload.ProjectKeys, payload.BizScope
+		if existing != nil && preScopeType == "" && len(preProjectKeys) == 0 && preBizScope == "" {
+			preScopeType = existing.ScopeType
+			preProjectKeys = existing.ProjectKeys
+			preBizScope = existing.BizScope
+		}
+		preScopeType, preProjectKeys, _ = store.NormalizeAiCenterScope(preScopeType, preProjectKeys, preBizScope)
+		if ok, reason := canManageScopedItem(claims, preScopeType, preProjectKeys); !ok {
+			writeErr(w, http.StatusForbidden, reason)
+			return
+		}
+
 		file, hdr, fErr := r.FormFile("file")
 		if fErr == nil {
 			defer file.Close()
@@ -397,12 +418,24 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusInternalServerError, "创建技能存储目录失败")
 				return
 			}
+			createdStorageDir = targetDir
+			cleanTargetDir := filepath.Clean(targetDir)
 
 			entries := []model.SkillFileEntry{}
 			if ext == ".zip" {
+				const (
+					maxSkillZipEntries         = 2000
+					maxSkillZipFiles           = 500
+					maxSkillZipSingleFileBytes = int64(20 << 20)
+					maxSkillZipTotalBytes      = int64(100 << 20)
+				)
 				zr, zErr := zip.NewReader(bytes.NewReader(rawBytes), int64(len(rawBytes)))
 				if zErr != nil {
 					writeErr(w, http.StatusBadRequest, "无效的 .zip 技能压缩包")
+					return
+				}
+				if len(zr.File) > maxSkillZipEntries {
+					writeErr(w, http.StatusBadRequest, "压缩包条目数量过多，已拒绝解压")
 					return
 				}
 				commonPrefix := ""
@@ -430,23 +463,49 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 					} `json:"builtinTools"`
 					Capabilities []string `json:"capabilities"`
 				}
+				extractedFiles := 0
+				var totalExtractedBytes int64
 				for _, zf := range zr.File {
-					if zf.FileInfo().IsDir() || strings.HasPrefix(zf.Name, "__MACOSX") {
+					if zf.FileInfo().IsDir() || strings.HasPrefix(zf.Name, "__MACOSX") || zf.Mode()&os.ModeSymlink != 0 {
 						continue
 					}
 					rel := filepath.ToSlash(filepath.Clean(zf.Name))
 					if commonPrefix != "" && strings.HasPrefix(rel, commonPrefix) {
 						rel = strings.TrimPrefix(rel, commonPrefix)
 					}
-					if rel == "" || strings.HasPrefix(rel, "..") || strings.Contains(rel, "../") {
+					if rel == "" || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "..") || strings.Contains(rel, "../") {
 						continue
+					}
+					extractedFiles++
+					if extractedFiles > maxSkillZipFiles {
+						writeErr(w, http.StatusBadRequest, fmt.Sprintf("技能压缩包内文件数量超过上限（最多 %d 个）", maxSkillZipFiles))
+						return
 					}
 					rc, oErr := zf.Open()
 					if oErr != nil {
-						continue
+						writeErr(w, http.StatusBadRequest, "打开技能压缩包内文件失败")
+						return
 					}
-					data, _ := io.ReadAll(io.LimitReader(rc, 20<<20))
-					rc.Close()
+					remain := maxSkillZipTotalBytes - totalExtractedBytes
+					readCap := maxSkillZipSingleFileBytes
+					if remain < readCap {
+						readCap = remain
+					}
+					data, readErr := io.ReadAll(io.LimitReader(rc, readCap+1))
+					_ = rc.Close()
+					if readErr != nil {
+						writeErr(w, http.StatusBadRequest, "读取技能压缩包内文件失败")
+						return
+					}
+					if int64(len(data)) > maxSkillZipSingleFileBytes {
+						writeErr(w, http.StatusBadRequest, "技能压缩包内单文件体积超过 20MB 上限")
+						return
+					}
+					totalExtractedBytes += int64(len(data))
+					if totalExtractedBytes > maxSkillZipTotalBytes {
+						writeErr(w, http.StatusBadRequest, "技能压缩包累计解压体积超过 100MB 上限")
+						return
+					}
 
 					baseUpper := strings.ToUpper(filepath.Base(rel))
 					if baseUpper == "TOOLS_CHECKLIST.MD" {
@@ -457,10 +516,17 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 						continue
 					}
 
-					dest := filepath.Join(targetDir, filepath.FromSlash(rel))
-					_ = os.MkdirAll(filepath.Dir(dest), 0o755)
-					if err := os.WriteFile(dest, data, 0o644); err != nil {
+					dest := filepath.Clean(filepath.Join(cleanTargetDir, filepath.FromSlash(rel)))
+					if !strings.HasPrefix(dest, cleanTargetDir+string(filepath.Separator)) {
 						continue
+					}
+					if mkErr := os.MkdirAll(filepath.Dir(dest), 0o755); mkErr != nil {
+						writeErr(w, http.StatusInternalServerError, "创建技能子目录失败")
+						return
+					}
+					if err := os.WriteFile(dest, data, 0o644); err != nil {
+						writeErr(w, http.StatusInternalServerError, "写入技能文件失败")
+						return
 					}
 					sum := sha256.Sum256(data)
 					entries = append(entries, model.SkillFileEntry{
@@ -608,12 +674,14 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if sk.ID == 0 && sk.StorageDir == "" && sk.PromptContent != "" {
 		targetDir := filepath.Join(s.store.DataDir(), "skills", fmt.Sprintf("%s-%d", sk.SkillCode, time.Now().UnixMilli()))
-		_ = os.MkdirAll(targetDir, 0o755)
-		raw := []byte(sk.PromptContent)
-		_ = os.WriteFile(filepath.Join(targetDir, "SKILL.md"), raw, 0o644)
-		sum := sha256.Sum256(raw)
-		sk.StorageDir = targetDir
-		sk.Files = []model.SkillFileEntry{{Path: "SKILL.md", Size: int64(len(raw)), Sha256: hex.EncodeToString(sum[:8])}}
+		if mkErr := os.MkdirAll(targetDir, 0o755); mkErr == nil {
+			createdStorageDir = targetDir
+			raw := []byte(sk.PromptContent)
+			_ = os.WriteFile(filepath.Join(targetDir, "SKILL.md"), raw, 0o644)
+			sum := sha256.Sum256(raw)
+			sk.StorageDir = targetDir
+			sk.Files = []model.SkillFileEntry{{Path: "SKILL.md", Size: int64(len(raw)), Sha256: hex.EncodeToString(sum[:8])}}
+		}
 	}
 
 	if sk.Name == "" {
@@ -668,6 +736,7 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "保存 Skill 失败: "+err.Error())
 		return
 	}
+	savedOK = true
 	if sk.EnvStatus == "installing" {
 		s.triggerSkillProvisionAsync(id)
 	}
@@ -941,7 +1010,7 @@ func extractMaterialTexts(filename string, raw []byte) (preview string, fullText
 			}
 		}
 	case ".xlsx":
-		f, err := excelize.OpenReader(bytes.NewReader(raw))
+		f, err := excelize.OpenReader(bytes.NewReader(raw), excelize.Options{UnzipSizeLimit: 64 << 20})
 		if err == nil {
 			defer f.Close()
 			var prevBuf strings.Builder
@@ -1151,6 +1220,45 @@ func (s *Server) handleSaveMaterial(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, saved)
 }
 
+func formatContentDisposition(disp, filename, fallback string) string {
+	name := strings.TrimSpace(filename)
+	name = strings.NewReplacer("\r", "", "\n", "", "\x00", "", "/", "_", "\\", "_").Replace(name)
+	if name == "" || name == "." || name == ".." {
+		name = fallback
+	}
+	if formatted := mime.FormatMediaType(disp, map[string]string{"filename": name}); formatted != "" {
+		return formatted
+	}
+	return mime.FormatMediaType(disp, map[string]string{"filename": fallback})
+}
+
+func isSafeInlineMaterialMIME(mediaType string) bool {
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "application/pdf", "text/plain", "image/png", "image/jpeg", "image/webp", "image/gif":
+		return true
+	default:
+		return false
+	}
+}
+
+func isScriptableMaterialType(mediaType, filename string) bool {
+	mt := strings.ToLower(strings.TrimSpace(mediaType))
+	switch mt {
+	case "text/html", "image/svg+xml", "application/xhtml+xml", "text/xml", "application/xml",
+		"text/javascript", "application/javascript", "application/x-javascript",
+		"text/ecmascript", "application/ecmascript", "application/x-shockwave-flash":
+		return true
+	}
+	if strings.Contains(mt, "html") || strings.Contains(mt, "svg") || strings.Contains(mt, "script") {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(filename))) {
+	case ".html", ".htm", ".xhtml", ".svg", ".svgz", ".shtml", ".mhtml", ".js", ".mjs", ".xml", ".swf":
+		return true
+	}
+	return false
+}
+
 func (s *Server) handleDownloadMaterial(w http.ResponseWriter, r *http.Request) {
 	claims := getClaims(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -1164,24 +1272,35 @@ func (s *Server) handleDownloadMaterial(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	inline := r.URL.Query().Get("inline") == "1"
-	disp := "attachment"
-	if inline {
-		disp = "inline"
-	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if m.FilePath != "" {
 		if data, rErr := os.ReadFile(m.FilePath); rErr == nil {
-			ct := m.MimeType
+			ct := strings.TrimSpace(m.MimeType)
 			if ct == "" {
+				ct = http.DetectContentType(data)
+			}
+			mediaType, _, parseErr := mime.ParseMediaType(ct)
+			if parseErr != nil || mediaType == "" {
+				mediaType = "application/octet-stream"
 				ct = "application/octet-stream"
 			}
+			detectedMT, _, _ := mime.ParseMediaType(http.DetectContentType(data))
+			disp := "attachment"
+			if isScriptableMaterialType(mediaType, m.FileName) || isScriptableMaterialType(detectedMT, "") {
+				disp = "attachment"
+				ct = "application/octet-stream"
+			} else if inline && isSafeInlineMaterialMIME(mediaType) {
+				disp = "inline"
+				w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+			}
 			w.Header().Set("Content-Type", ct)
-			w.Header().Set("Content-Disposition", fmt.Sprintf(`%s; filename="%s"`, disp, m.FileName))
+			w.Header().Set("Content-Disposition", formatContentDisposition(disp, m.FileName, "material"))
 			_, _ = w.Write(data)
 			return
 		}
 	}
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`%s; filename="%s.md"`, disp, m.Title))
+	w.Header().Set("Content-Disposition", formatContentDisposition("attachment", m.Title+".md", "material.md"))
 	_, _ = w.Write([]byte(m.Content))
 }
 

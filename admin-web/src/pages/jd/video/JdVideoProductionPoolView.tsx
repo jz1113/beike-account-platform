@@ -43,6 +43,7 @@ import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FilterTabs } from '@/components/FilterTabs';
 import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
+import { toSafeHttpUrl } from '@/utils/safeUrl';
 import type {
   JdContentItem,
   JdCycleNodeSummary,
@@ -1315,7 +1316,10 @@ export const JdVideoProductionPoolView: React.FC<
                 fixed: 'right',
                 render: (_, r) => {
                   const jdHref =
-                    r.productUrl || `https://item.jd.com/${r.skuId}.html`;
+                    toSafeHttpUrl(r.productUrl) ||
+                    (r.skuId
+                      ? `https://item.jd.com/${encodeURIComponent(r.skuId)}.html`
+                      : null);
                   return (
                     <Space size={10} style={{ whiteSpace: 'nowrap' }}>
                       <a
@@ -1333,11 +1337,11 @@ export const JdVideoProductionPoolView: React.FC<
                         >
                           去审核
                         </a>
-                      ) : (
+                      ) : jdHref ? (
                         <a
                           href={jdHref}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           style={{
                             whiteSpace: 'nowrap',
                             color: token.colorTextSecondary,
@@ -1345,7 +1349,7 @@ export const JdVideoProductionPoolView: React.FC<
                         >
                           <LinkOutlined /> 原页
                         </a>
-                      )}
+                      ) : null}
                     </Space>
                   );
                 },

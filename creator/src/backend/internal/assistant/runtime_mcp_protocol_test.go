@@ -246,3 +246,42 @@ func TestTurnMessagesStripsProductWidgetAndStreamIncludesUsageAndBounds(t *testi
 		t.Fatalf("expected valid productImage=1 to succeed: %s", res)
 	}
 }
+
+func TestMCPListToolsDetectsCursorCyclesAndCapsPages(t *testing.T) {
+	var listCalls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch body["method"] {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{}})
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusOK)
+		case "tools/list":
+			n := listCalls.Add(1)
+			params, _ := body["params"].(map[string]any)
+			cursor, _ := params["cursor"].(string)
+			next := "c1"
+			if cursor == "c1" {
+				next = "c2"
+			} else if cursor == "c2" {
+				next = "c1"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": 1,
+				"result": map[string]any{
+					"tools":      []any{map[string]any{"name": fmt.Sprintf("tool_%d", n)}},
+					"nextCursor": next,
+				},
+			})
+		}
+	}))
+	defer server.Close()
+
+	_, bindings := listMCPToolsWithContext(t.Context(), server.Client(), []any{
+		map[string]any{"name": "cycle", "url": server.URL, "enabled": true},
+	})
+	if len(bindings) != 3 || listCalls.Load() != 3 {
+		t.Fatalf("expected cycle detection to stop after 3 pages, got bindings=%d calls=%d", len(bindings), listCalls.Load())
+	}
+}

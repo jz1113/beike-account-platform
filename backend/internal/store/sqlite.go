@@ -38,6 +38,7 @@ type Store struct {
 	sysMon        *systemMonitor
 	cache         *perfCache
 	quarkAuthMu       sync.Mutex
+	userDeleteMu      sync.Mutex
 	aiTaskMu          sync.RWMutex
 	jdUsageBackfillMu sync.Mutex
 	jdUsageChecked    bool
@@ -2234,17 +2235,40 @@ func (s *Store) ValidateGroupForOrg(groupID, orgID int64) (bool, error) {
 }
 
 func (s *Store) DeleteUser(id int64) error {
-	var adminCount int
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM users WHERE role = 'admin'`).Scan(&adminCount)
-	target, err := s.GetUserByID(id)
+	s.userDeleteMu.Lock()
+	defer s.userDeleteMu.Unlock()
+
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	if target.Role == "admin" && adminCount <= 1 {
-		return errors.New("平台管理部至少需保留一名管理员")
+	defer func() { _ = tx.Rollback() }()
+
+	var role string
+	if err := tx.QueryRow(`SELECT role FROM users WHERE id = ?`, id).Scan(&role); err != nil {
+		return err
 	}
-	_, err = s.db.Exec(`DELETE FROM users WHERE id = ?`, id)
-	return err
+	if role == "admin" {
+		var adminCount int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM users WHERE role = 'admin'`).Scan(&adminCount); err != nil {
+			return err
+		}
+		if adminCount <= 1 {
+			return errors.New("平台管理部至少需保留一名管理员")
+		}
+		res, err := tx.Exec(`DELETE FROM users WHERE id = ? AND (SELECT COUNT(*) FROM users WHERE role = 'admin') > 1`, id)
+		if err != nil {
+			return err
+		}
+		if aff, _ := res.RowsAffected(); aff == 0 {
+			return errors.New("平台管理部至少需保留一名管理员")
+		}
+	} else {
+		if _, err := tx.Exec(`DELETE FROM users WHERE id = ?`, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ==================== 美团网关配置 ====================

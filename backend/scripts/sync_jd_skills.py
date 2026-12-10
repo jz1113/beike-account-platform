@@ -116,17 +116,22 @@ def _sync_dir(src_root: Path, dst_root: Path, include_tests: bool = False) -> tu
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="仓内双目录 / 三端同步并校验京东种草 7 大核心技能")
+    parser = argparse.ArgumentParser(description="仓内双目录 / 三端同步并校验京东种草 7 大核心技能（以 builtin_skills 为 Git 唯一真源）")
     parser.add_argument("--check", action="store_true", help="仅校验文件与 SHA256 是否完全一致")
     parser.add_argument(
         "--include-gemini",
         action="store_true",
-        help="将 --source-root（默认 ~/.gemini/config/skills）纳入只读源对比/同步（绝不写入宿主目录）",
+        help="将 --source-root（默认 ~/.gemini/config/skills）纳入三端对比（--check）或作为只读来源同步至仓内",
+    )
+    parser.add_argument(
+        "--sync-to-gemini",
+        action="store_true",
+        help="以仓内 builtin_skills 为唯一真源，同步更新 uploads/skills 与 --source-root（显式传参才写入 ~/.gemini）",
     )
     parser.add_argument(
         "--source-root",
         default=str(Path.home() / ".gemini" / "config" / "skills"),
-        help="宿主只读源技能目录（仅 --include-gemini 时生效，默认 ~/.gemini/config/skills）",
+        help="宿主技能目录（默认 ~/.gemini/config/skills）",
     )
     args = parser.parse_args()
 
@@ -173,7 +178,15 @@ def main() -> int:
         return 0
 
     for sk in SKILLS:
-        if args.include_gemini:
+        if args.sync_to_gemini:
+            s_dir = embed_base / sk
+            if not (s_dir / "SKILL.md").is_file():
+                print(f"[SKIP] 未找到 builtin_skills 技能 {s_dir}", file=sys.stderr)
+                continue
+            c1, r1 = _sync_dir(s_dir, uploads_base / sk, include_tests=False)
+            c2, r2 = _sync_dir(s_dir, src_base / sk, include_tests=False)
+            print(f"[SYNC] {sk}: builtin_skills -> uploads(+{c1}/-{r1}), gemini(+{c2}/-{r2})")
+        elif args.include_gemini:
             s_dir = src_base / sk
             if not (s_dir / "SKILL.md").is_file():
                 print(f"[SKIP] 未找到源技能 {s_dir}", file=sys.stderr)

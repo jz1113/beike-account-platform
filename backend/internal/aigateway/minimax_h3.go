@@ -237,42 +237,48 @@ func IsMiniMaxH3SelfHostBase(rawURL string) bool {
 	return isAutoDLCloudHost(host)
 }
 
-// resolveEffectiveSelfHostRoot 根据目标模型与环境配置动态解析可用的 AutoDL 云卡网关根地址：
-// - 若显式配置了模型专属覆盖变量（QWEN_IMAGE_SELFHOST_URL / MINIMAX_H3_SELFHOST_URL）则优先直连
-// - 站点若显式配置了旧双端口 Qwen 隧道（:6007/:16007）或非标准测试/反代端口则原样保留不被劫持
-// - 统一网关变量（CLOUD_BASE_URL / CLOUD_GPU_BASE_URL / NVIDIA_SELFHOST_URL）与单端口 :6006/:16006 服务全部 4 款云卡模型
+// resolveEffectiveSelfHostRoot 根据目标模型与环境配置动态解析可用的 AutoDL 云卡网关根地址（按实际匹配优先级）：
+// 1. 若站点显式配置了 AutoDL 公网域名（*.seetacloud.com / *.autodl.com / *.autodl.pro），优先尊重站点配置，不被全局环境变量或本机端口劫持
+// 2. 站点若显式配置了旧双端口 Qwen 隧道（:6007/:16007）或非标准测试/反代端口则原样保留，不被全局环境变量劫持
+// 3. 若显式配置了模型专属覆盖变量（QWEN_IMAGE_SELFHOST_URL / QWEN_IMAGE_BASE_URL / MINIMAX_H3_SELFHOST_URL）则优先直连
+// 4. 统一网关变量（CLOUD_BASE_URL / CLOUD_GPU_BASE_URL / NVIDIA_SELFHOST_URL）与单端口 :6006/:16006 服务全部 4 款云卡模型
+// 5. 否则回退到归一化后的站点 BaseURL
 func resolveEffectiveSelfHostRoot(baseURL, modelID string) string {
 	canon := canonicalSelfHostModelID(modelID)
 	isQwen := canon == "qwen-image-2.1-turbo"
 	isH3 := canon == "minimax-h3-image"
-
-	if isQwen {
-		for _, envKey := range []string{"QWEN_IMAGE_SELFHOST_URL", "QWEN_IMAGE_BASE_URL"} {
-			if envURL := strings.TrimSpace(os.Getenv(envKey)); envURL != "" {
-				if root := normalizeRootURL(envURL); root != "" {
-					return root
-				}
-			}
-		}
-	} else if isH3 {
-		if envURL := strings.TrimSpace(os.Getenv("MINIMAX_H3_SELFHOST_URL")); envURL != "" {
-			if root := normalizeRootURL(envURL); root != "" {
-				return root
-			}
-		}
-	}
 
 	root := normalizeRootURL(baseURL)
 	baseU, baseErr := url.Parse(root)
 	if baseErr == nil {
 		bHost := strings.ToLower(baseU.Hostname())
 		bPort := baseU.Port()
+		// 显式配置的 AutoDL 云卡公网域名优先级最高，防止换卡后被服务器残留环境变量劫持回旧卡
+		if isAutoDLCloudHost(bHost) {
+			return root
+		}
 		if isQwen && isLoopbackHost(bHost) && (bPort == "6007" || bPort == "16007") {
 			return root
 		}
 		// 若配置的是非标准自建测试/反代端口，原样直连不被全局环境变量劫持
-		if bPort != "" && bPort != "6006" && bPort != "16006" && bPort != "6007" && bPort != "16007" && !isAutoDLCloudHost(bHost) {
+		if bPort != "" && bPort != "6006" && bPort != "16006" && bPort != "6007" && bPort != "16007" {
 			return root
+		}
+	}
+
+	if isQwen {
+		for _, envKey := range []string{"QWEN_IMAGE_SELFHOST_URL", "QWEN_IMAGE_BASE_URL"} {
+			if envURL := strings.TrimSpace(os.Getenv(envKey)); envURL != "" {
+				if envRoot := normalizeRootURL(envURL); envRoot != "" {
+					return envRoot
+				}
+			}
+		}
+	} else if isH3 {
+		if envURL := strings.TrimSpace(os.Getenv("MINIMAX_H3_SELFHOST_URL")); envURL != "" {
+			if envRoot := normalizeRootURL(envURL); envRoot != "" {
+				return envRoot
+			}
 		}
 	}
 
@@ -284,19 +290,6 @@ func resolveEffectiveSelfHostRoot(baseURL, modelID string) string {
 		}
 	}
 
-	if baseErr != nil {
-		return root
-	}
-	host := strings.ToLower(baseU.Hostname())
-	port := baseU.Port()
-	if isLoopbackHost(host) && (port == "6006" || port == "16006") {
-		return root
-	}
-	if isAutoDLCloudHost(host) {
-		if local := dialFirstLocalPort("16006", "6006"); local != "" {
-			return local
-		}
-	}
 	return root
 }
 
@@ -1331,30 +1324,52 @@ func buildGrayOutpaintCanvas(raw []byte, targetW, targetH int) ([]byte, string, 
 	return buf.Bytes(), "image/png", true
 }
 
-// fetchSelfHostImageToOutputs 将自建服务返回的图片 URL（如 http://127.0.0.1:6007/v1/images/files/...）拉取并落盘到平台输出目录
-func fetchSelfHostImageToOutputs(ctx context.Context, dataDir, imageURL, apiKey string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, imageURL, nil)
+// fetchSelfHostImageToOutputs 将自建服务返回的图片 URL（如 http://127.0.0.1:6007/v1/images/files/...）拉取并落盘到平台输出目录。
+// 仅当 imageURL 与自建站点 root 同源时附带 apiKey；跨源下载剥离认证头并执行严格 SSRF 安全校验。
+func fetchSelfHostImageToOutputs(ctx context.Context, dataDir, root, imageURL, apiKey string) (string, error) {
+	imgU, err := url.Parse(strings.TrimSpace(imageURL))
+	if err != nil || imgU == nil || (imgU.Scheme != "http" && imgU.Scheme != "https") {
+		return "", errors.New("无效的自建图片地址")
+	}
+	var rootU *url.URL
+	if strings.TrimSpace(root) != "" {
+		rootU, _ = url.Parse(strings.TrimSpace(root))
+	}
+	isSameOrigin := rootU != nil && sameOriginURL(rootU, imgU)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, imgU.String(), nil)
 	if err != nil {
 		return "", err
 	}
-	applyOptionalH3Auth(req, apiKey)
-	client := &http.Client{
-		Timeout:   60 * time.Second,
-		Transport: sharedGatewayTransport,
-		CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("重定向次数过多")
-			}
-			if len(via) > 0 && !strings.EqualFold(via[0].URL.Scheme, nextReq.URL.Scheme) || (len(via) > 0 && !strings.EqualFold(via[0].URL.Host, nextReq.URL.Host)) {
-				nextReq.Header.Del("Authorization")
-				nextReq.Header.Del("Cookie")
-				if err := ValidateSafeExternalEndpoint(nextReq.URL.String(), false); err != nil {
-					return fmt.Errorf("跨站重定向目标未通过 SSRF 安全校验: %w", err)
+
+	var client *http.Client
+	if isSameOrigin {
+		applyOptionalH3Auth(req, apiKey)
+		allowLoopback := isLoopbackHost(rootU.Hostname())
+		client = &http.Client{
+			Timeout:   60 * time.Second,
+			Transport: SharedSafeExternalTransport(allowLoopback),
+			CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
+				if len(via) >= 10 {
+					return errors.New("重定向次数过多")
 				}
-			}
-			return nil
-		},
+				if len(via) > 0 && !sameOriginURL(via[0].URL, nextReq.URL) {
+					nextReq.Header.Del("Authorization")
+					nextReq.Header.Del("Cookie")
+					if err := ValidateSafeExternalEndpoint(nextReq.URL.String(), false); err != nil {
+						return fmt.Errorf("跨站重定向目标未通过 SSRF 安全校验: %w", err)
+					}
+				}
+				return nil
+			},
+		}
+	} else {
+		if err := ValidateSafeExternalEndpoint(imgU.String(), false); err != nil {
+			return "", fmt.Errorf("跨源图片地址未通过 SSRF 安全校验: %w", err)
+		}
+		client = NewSafeExternalHTTPClient(60*time.Second, false, true)
 	}
+
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
@@ -1418,7 +1433,7 @@ func parseOpenAISelfHostImages(ctx context.Context, dataDir, root, apiKey string
 			if strings.HasPrefix(u, "/") {
 				u = strings.TrimRight(root, "/") + u
 			}
-			localURL, dlErr := fetchSelfHostImageToOutputs(ctx, dataDir, u, apiKey)
+			localURL, dlErr := fetchSelfHostImageToOutputs(ctx, dataDir, root, u, apiKey)
 			if dlErr != nil && root != "" {
 				if pu, pErr := url.Parse(u); pErr == nil &&
 					(isLoopbackHost(pu.Hostname()) || strings.EqualFold(pu.Hostname(), "0.0.0.0")) &&
@@ -1427,7 +1442,7 @@ func parseOpenAISelfHostImages(ctx context.Context, dataDir, root, apiKey string
 						copied := *pu
 						copied.Scheme = effParsed.Scheme
 						copied.Host = effParsed.Host
-						if retryURL, retryErr := fetchSelfHostImageToOutputs(ctx, dataDir, copied.String(), apiKey); retryErr == nil && retryURL != "" {
+						if retryURL, retryErr := fetchSelfHostImageToOutputs(ctx, dataDir, root, copied.String(), apiKey); retryErr == nil && retryURL != "" {
 							localURL, dlErr = retryURL, nil
 						}
 					}

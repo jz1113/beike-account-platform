@@ -412,61 +412,6 @@ func PrepareViduImageReferences(ctx context.Context, body map[string]any, worksp
 	return nil
 }
 
-func PrepareWanMedia(ctx context.Context, body map[string]any, workspace string, production bool, uploadVideo func(string) (string, error), resolveAudio func(string) (string, error)) error {
-	input, _ := body["input"].(map[string]any)
-	if input == nil {
-		return nil
-	}
-	media, _ := input["media"].([]map[string]string)
-	if len(media) == 0 {
-		return nil
-	}
-	imageIndex := 0
-	for index, item := range media {
-		raw := strings.TrimSpace(item["url"])
-		if strings.HasPrefix(raw, "//") {
-			raw = "https:" + raw
-		}
-		switch item["type"] {
-		case "first_frame", "last_frame", "reference_image":
-			converted, err := DashscopeImageRef(ctx, raw, imageIndex, workspace, production)
-			if err != nil {
-				return err
-			}
-			if converted == "" {
-				return MediaPrepareError{Message: "参考图地址为空"}
-			}
-			media[index]["url"] = converted
-			imageIndex++
-		case "reference_video":
-			if strings.HasPrefix(raw, "/storage/") {
-				uploaded, err := uploadVideo(raw)
-				if err != nil {
-					return err
-				}
-				raw = uploaded
-			}
-			if !strings.HasPrefix(strings.ToLower(raw), "https://") && !strings.HasPrefix(strings.ToLower(raw), "http://") {
-				return MediaPrepareError{Message: "万相参考视频需要公网可访问链接或当前工作区的已上传视频"}
-			}
-			media[index]["url"] = raw
-		case "reference_audio":
-			resolved, err := resolveAudio(raw)
-			if err != nil {
-				return err
-			}
-			media[index]["url"] = resolved
-		default:
-			if !strings.HasPrefix(raw, "https://") && !strings.HasPrefix(raw, "http://") {
-				return MediaPrepareError{Message: "参考素材需要可访问的公网地址"}
-			}
-			media[index]["url"] = raw
-		}
-	}
-	input["media"] = media
-	return nil
-}
-
 func PrepareViduAudioReferences(body map[string]any, upload func(string) (string, error)) error {
 	sounds, _ := body["sounds"].([]string)
 	if len(sounds) == 0 {

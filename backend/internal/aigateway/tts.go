@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -248,7 +249,7 @@ func invokeMiniMaxTTS(ctx context.Context, sites []model.AiProviderSite, persona
 					continue
 				}
 				audioField := firstNonEmptyString(dataNode, "audio", "audio_url")
-				audioBytes, dlErr := resolveMiniMaxAudioBytes(ctx, audioField)
+				audioBytes, dlErr := resolveMiniMaxAudioBytes(ctx, audioField, site.BaseURL)
 				if dlErr != nil || len(audioBytes) == 0 {
 					errs = append(errs, fmt.Sprintf("%s %s 解码音频失败: %v", site.Name, ep, dlErr))
 					continue
@@ -258,7 +259,7 @@ func invokeMiniMaxTTS(ctx context.Context, sites []model.AiProviderSite, persona
 				if extra, ok := parsed["extra_info"].(map[string]any); ok {
 					durationMs = extractAnyInt64(extra, "audio_length", "duration_ms")
 				}
-				upstreamCues := parseMiniMaxSubtitleNode(ctx, dataNode)
+				upstreamCues := parseMiniMaxSubtitleNode(ctx, dataNode, site.BaseURL)
 				if durationMs <= 0 && len(upstreamCues) > 0 {
 					durationMs = upstreamCues[len(upstreamCues)-1].EndMs + 120
 				}
@@ -300,17 +301,30 @@ func isMiniMaxModelUnsupported(msg string) bool {
 			strings.Contains(lower, "invalid") || strings.Contains(lower, "不支持") || strings.Contains(lower, "不存在"))
 }
 
-func resolveMiniMaxAudioBytes(ctx context.Context, audioField string) ([]byte, error) {
+func isSameOriginLoopbackURL(targetURL, siteBaseURL string) bool {
+	tu, tErr := url.Parse(strings.TrimSpace(targetURL))
+	su, sErr := url.Parse(strings.TrimSpace(siteBaseURL))
+	if tErr != nil || sErr != nil || tu == nil || su == nil {
+		return false
+	}
+	return sameOriginURL(tu, su) && isLoopbackHost(su.Hostname())
+}
+
+func resolveMiniMaxAudioBytes(ctx context.Context, audioField, siteBaseURL string) ([]byte, error) {
 	v := strings.TrimSpace(audioField)
 	if v == "" {
 		return nil, errors.New("audio 字段为空")
 	}
 	if strings.HasPrefix(v, "http://") || strings.HasPrefix(v, "https://") {
+		allowLoopback := isSameOriginLoopbackURL(v, siteBaseURL)
+		if err := ValidateSafeExternalEndpoint(v, allowLoopback); err != nil {
+			return nil, fmt.Errorf("音频下载地址未通过安全校验: %w", err)
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, v, nil)
 		if err != nil {
 			return nil, err
 		}
-		client := &http.Client{Timeout: 30 * time.Second, Transport: sharedGatewayTransport}
+		client := NewSafeExternalHTTPClient(30*time.Second, allowLoopback, true)
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil, err
@@ -330,7 +344,7 @@ func resolveMiniMaxAudioBytes(ctx context.Context, audioField string) ([]byte, e
 	return nil, errors.New("无法识别 hex/base64 音频载荷")
 }
 
-func parseMiniMaxSubtitleNode(ctx context.Context, dataNode map[string]any) []SubtitleCue {
+func parseMiniMaxSubtitleNode(ctx context.Context, dataNode map[string]any, siteBaseURL string) []SubtitleCue {
 	if rawList, ok := dataNode["subtitles"].([]any); ok && len(rawList) > 0 {
 		if cues := parseSubtitleArray(rawList); len(cues) > 0 {
 			return cues
@@ -338,21 +352,24 @@ func parseMiniMaxSubtitleNode(ctx context.Context, dataNode map[string]any) []Su
 	}
 	subURL := firstNonEmptyString(dataNode, "subtitle_file")
 	if strings.HasPrefix(subURL, "http://") || strings.HasPrefix(subURL, "https://") {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, subURL, nil)
-		if err == nil {
-			client := &http.Client{Timeout: 15 * time.Second, Transport: sharedGatewayTransport}
-			if resp, gErr := client.Do(req); gErr == nil {
-				defer resp.Body.Close()
-				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-					body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-					var arr []any
-					if json.Unmarshal(body, &arr) == nil {
-						return parseSubtitleArray(arr)
-					}
-					var obj map[string]any
-					if json.Unmarshal(body, &obj) == nil {
-						if subArr, ok := obj["subtitles"].([]any); ok {
-							return parseSubtitleArray(subArr)
+		allowLoopback := isSameOriginLoopbackURL(subURL, siteBaseURL)
+		if ValidateSafeExternalEndpoint(subURL, allowLoopback) == nil {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, subURL, nil)
+			if err == nil {
+				client := NewSafeExternalHTTPClient(15*time.Second, allowLoopback, true)
+				if resp, gErr := client.Do(req); gErr == nil {
+					defer resp.Body.Close()
+					if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+						body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+						var arr []any
+						if json.Unmarshal(body, &arr) == nil {
+							return parseSubtitleArray(arr)
+						}
+						var obj map[string]any
+						if json.Unmarshal(body, &obj) == nil {
+							if subArr, ok := obj["subtitles"].([]any); ok {
+								return parseSubtitleArray(subArr)
+							}
 						}
 					}
 				}

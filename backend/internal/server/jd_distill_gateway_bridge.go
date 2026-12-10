@@ -115,8 +115,11 @@ func (s *Server) PruneMissingJdEnvAssetsFromPackDir(ctx context.Context, packDir
 	}
 
 	delCnt, dErr := s.store.DeleteJdVisualAssetsByIDs(staleIDs)
-	if dErr != nil {
+	if dErr != nil && delCnt == 0 {
 		return 0, 0, 0, dErr
+	}
+	if dErr != nil {
+		log.Printf("[jd_prune] 删除 %d 条失效空镜资产后刷新快照失败，将继续清理 TOS 与本地物理文件: %v", delCnt, dErr)
 	}
 	deletedDB = int(delCnt)
 
@@ -143,7 +146,106 @@ func (s *Server) PruneMissingJdEnvAssetsFromPackDir(ctx context.Context, packDir
 		}(staleItems[idx])
 	}
 	wg.Wait()
-	return deletedDB, deletedCloud, deletedLocal, nil
+	return deletedDB, deletedCloud, deletedLocal, dErr
+}
+
+// PruneMissingJdPoseAssetsFromPackDir 对比资产包 规则/动作索引.json，安全清理数据库中已被隔离淘汰的 pose_single 记录，
+// 并按零引用门禁并发删除对应的火山 TOS 孤儿动作对象与本地缓存副本。
+func (s *Server) PruneMissingJdPoseAssetsFromPackDir(ctx context.Context, packDir string) (deletedDB int, deletedCloud int, deletedLocal int, err error) {
+	if s == nil || s.store == nil {
+		return 0, 0, 0, fmt.Errorf("store 未初始化")
+	}
+	effectiveRoot := resolveEffectiveVisualAssetPackRoot(packDir)
+	poseIndexPath := resolveFirstExistingVisualPackFile(
+		effectiveRoot,
+		filepath.Join("规则", "动作索引.json"),
+		filepath.Join("动作", "动作索引.json"),
+		filepath.Join("pose_singles", "pose_index.json"),
+	)
+	raw, rErr := os.ReadFile(poseIndexPath)
+	if rErr != nil {
+		return 0, 0, 0, fmt.Errorf("读取动作索引失败 (%s): %w", poseIndexPath, rErr)
+	}
+	var poseEntries []struct {
+		ID       string `json:"id"`
+		PoseID   string `json:"pose_id"`
+		AssetUID string `json:"asset_uid"`
+	}
+	if uErr := json.Unmarshal(raw, &poseEntries); uErr != nil {
+		return 0, 0, 0, fmt.Errorf("解析动作索引失败: %w", uErr)
+	}
+	keepUIDs := make(map[string]bool, len(poseEntries))
+	for _, p := range poseEntries {
+		uid := strings.TrimSpace(p.AssetUID)
+		if uid == "" {
+			uid = strings.TrimSpace(p.ID)
+		}
+		if uid == "" {
+			uid = strings.TrimSpace(p.PoseID)
+		}
+		if uid == "" {
+			continue
+		}
+		if !strings.HasPrefix(uid, "pose:") {
+			uid = "pose:" + uid
+		}
+		keepUIDs[uid] = true
+	}
+	if len(keepUIDs) == 0 {
+		return 0, 0, 0, fmt.Errorf("动作索引有效 UID 为空，触发安全锁中止清理")
+	}
+
+	existingPoses, _, lErr := s.store.ListJdVisualAssets(model.JdVisualAssetFilter{
+		Kind: model.JdVisualAssetKindPoseSingle,
+	})
+	if lErr != nil {
+		return 0, 0, 0, lErr
+	}
+	staleItems := make([]model.JdVisualAssetItem, 0)
+	staleIDs := make([]int64, 0)
+	for _, it := range existingPoses {
+		if !keepUIDs[strings.TrimSpace(it.AssetUID)] {
+			staleItems = append(staleItems, it)
+			staleIDs = append(staleIDs, it.ID)
+		}
+	}
+	if len(staleIDs) == 0 {
+		return 0, 0, 0, nil
+	}
+
+	delCnt, dErr := s.store.DeleteJdVisualAssetsByIDs(staleIDs)
+	if dErr != nil && delCnt == 0 {
+		return 0, 0, 0, dErr
+	}
+	if dErr != nil {
+		log.Printf("[jd_prune] 删除 %d 条失效动作资产后刷新快照失败，将继续清理 TOS 与本地物理文件: %v", delCnt, dErr)
+	}
+	deletedDB = int(delCnt)
+
+	var (
+		mu sync.Mutex
+		wg sync.WaitGroup
+	)
+	sem := make(chan struct{}, 12)
+	for idx := range staleItems {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(item model.JdVisualAssetItem) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			rec := s.deleteVisualAssetPhysicalFiles(ctx, &item, true)
+			mu.Lock()
+			if rec.CloudDeleted {
+				deletedCloud++
+			}
+			if rec.LocalDeleted {
+				deletedLocal++
+			}
+			mu.Unlock()
+		}(staleItems[idx])
+	}
+	wg.Wait()
+	return deletedDB, deletedCloud, deletedLocal, dErr
 }
 
 // ServeLocalDistillGatewayBridge 启动本地轻量协议桥（/health, /vlm, /vlm_batch, /edit），
@@ -234,24 +336,40 @@ func (s *Server) ServeLocalDistillGatewayBridge(ctx context.Context, listenAddr,
 			prompt = strings.TrimSpace(r.FormValue("prompt"))
 		}
 		fhs := r.MultipartForm.File["images"]
+		const (
+			maxDistillVlmBatchFiles       = 64
+			maxDistillVlmBatchConcurrency = 6
+		)
+		if len(fhs) > maxDistillVlmBatchFiles {
+			http.Error(w, fmt.Sprintf("vlm_batch 单批最多允许 %d 张图片（当前 %d）", maxDistillVlmBatchFiles, len(fhs)), http.StatusBadRequest)
+			return
+		}
 		texts := make([]string, len(fhs))
+		sem := make(chan struct{}, maxDistillVlmBatchConcurrency)
 		var wg sync.WaitGroup
+	batchLoop:
 		for i, fh := range fhs {
+			select {
+			case sem <- struct{}{}:
+			case <-r.Context().Done():
+				break batchLoop
+			}
 			idx := i
 			header := fh
-			f, err := header.Open()
-			if err != nil {
-				continue
-			}
-			raw, _ := io.ReadAll(io.LimitReader(f, 24<<20))
-			_ = f.Close()
-			if len(raw) == 0 {
-				continue
-			}
-			imgURI := readUploadDataURI(raw)
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
+				defer func() { <-sem }()
+				f, err := header.Open()
+				if err != nil {
+					return
+				}
+				raw, _ := io.ReadAll(io.LimitReader(f, 24<<20))
+				_ = f.Close()
+				if len(raw) == 0 {
+					return
+				}
+				imgURI := readUploadDataURI(raw)
 				res, err := aigateway.InvokeMultimodalChat(r.Context(), s.store, aigateway.ChatInvokeRequest{
 					Model:      vlmModel,
 					Prompt:     prompt,

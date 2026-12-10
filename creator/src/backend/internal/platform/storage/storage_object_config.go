@@ -41,34 +41,45 @@ func ResolveObjectConfigChecked(runtime config.Config, custom map[string]any) (*
 			return fallback
 		}
 	}
-	defaultProvider := "oss"
-	if envString("TOS_BUCKET_NAME", envString("TOS_BUCKET", envString("TOS_ENDPOINT", ""))) != "" {
-		defaultProvider = "tos"
-	}
-	cfg := &ObjectConfig{
-		Enabled:         envBool("STORAGE_ENABLED", true),
-		PersistResults:  envBool("STORAGE_PERSIST_RESULTS", false),
-		Provider:        envString("STORAGE_PROVIDER", defaultProvider),
-		AccountID:       envString("R2_ACCOUNT_ID", envString("CLOUDFLARE_ACCOUNT_ID", "")),
-		Endpoint:        envString("TOS_ENDPOINT", envString("S3_ENDPOINT", "")),
-		AccessKeyID:     envString("TOS_ACCESS_KEY_ID", envString("TOS_ACCESS_KEY", envString("S3_ACCESS_KEY_ID", envString("R2_ACCESS_KEY_ID", "")))),
-		SecretAccessKey: envString("TOS_SECRET_ACCESS_KEY", envString("TOS_SECRET_KEY", envString("S3_SECRET_ACCESS_KEY", envString("R2_SECRET_ACCESS_KEY", "")))),
-		BucketName:      envString("TOS_BUCKET_NAME", envString("TOS_BUCKET", envString("S3_BUCKET_NAME", envString("S3_BUCKET", envString("R2_BUCKET_NAME", ""))))),
-		PublicDomain:    envString("TOS_PUBLIC_DOMAIN", envString("S3_PUBLIC_DOMAIN", envString("R2_PUBLIC_DOMAIN", ""))),
-		Region:          envString("TOS_REGION", envString("S3_REGION", "auto")),
-		ApiPrefix:       envString("STORAGE_API_PREFIX", "seedance/"),
-		MaterialsPrefix: envString("STORAGE_MATERIALS_PREFIX", "canvas-materials/"),
-		CloudName:       envString("CLOUDINARY_CLOUD_NAME", ""),
-		Zone:            envString("QINIU_ZONE", "z2"),
-	}
-
-	if sb, ok := runtime.Enterprise.(config.EnterpriseStorageBridge); ok && sb != nil {
-		if hostCfg := sb.ResolveEnterpriseObjectStorage(context.Background()); hostCfg != nil {
-			applyCustomObjectMap(cfg, hostCfg)
-		}
-	}
+	var cfg *ObjectConfig
 	if custom != nil {
+		// 客户端显式传入自定义对象存储配置时，从干净默认配置构建，禁止复用服务端环境变量或企业默认密钥。
+		cfg = &ObjectConfig{
+			Enabled:         true,
+			PersistResults:  false,
+			Provider:        "oss",
+			Region:          "auto",
+			ApiPrefix:       "seedance/",
+			MaterialsPrefix: "canvas-materials/",
+			Zone:            "z2",
+		}
 		applyCustomObjectMap(cfg, custom)
+	} else {
+		defaultProvider := "oss"
+		if envString("TOS_BUCKET_NAME", envString("TOS_BUCKET", envString("TOS_ENDPOINT", ""))) != "" {
+			defaultProvider = "tos"
+		}
+		cfg = &ObjectConfig{
+			Enabled:         envBool("STORAGE_ENABLED", true),
+			PersistResults:  envBool("STORAGE_PERSIST_RESULTS", false),
+			Provider:        envString("STORAGE_PROVIDER", defaultProvider),
+			AccountID:       envString("R2_ACCOUNT_ID", envString("CLOUDFLARE_ACCOUNT_ID", "")),
+			Endpoint:        envString("TOS_ENDPOINT", envString("S3_ENDPOINT", "")),
+			AccessKeyID:     envString("TOS_ACCESS_KEY_ID", envString("TOS_ACCESS_KEY", envString("S3_ACCESS_KEY_ID", envString("R2_ACCESS_KEY_ID", "")))),
+			SecretAccessKey: envString("TOS_SECRET_ACCESS_KEY", envString("TOS_SECRET_KEY", envString("S3_SECRET_ACCESS_KEY", envString("R2_SECRET_ACCESS_KEY", "")))),
+			BucketName:      envString("TOS_BUCKET_NAME", envString("TOS_BUCKET", envString("S3_BUCKET_NAME", envString("S3_BUCKET", envString("R2_BUCKET_NAME", ""))))),
+			PublicDomain:    envString("TOS_PUBLIC_DOMAIN", envString("S3_PUBLIC_DOMAIN", envString("R2_PUBLIC_DOMAIN", ""))),
+			Region:          envString("TOS_REGION", envString("S3_REGION", "auto")),
+			ApiPrefix:       envString("STORAGE_API_PREFIX", "seedance/"),
+			MaterialsPrefix: envString("STORAGE_MATERIALS_PREFIX", "canvas-materials/"),
+			CloudName:       envString("CLOUDINARY_CLOUD_NAME", ""),
+			Zone:            envString("QINIU_ZONE", "z2"),
+		}
+		if sb, ok := runtime.Enterprise.(config.EnterpriseStorageBridge); ok && sb != nil {
+			if hostCfg := sb.ResolveEnterpriseObjectStorage(context.Background()); hostCfg != nil {
+				applyCustomObjectMap(cfg, hostCfg)
+			}
+		}
 	}
 
 	if cfg.Provider == "r2" && cfg.AccountID != "" && cfg.Endpoint == "" {

@@ -86,6 +86,14 @@ def is_within_root(path, root=None):
         return False
 
 
+def command_matches(name, pid):
+    markers = MARKERS.get(name, ())
+    if not markers:
+        return False
+    command = process_field(pid, "command")
+    return any(marker in command for marker in markers)
+
+
 def matches_cwd_and_command(name, pid):
     actual = process_cwd(pid)
     if actual is None:
@@ -93,8 +101,7 @@ def matches_cwd_and_command(name, pid):
     directories = {(ROOT / DIRECTORIES[name]).resolve()}
     if name == "yuntu":
         directories.add((ROOT / "yuntu").resolve())
-    command = process_field(pid, "command")
-    return actual in directories and any(marker in command for marker in MARKERS[name])
+    return actual in directories and command_matches(name, pid)
 
 
 def record_process(name, pid):
@@ -117,6 +124,7 @@ def process_matches(name, pid, started):
             return True
         if process_field(pid, "lstart", locale="zh_CN.UTF-8") == started:
             return True
+        return False
     return matches_cwd_and_command(name, pid)
 
 
@@ -146,11 +154,20 @@ def repo_port_targets(name):
         lcwd = process_cwd(lpid)
         if lcwd != expected_dir and not is_within_root(lcwd):
             continue
+        if not command_matches(name, lpid):
+            continue
         try:
             pgid = os.getpgid(lpid)
         except OSError:
             pgid = 0
-        if pgid > 1 and pgid != current_pgid and is_within_root(process_cwd(pgid)):
+        if (
+            pgid > 1
+            and pgid != current_pgid
+            and (
+                pgid == lpid
+                or (is_within_root(process_cwd(pgid)) and command_matches(name, pgid))
+            )
+        ):
             item = (pgid, True)
         else:
             item = (lpid, False)

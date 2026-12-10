@@ -496,12 +496,16 @@ func (s *Store) EnsureLocalTelemetryKey() (string, error) {
 			return strings.TrimSpace(k.AppSecret), nil
 		}
 	}
-	buf := make([]byte, 24)
-	if _, rErr := rand.Read(buf); rErr != nil {
+	secretBuf := make([]byte, 24)
+	if _, rErr := rand.Read(secretBuf); rErr != nil {
 		return "", rErr
 	}
-	secret := "bk_gpu_" + hex.EncodeToString(buf)
-	appKey := "ak_gpu_" + hex.EncodeToString(buf[:6])
+	keyBuf := make([]byte, 6)
+	if _, rErr := rand.Read(keyBuf); rErr != nil {
+		return "", rErr
+	}
+	secret := "bk_gpu_" + hex.EncodeToString(secretBuf)
+	appKey := "ak_gpu_" + hex.EncodeToString(keyBuf)
 	if saveErr := s.SaveTechApiKey(model.TechApiKey{
 		Direction: "inbound",
 		ScopeType: "global",

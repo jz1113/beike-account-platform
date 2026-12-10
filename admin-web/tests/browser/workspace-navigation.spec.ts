@@ -136,7 +136,7 @@ test('顶栏直接切换管理页签，窄屏可滚动访问旧标签', async ({
   await expect(strip.getByRole('combobox')).toHaveCount(0);
   await expect(strip.locator('.beike-chrome-tab')).toHaveCount(4);
   await expect(
-    strip.getByRole('button', { name: '渠道与密钥', exact: true }),
+    strip.getByRole('button', { name: '渠道与定价', exact: true }),
   ).toHaveCount(1);
   await expect(
     strip.getByRole('button', { name: /^(创作算力账单|算力卡密)$/ }),

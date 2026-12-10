@@ -14,6 +14,7 @@ import {
   parseViewFromLocation,
   parseViewFromSearchParams,
   readRouteSearch,
+  resolveLegacyAdminManageHref,
   syncViewToHistory,
 } from './routes';
 import { SidebarHistory } from './SidebarHistory';
@@ -88,7 +89,7 @@ describe('path-based workspace routing', () => {
     ['/quark/review', '?page=2', '/manage/quark/review?page=2'],
     ['/ai', '', '/manage/ai/channels'],
     ['/ai/channels', '?view=gpu-logs', '/manage/ai/channels?view=billing'],
-    ['/ai/models', '', '/manage/ai/models'],
+    ['/ai/models', '', '/manage/ai/channels?view=models'],
     ['/ai/projects', '', '/manage/ai/projects'],
     ['/ai/relay-channels', '', '/manage/ai/channels'],
     ['/ai/billing-logs', '', '/manage/ai/channels?view=billing'],
@@ -96,6 +97,19 @@ describe('path-based workspace routing', () => {
   ] as const)('intercepts legacy manage path %s%s and canonicalizes to %s', (pathname, search, expected) => {
     expect(isLegacyManagePathname(pathname)).toBe(true);
     expect('/manage' + canonicalManageHref(pathname + search)).toBe(expected);
+  });
+
+  it.each([
+    ['/admin/plaza', '', '', '/manage/ai/channels?view=models'],
+    ['/admin/plaza', '?q=wan&page=2', '#top', '/manage/ai/channels?view=models&q=wan&page=2#top'],
+    ['/admin/plaza', '?sub=pricing&vendor=qwen', '', '/manage/ai/channels?view=pricing&vendor=qwen'],
+    ['/admin/keys', '?page=3', '', '/manage/ai/channels?view=keys&page=3'],
+    ['/admin/logs', '?range=7d', '#list', '/manage/ai/channels?view=billing&range=7d#list'],
+    ['/admin/overview', '?tab=models', '', '/manage/ai/channels?view=models'],
+  ] as const)('merges query and hash safely for legacy admin path %s%s%s -> %s', (pathname, search, hash, expected) => {
+    const resolved = '/manage' + resolveLegacyAdminManageHref(pathname, search, hash);
+    expect(resolved).toBe(expected);
+    expect(resolved.split('?').length).toBeLessThanOrEqual(2);
   });
 
   it.each([

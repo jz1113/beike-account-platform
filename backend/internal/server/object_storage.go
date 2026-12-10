@@ -839,7 +839,7 @@ func (s *Server) fetchJdReferenceImageBytes(ctx context.Context, objectKey, remo
 			proc.RawQuery = q.Encode()
 			procURL := proc.String()
 			if ValidateSafeExternalEndpoint(procURL, false) == nil {
-				client := &http.Client{Timeout: 15 * time.Second}
+				client := sharedSafeExternalClient15s
 				if s != nil && s.storageProbeClient != nil {
 					client = s.storageProbeClient
 				}
@@ -899,7 +899,7 @@ func (s *Server) fetchJdObjectBytes(ctx context.Context, objectKey, remoteURL st
 	if sErr := ValidateSafeExternalEndpoint(u, false); sErr != nil {
 		return nil, fmt.Errorf("云端回源地址未通过安全校验: %w", sErr)
 	}
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := sharedSafeExternalClient30s
 	if s != nil && s.storageProbeClient != nil {
 		client = s.storageProbeClient
 	}

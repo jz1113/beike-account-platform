@@ -229,18 +229,8 @@ func (s *Server) handleCreateSSOTicket(w http.ResponseWriter, r *http.Request) {
 
 // handleGetSSOStatus 探测当前浏览器的根域 SSO 登录态，用于双端登录页智能分流
 func (s *Server) handleGetSSOStatus(w http.ResponseWriter, r *http.Request) {
-	token := s.extractAuthToken(r)
-	if token == "" {
-		writeOK(w, map[string]any{"authenticated": false})
-		return
-	}
-	claims, err := auth.ParseToken(s.jwtSecret, token)
-	if err != nil {
-		writeOK(w, map[string]any{"authenticated": false})
-		return
-	}
-	user, err := s.store.GetUserByID(claims.UserID)
-	if err != nil || user == nil || user.Status != 1 || claims.TokenVer != user.TokenVersion {
+	_, user, errCode, _ := s.verifyAnyRequestUser(r)
+	if errCode != 0 || user == nil {
 		writeOK(w, map[string]any{"authenticated": false})
 		return
 	}

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -1072,7 +1073,8 @@ func (s *Store) FindActiveInboundKey(token string) (*model.TechApiKey, error) {
 		if !k.Enabled || k.Direction != "inbound" {
 			continue
 		}
-		if k.AppSecret == token || (k.AppKey != "" && k.AppKey == token) {
+		secret := strings.TrimSpace(k.AppSecret)
+		if secret != "" && subtle.ConstantTimeCompare([]byte(secret), []byte(token)) == 1 {
 			cp := k
 			return &cp, nil
 		}

@@ -357,13 +357,13 @@ func applyImagePollResultWithSite(ctx context.Context, st *store.Store, site mod
 					fetchURL = copied.String()
 				}
 			}
-			saved, dlErr := fetchSelfHostImageToOutputs(ctx, st.DataDir(), fetchURL, site.APIKey)
+			saved, dlErr := fetchSelfHostImageToOutputs(ctx, st.DataDir(), effectiveRoot, fetchURL, site.APIKey)
 			if (dlErr != nil || strings.TrimSpace(saved) == "") && parsedURL != nil && isLoopbackHost(parsedURL.Hostname()) && effectiveRoot != "" {
 				if effParsed, eErr := url.Parse(effectiveRoot); eErr == nil && effParsed.Host != "" && effParsed.Host != parsedURL.Host {
 					copied := *parsedURL
 					copied.Scheme = effParsed.Scheme
 					copied.Host = effParsed.Host
-					if retrySaved, retryErr := fetchSelfHostImageToOutputs(ctx, st.DataDir(), copied.String(), site.APIKey); retryErr == nil && strings.TrimSpace(retrySaved) != "" {
+					if retrySaved, retryErr := fetchSelfHostImageToOutputs(ctx, st.DataDir(), effectiveRoot, copied.String(), site.APIKey); retryErr == nil && strings.TrimSpace(retrySaved) != "" {
 						saved = retrySaved
 						dlErr = nil
 					}

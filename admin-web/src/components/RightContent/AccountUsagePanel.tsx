@@ -61,44 +61,48 @@ const LEGACY_USAGE_KEY = 'app_real_usage_logs';
 
 function readLocalUsageLogs(): LocalUsageLog[] {
   if (typeof window === 'undefined') return [];
-  const epoch = window.localStorage.getItem(USAGE_EPOCH_KEY) || 'initial';
-  const rows: LocalUsageLog[] = [];
-  if (epoch === 'initial') {
-    try {
-      const legacy = JSON.parse(
-        window.localStorage.getItem(LEGACY_USAGE_KEY) || '[]',
-      );
-      if (Array.isArray(legacy)) {
-        for (const row of legacy) {
-          if (row && typeof row === 'object') rows.push(row as LocalUsageLog);
+  try {
+    const epoch = window.localStorage.getItem(USAGE_EPOCH_KEY) || 'initial';
+    const rows: LocalUsageLog[] = [];
+    if (epoch === 'initial') {
+      try {
+        const legacy = JSON.parse(
+          window.localStorage.getItem(LEGACY_USAGE_KEY) || '[]',
+        );
+        if (Array.isArray(legacy)) {
+          for (const row of legacy) {
+            if (row && typeof row === 'object') rows.push(row as LocalUsageLog);
+          }
         }
+      } catch {
+        // 忽略损坏缓存
       }
-    } catch {
-      // 忽略损坏缓存
     }
-  }
-  for (let i = 0; i < window.localStorage.length; i += 1) {
-    const key = window.localStorage.key(i);
-    if (!key?.startsWith(USAGE_PREFIX)) continue;
-    try {
-      const row = JSON.parse(window.localStorage.getItem(key) || 'null') as
-        | (LocalUsageLog & {
-            usageEpoch?: string;
-            scope?: { epoch?: string };
-          })
-        | null;
-      if (
-        row &&
-        (row.usageEpoch || 'initial') === epoch &&
-        (row.scope?.epoch || 'initial') === epoch
-      ) {
-        rows.push(row);
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (!key?.startsWith(USAGE_PREFIX)) continue;
+      try {
+        const row = JSON.parse(window.localStorage.getItem(key) || 'null') as
+          | (LocalUsageLog & {
+              usageEpoch?: string;
+              scope?: { epoch?: string };
+            })
+          | null;
+        if (
+          row &&
+          (row.usageEpoch || 'initial') === epoch &&
+          (row.scope?.epoch || 'initial') === epoch
+        ) {
+          rows.push(row);
+        }
+      } catch {
+        // 忽略损坏缓存
       }
-    } catch {
-      // 忽略损坏缓存
     }
+    return rows;
+  } catch {
+    return [];
   }
-  return rows;
 }
 
 function dateKeyOf(ts: number): string {
@@ -552,12 +556,15 @@ export const AccountUsagePanel: React.FC = () => {
               key: 'points',
               width: 100,
               align: 'right',
-              render: (pts: number, row) =>
-                row.status === 'refunded'
-                  ? `+${Math.abs(pts).toFixed(2)}`
-                  : row.status === 'failed'
-                    ? '0.00'
-                    : `-${Math.abs(pts).toFixed(2)}`,
+              render: (pts: number, row) => {
+                const numeric = Number(pts);
+                const safePts = Number.isFinite(numeric)
+                  ? Math.abs(numeric)
+                  : 0;
+                if (row.status === 'refunded') return `+${safePts.toFixed(2)}`;
+                if (row.status === 'failed') return '0.00';
+                return `-${safePts.toFixed(2)}`;
+              },
             },
             {
               title: '时间',

@@ -59,6 +59,18 @@ type ImageInvokeRequest struct {
 	ClientIP          string         `json:"clientIp"`
 }
 
+func allCandidatesMiniMaxH3(sites []model.AiProviderSite) bool {
+	if len(sites) == 0 {
+		return false
+	}
+	for _, s := range sites {
+		if ResolveProtocol(s) != "minimax_h3" {
+			return false
+		}
+	}
+	return true
+}
+
 // SubmitImageGeneration 提交绘图任务（支持按项目/请求自定义 1K/2K/4K、尺寸与画质，并开启全局 PE）
 func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvokeRequest) (*model.AiTask, error) {
 	started := time.Now()
@@ -130,11 +142,16 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 		aspect = "1:1"
 	}
 
+	refs := cleanStringList(req.Refs)
+
 	peEnabled := !req.DisablePE
 	if modelMeta != nil && !modelMeta.PEEnabled {
 		peEnabled = false
 	}
-	if strings.TrimSpace(req.Lora) != "" || HasImageIndexMention(req.Prompt) {
+	if req.StrictSelfHost || strings.TrimSpace(req.Lora) != "" || HasImageIndexMention(req.Prompt) {
+		peEnabled = false
+	}
+	if peEnabled && len(refs) > 0 && allCandidatesMiniMaxH3(candidates) {
 		peEnabled = false
 	}
 	finalPrompt, peMode := EnhanceMediaPromptWithContext(ctx, sites, "image", canonical, req.Prompt, aspect, 0, peEnabled, rctx)
@@ -144,7 +161,6 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 		scopeType = "global"
 	}
 	taskID := NewTaskID("ai_img")
-	refs := cleanStringList(req.Refs)
 
 	var lastErr error
 	var firstTransientErr error

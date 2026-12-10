@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -287,6 +288,35 @@ func ValidateSafeExternalEndpoint(rawURL string, allowLoopbackForDev bool) error
 	}
 	return validateExternalHostDNS(host, strings.ToLower(host), allowLoopbackForDev)
 }
+
+func newSafeServerExternalHTTPClient(timeout time.Duration, allowLoopbackForDev bool) *http.Client {
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: aigateway.SharedSafeExternalTransport(allowLoopbackForDev),
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("重定向次数过多")
+			}
+			if req == nil || req.URL == nil {
+				return errors.New("重定向目标地址无效")
+			}
+			if err := ValidateSafeExternalEndpoint(req.URL.String(), allowLoopbackForDev); err != nil {
+				return fmt.Errorf("重定向目标未通过 SSRF 安全校验: %w", err)
+			}
+			if len(via) > 0 && via[0] != nil && via[0].URL != nil &&
+				(!strings.EqualFold(via[0].URL.Scheme, req.URL.Scheme) || !strings.EqualFold(via[0].URL.Host, req.URL.Host)) {
+				req.Header.Del("Authorization")
+				req.Header.Del("Cookie")
+			}
+			return nil
+		},
+	}
+}
+
+var (
+	sharedSafeExternalClient15s = newSafeServerExternalHTTPClient(15*time.Second, false)
+	sharedSafeExternalClient30s = newSafeServerExternalHTTPClient(30*time.Second, false)
+)
 
 type hostGuardKey struct{}
 

@@ -172,6 +172,9 @@ func doJSON(client *http.Client, request *http.Request) (map[string]any, int, er
 	if client == nil {
 		client = network.SafeClient()
 	}
+	if request.Header.Get("Authorization") != "" || request.Header.Get("x-api-key") != "" || request.Header.Get("x-goog-api-key") != "" {
+		client = originBoundCatalogClient(client)
+	}
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, 0, err
@@ -225,6 +228,9 @@ func gatewayGET(ctx context.Context, client *http.Client, rawURL, token, userID 
 	}
 	if client == nil {
 		client = network.SafeClient()
+	}
+	if token != "" {
+		client = originBoundCatalogClient(client)
 	}
 	response, err := client.Do(request)
 	if err != nil {

@@ -212,8 +212,11 @@ func (b *YuntuBridge) AuthenticateRequest(ctx context.Context, r *http.Request) 
 		return nil, errors.New(errMsg)
 	}
 	ent := b.toEnterpriseIdentity(ctx, u)
+	realEffective := ent.YuntuEnabled
+	allowInternalJdCollect := false
 	if ctx != nil {
 		if allow, _ := ctx.Value(internalJdCollectKey{}).(bool); allow {
+			allowInternalJdCollect = true
 			ent.YuntuEnabled = true
 		}
 	}
@@ -221,7 +224,7 @@ func (b *YuntuBridge) AuthenticateRequest(ctx context.Context, r *http.Request) 
 		b.quotaMu.Lock()
 		defer b.quotaMu.Unlock()
 		now := time.Now()
-		snapshot := quotaSnapshot{u.TokenVersion, u.Status, u.YuntuEnabled, ent.YuntuEnabled, u.AiQuotaMicros, u.Role, time.Time{}}
+		snapshot := quotaSnapshot{u.TokenVersion, u.Status, u.YuntuEnabled, realEffective, u.AiQuotaMicros, u.Role, time.Time{}}
 		old := b.quotaSnapshots[u.ID]
 		expires := old.expires
 		old.expires = time.Time{}
@@ -232,6 +235,10 @@ func (b *YuntuBridge) AuthenticateRequest(ctx context.Context, r *http.Request) 
 				return nil, errors.New("账号状态已变更")
 			}
 			ent = b.toEnterpriseIdentity(ctx, current)
+			curEffective := ent.YuntuEnabled
+			if allowInternalJdCollect {
+				ent.YuntuEnabled = true
+			}
 			if err := b.runtime.SyncUserQuota(ctx, ent); err != nil {
 				return nil, err
 			}
@@ -241,7 +248,7 @@ func (b *YuntuBridge) AuthenticateRequest(ctx context.Context, r *http.Request) 
 			if len(b.quotaSnapshots) >= 16384 {
 				clear(b.quotaSnapshots)
 			}
-			b.quotaSnapshots[u.ID] = quotaSnapshot{current.TokenVersion, current.Status, current.YuntuEnabled, ent.YuntuEnabled, current.AiQuotaMicros, current.Role, now.Add(30 * time.Second)}
+			b.quotaSnapshots[u.ID] = quotaSnapshot{current.TokenVersion, current.Status, current.YuntuEnabled, curEffective, current.AiQuotaMicros, current.Role, now.Add(30 * time.Second)}
 		}
 	}
 	return ent, nil

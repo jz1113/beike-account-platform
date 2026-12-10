@@ -14,12 +14,13 @@
    - young_adult 按 70% 分布为 22~28岁（age_tier='young_adult'）、30% 分布为 29~38岁（age_tier='mature_young'，保留 age_group='young_adult'）
    - middle_aged（原50岁）平滑分布为 45~58岁
    - 清理“双唇自然闭合”等统一呆板表情锁
-4. 停用 Token 已失效的旧主站 ai_provider_sites id=1（仅读写 id/name/enabled/priority，绝不触碰 api_key 明文）
+4. 可选停用显式指定的失效站点 ai_provider_sites（仅在传入 --disable-site-id 时执行；仅读写 id/name/enabled/priority，绝不触碰 api_key 明文）
 
 支持参数：
   --dry-run                仅统计预览，不修改数据库
   --apply                  先写时间戳全量备份 JSON 到 backend/data/backups/，再原子提交变更
   --rollback <backup.json> 按备份文件一键无损回滚
+  --disable-site-id <ID>   可选：显式指定需停用的 ai_provider_sites.id（可重复传入，默认不停用任何站点）
 """
 
 from __future__ import annotations
@@ -128,7 +129,7 @@ def _replace_age_tokens(text: str, old_age_str: str, new_age_str: str) -> str:
         return s
     if old_age_str:
         s = s.replace(old_age_str, new_age_str)
-    s = re.sub(r"\b(?:1[0-7]|15|24|50)岁", new_age_str, s)
+    s = re.sub(r"(?<!\d)(?:1[0-7]|15|24|50)岁", new_age_str, s)
     return s
 
 
@@ -160,7 +161,10 @@ def _extract_env_group_id(uid: str, meta: dict[str, Any]) -> str:
     return m.group(1) if m else u
 
 
-def build_governance_plan(conn: sqlite3.Connection) -> dict[str, Any]:
+def build_governance_plan(
+    conn: sqlite3.Connection,
+    disable_site_ids: list[int] | tuple[int, ...] | None = None,
+) -> dict[str, Any]:
     cur = conn.cursor()
     asset_updates: list[dict[str, Any]] = []
     stats: dict[str, int] = defaultdict(int)
@@ -348,21 +352,24 @@ def build_governance_plan(conn: sqlite3.Connection) -> dict[str, Any]:
                 },
             })
 
-    # 4. 停用 Token 失效的旧主站 ai_provider_sites id=1（绝不读取或记录 api_key 明文）
+    # 4. 仅在显式指定 --disable-site-id 时停用目标 ai_provider_sites（绝不读取或记录 api_key 明文）
     site_updates: list[dict[str, Any]] = []
-    site_row = cur.execute(
-        "SELECT id, name, enabled, priority FROM ai_provider_sites WHERE id = 1"
-    ).fetchone()
-    if site_row and int(site_row[2] or 0) == 1:
-        site_updates.append({
-            "id": site_row[0],
-            "name": site_row[1],
-            "old_enabled": int(site_row[2]),
-            "old_priority": int(site_row[3] or 0),
-            "new_enabled": 0,
-            "reason": "expired_comfly_invalid_token_root_site",
-        })
-        stats["stale_site_disabled"] += 1
+    target_site_ids = sorted({int(sid) for sid in (disable_site_ids or []) if int(sid) > 0})
+    for sid in target_site_ids:
+        site_row = cur.execute(
+            "SELECT id, name, enabled, priority FROM ai_provider_sites WHERE id = ?",
+            (sid,),
+        ).fetchone()
+        if site_row and int(site_row[2] or 0) == 1:
+            site_updates.append({
+                "id": site_row[0],
+                "name": site_row[1],
+                "old_enabled": int(site_row[2]),
+                "old_priority": int(site_row[3] or 0),
+                "new_enabled": 0,
+                "reason": f"explicit_disable_site_id_{sid}",
+            })
+            stats["stale_site_disabled"] += 1
 
     return {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
@@ -442,6 +449,13 @@ def rollback_plan(conn: sqlite3.Connection, backup_path: Path) -> dict[str, int]
 def main() -> int:
     parser = argparse.ArgumentParser(description="京东视觉资产与失效站点可逆治理")
     parser.add_argument("--db", default="backend/data/novel.db", help="SQLite 数据库路径")
+    parser.add_argument(
+        "--disable-site-id",
+        type=int,
+        action="append",
+        default=[],
+        help="可选：显式指定需停用的 ai_provider_sites.id（可重复传入，默认不停用任何站点）",
+    )
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--dry-run", action="store_true", help="仅预览统计变更")
     group.add_argument("--apply", action="store_true", help="备份并执行治理")
@@ -464,7 +478,7 @@ def main() -> int:
             print(json.dumps({"action": "rollback", **res}, ensure_ascii=False, indent=2))
             return 0
 
-        plan = build_governance_plan(conn)
+        plan = build_governance_plan(conn, disable_site_ids=args.disable_site_id)
         if args.dry_run:
             summary = {
                 "action": "dry-run",

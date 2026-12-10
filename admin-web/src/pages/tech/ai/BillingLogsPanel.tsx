@@ -84,18 +84,24 @@ function formatUsageDetail(
   const slowLatency = latency >= 30_000;
 
   if (inTok > 0 || outTok > 0) {
+    const tokenText = `输入 ${inTok.toLocaleString()} · 输出 ${outTok.toLocaleString()} tokens`;
     return (
       <Flex
         vertical
         gap={2}
         style={{ fontVariantNumeric: 'tabular-nums', minWidth: 0 }}
       >
-        <Text style={{ fontSize: 12.5, lineHeight: '18px' }}>
-          输入 {inTok.toLocaleString()} · 输出 {outTok.toLocaleString()}{' '}
-          <Text type="secondary" style={{ fontSize: 11.5 }}>
-            tokens
+        <Tooltip title={tokenText}>
+          <Text
+            ellipsis
+            style={{ fontSize: 12.5, lineHeight: '18px', display: 'block' }}
+          >
+            输入 {inTok.toLocaleString()} · 输出 {outTok.toLocaleString()}{' '}
+            <Text type="secondary" style={{ fontSize: 11.5 }}>
+              tokens
+            </Text>
           </Text>
-        </Text>
+        </Tooltip>
         {latencyNote && (
           <Text
             type={slowLatency ? undefined : 'secondary'}
@@ -119,15 +125,21 @@ function formatUsageDetail(
         ? '标准张/倍率'
         : '次';
   if (units > 0) {
+    const unitText = `${Number(units.toFixed(2))} ${unitLabel}`;
     return (
       <Flex
         vertical
         gap={2}
         style={{ fontVariantNumeric: 'tabular-nums', minWidth: 0 }}
       >
-        <Text style={{ fontSize: 12.5, lineHeight: '18px' }}>
-          {Number(units.toFixed(2))} {unitLabel}
-        </Text>
+        <Tooltip title={unitText}>
+          <Text
+            ellipsis
+            style={{ fontSize: 12.5, lineHeight: '18px', display: 'block' }}
+          >
+            {unitText}
+          </Text>
+        </Tooltip>
         {latencyNote && (
           <Text
             type={slowLatency ? undefined : 'secondary'}
@@ -243,9 +255,14 @@ function ReconcileDialog({
       okText="确认并登记"
       cancelText="取消"
       okButtonProps={{ disabled: !valid }}
+      cancelButtonProps={{ disabled: saving }}
       confirmLoading={saving}
+      closable={!saving}
+      mask={{ closable: !saving }}
       onOk={submit}
-      onCancel={close}
+      onCancel={() => {
+        if (!saving) close();
+      }}
     >
       <Form layout="vertical">
         <Form.Item label="证据来源" htmlFor="billing-source">
@@ -345,12 +362,16 @@ export function BillingLogsPanel() {
   >(null);
 
   useEffect(() => {
+    const nextModel = modelInput.trim();
+    const nextUser = userInput.trim();
+    if (nextModel === modelFilter && nextUser === userFilter) return;
     const timer = window.setTimeout(() => {
-      setModelFilter(modelInput.trim());
-      setUserFilter(userInput.trim());
+      setModelFilter(nextModel);
+      setUserFilter(nextUser);
+      setPage(1);
     }, 220);
     return () => window.clearTimeout(timer);
-  }, [modelInput, userInput]);
+  }, [modelInput, userInput, modelFilter, userFilter]);
 
   const startAt = dateRange?.[0] ? dateRange[0].format('YYYY-MM-DD') : '';
   const endAt = dateRange?.[1] ? dateRange[1].format('YYYY-MM-DD') : '';
@@ -494,7 +515,7 @@ export function BillingLogsPanel() {
     {
       title: '时间',
       dataIndex: 'createdAt',
-      width: 158,
+      width: 154,
       render: (value: string) => (
         <Tooltip title={value}>
           <Text
@@ -513,7 +534,7 @@ export function BillingLogsPanel() {
     {
       title: '用户',
       key: 'user',
-      width: 126,
+      width: 114,
       render: (_, row) => {
         const user = formatBillingUser(row);
         return (
@@ -550,7 +571,7 @@ export function BillingLogsPanel() {
     {
       title: '来源',
       dataIndex: 'endpoint',
-      width: 100,
+      width: 96,
       render: (value: string) => {
         const src = resolveEndpointSource(value);
         return (
@@ -565,7 +586,7 @@ export function BillingLogsPanel() {
     {
       title: '渠道',
       key: 'channel',
-      width: 162,
+      width: 148,
       render: (_, row) => {
         const ch = resolveBillingChannel(row);
         if (!ch.displayName) {
@@ -591,7 +612,7 @@ export function BillingLogsPanel() {
     {
       title: '模型',
       dataIndex: 'model',
-      width: 196,
+      width: 192,
       render: (_, row) => {
         const modalityLabel = resolveModalityLabel(row.modality);
         return (
@@ -629,13 +650,13 @@ export function BillingLogsPanel() {
     {
       title: '用量明细',
       key: 'usageDetail',
-      width: 178,
+      width: 186,
       render: (_, row) => formatUsageDetail(row, token.colorWarningText),
     },
     {
       title: '状态',
       dataIndex: 'status',
-      width: 224,
+      width: 196,
       render: (value: string, row) => {
         const state = billingStatusMeta[value];
         const ch = resolveBillingChannel(row);
@@ -731,11 +752,11 @@ export function BillingLogsPanel() {
     },
     {
       title: '积分',
-      width: 118,
+      width: 114,
       align: 'right',
       render: (_, row) => {
         const displayPoints =
-          row.status === 'reserved'
+          row.status === 'reserved' || row.status === 'running'
             ? (row.reservedPoints ?? row.points)
             : row.points;
         const numPoints = Number(displayPoints || 0);
@@ -767,7 +788,10 @@ export function BillingLogsPanel() {
             gap={2}
             style={{ fontVariantNumeric: 'tabular-nums' }}
           >
-            <Text strong={numPoints > 0} type={numPoints === 0 ? 'secondary' : undefined}>
+            <Text
+              strong={numPoints > 0}
+              type={numPoints === 0 ? 'secondary' : undefined}
+            >
               {formatPointsValue(displayPoints)}
             </Text>
             {basis}
@@ -905,16 +929,16 @@ export function BillingLogsPanel() {
           />
           <Select
             allowClear
-            showSearch
+            showSearch={{
+              filterOption: (input, option) =>
+                String(option?.searchLabel || '')
+                  .toLowerCase()
+                  .includes(input.trim().toLowerCase()),
+            }}
             aria-label="调用渠道"
             placeholder="全部渠道"
             style={{ width: 168 }}
             value={channelId}
-            filterOption={(input, option) =>
-              String(option?.searchLabel || '')
-                .toLowerCase()
-                .includes(input.trim().toLowerCase())
-            }
             onChange={(value) => {
               setChannelId(value);
               setPage(1);
@@ -944,7 +968,6 @@ export function BillingLogsPanel() {
             value={modelInput}
             onChange={(e) => {
               setModelInput(e.target.value);
-              setPage(1);
             }}
           />
           <Input
@@ -955,7 +978,6 @@ export function BillingLogsPanel() {
             value={userInput}
             onChange={(e) => {
               setUserInput(e.target.value);
-              setPage(1);
             }}
           />
           <DatePicker.RangePicker
@@ -995,6 +1017,7 @@ export function BillingLogsPanel() {
       <Table<BillingLogRow>
         rowKey="id"
         size="middle"
+        tableLayout="fixed"
         loading={query.isLoading}
         dataSource={logs}
         locale={{
@@ -1019,7 +1042,7 @@ export function BillingLogsPanel() {
             setPageSize(size);
           },
         }}
-        scroll={{ x: hasReconcileRows ? 1200 : 1110 }}
+        scroll={{ x: hasReconcileRows ? 1296 : 1200 }}
         columns={columns}
       />
       {target && (

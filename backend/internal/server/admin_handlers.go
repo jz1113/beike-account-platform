@@ -157,6 +157,8 @@ type Server struct {
 	jdPrewarmHighCh       chan jdProxyPrewarmReq
 	jdPrewarmLowCh        chan jdProxyPrewarmReq
 	jdPrewarmOnce         sync.Once
+	lifecycleMu           sync.RWMutex
+	lifecycleCtx          context.Context
 	jdAutoProduceActive        atomic.Bool
 	jdAutoProduceMu            sync.Mutex
 	jdAutoProduceGraphicCtx    context.Context
@@ -193,6 +195,38 @@ func New(st *store.Store, jwtSecret, staticDir string) *Server {
 	}
 	aigateway.SetObjectOutputUploader(srv.uploadAiGatewayOutputToObjectStore)
 	return srv
+}
+
+func (s *Server) setLifecycleContext(ctx context.Context) {
+	if s == nil || ctx == nil {
+		return
+	}
+	s.lifecycleMu.Lock()
+	s.lifecycleCtx = ctx
+	s.lifecycleMu.Unlock()
+}
+
+func (s *Server) setLifecycleContextIfEmpty(ctx context.Context) {
+	if s == nil || ctx == nil {
+		return
+	}
+	s.lifecycleMu.Lock()
+	if s.lifecycleCtx == nil {
+		s.lifecycleCtx = ctx
+	}
+	s.lifecycleMu.Unlock()
+}
+
+func (s *Server) baseLifecycleContext() context.Context {
+	if s != nil {
+		s.lifecycleMu.RLock()
+		ctx := s.lifecycleCtx
+		s.lifecycleMu.RUnlock()
+		if ctx != nil {
+			return ctx
+		}
+	}
+	return context.Background()
 }
 
 type apiReply struct {

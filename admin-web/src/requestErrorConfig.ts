@@ -7,6 +7,22 @@ import { clearWorkspaceTabsStorage } from '@/utils/workspaceTabStorage';
 
 export const TOKEN_STORAGE_KEY = 'meituan_novel_auth_token';
 
+const SENSITIVE_LOCAL_STORAGE_KEYS = [
+  'storage_secret_access_key',
+  'wanbang_api_secret',
+] as const;
+
+export function clearSensitiveLocalStorage(): void {
+  if (typeof window === 'undefined') return;
+  for (const key of SENSITIVE_LOCAL_STORAGE_KEYS) {
+    try {
+      window.localStorage.removeItem(key);
+    } catch {
+      /* 忽略浏览器隐私模式或受限存储环境 */
+    }
+  }
+}
+
 export function getAuthToken(): string {
   for (const name of ['localStorage', 'sessionStorage'] as const) {
     try {
@@ -20,6 +36,9 @@ export function getAuthToken(): string {
 }
 
 export function setAuthToken(token: string, persist = true): void {
+  if (token) {
+    sessionExpiring = false;
+  }
   const target = persist ? 'localStorage' : 'sessionStorage';
   for (const name of ['localStorage', 'sessionStorage'] as const) {
     try {
@@ -33,6 +52,7 @@ export function setAuthToken(token: string, persist = true): void {
 }
 
 let registeredAuthCleaner: (() => void) | null = null;
+let sessionExpiring = false;
 
 const LEGACY_MANAGE_PREFIXES = [
   '/dashboard',
@@ -122,7 +142,10 @@ export function registerAuthExpiredCleaner(cleaner: () => void): () => void {
 }
 
 export function expireManageSession(): void {
+  if (sessionExpiring) return;
+  sessionExpiring = true;
   setAuthToken('');
+  clearSensitiveLocalStorage();
   clearUnifiedSessionSnapshot();
   Modal.destroyAll();
   clearWorkspaceTabsStorage();

@@ -609,7 +609,7 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 				PrimaryHex:  primaryHex,
 				ColorBucket: colorBucket,
 			},
-			Version:          "4.2.0",
+			Version:          "4.2.1",
 			Mode:             runMode,
 			EnvMode:          effEnvMode,
 			BodyZone:         bodyZone,
@@ -772,7 +772,7 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 				PrimaryHex:  primaryHex,
 				ColorBucket: colorBucket,
 			},
-			Version:           firstNonEmptySkillText(strings.TrimSpace(out.Version), "4.2.0"),
+			Version:           firstNonEmptySkillText(strings.TrimSpace(out.Version), "4.2.1"),
 			Mode:              runMode,
 			EnvMode:           firstNonEmptySkillText(strings.TrimSpace(out.EnvMode), effEnvMode),
 			BodyZone:          firstNonEmptySkillText(strings.TrimSpace(out.BodyZone), bodyZone),
@@ -797,7 +797,7 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 	}
 	version := strings.TrimSpace(out.Version)
 	if version == "" {
-		version = "4.2.0"
+		version = "4.2.1"
 	}
 
 	// 读取编排器测色结果（若 Go 已采集 mvRaw 也可协同保持一致）
@@ -1693,7 +1693,7 @@ func (s *Server) BuildJdSkuPostPreviewPayload(ctx context.Context, sku model.JdS
 			}
 			return "OK"
 		}(),
-		"version":              firstNonEmptySkillText(res.Version, "4.2.0"),
+		"version":              firstNonEmptySkillText(res.Version, "4.2.1"),
 		"skuId":                sku.ID,
 		"multiviewUrl":         mv.URL,
 		"multiview_url":        mv.URL,

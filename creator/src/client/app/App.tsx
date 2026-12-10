@@ -12,9 +12,9 @@ import {
   lazyWithRetry,
   legalDocFromPathname,
   normalizePathname,
+  resolveLegacyAdminManageHref,
 } from '@client/app/routes';
 import { CreatorWorkspaceApp } from "./CreatorWorkspaceApp";
-import { openAccountCenterModal } from './WorkspaceTopBar';
 
 const PortalLandingView = lazyWithRetry(() => import('@client/features/auth/components/PortalLandingView'));
 const AuthDialog = lazyWithRetry(() => import('@client/features/auth/components/AuthDialog'));
@@ -25,30 +25,13 @@ function isAdminPathname(): boolean {
   return window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/');
 }
 
-function legacyAdminManagePath(pathname: string): string {
-  switch (pathname.split('/')[2] || '') {
-    case '':
-    case 'overview':
-    case 'channels':
-      return '/ai/channels';
-    case 'plaza':
-      return '/ai/models';
-    case 'keys':
-      return '/ai/keys';
-    case 'logs':
-      return '/ai/billing-logs';
-    default:
-      return pathname;
-  }
-}
-
 /** 一体化融合部署下，访问旧 /admin* 路径时统一跳转至管理中台 /manage/*，已永久退役旧独立管理端壳页。 */
 function AdminRouteShell() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const manageOrigin = resolveAigcManageBaseUrl();
     const { pathname, search, hash } = window.location;
-    const href = canonicalManageHref(legacyAdminManagePath(pathname) + search + hash);
+    const href = resolveLegacyAdminManageHref(pathname, search, hash);
     window.location.replace(`${manageOrigin}/manage${href}`);
   }, []);
 
@@ -177,7 +160,6 @@ function PublicAppShell() {
   const pendingManageRedirectRef = useRef<string | null>(
     typeof window !== 'undefined' ? readSafeManageRedirect(window.location.search, true) : null,
   );
-  const mustChangePwdHandledRef = useRef(false);
   const pendingWorkspaceUrlRef = useRef<string | null>(
     typeof window !== 'undefined' && isWorkspacePathname(window.location.pathname)
       ? `${window.location.pathname}${window.location.search}${window.location.hash}`
@@ -243,10 +225,6 @@ function PublicAppShell() {
     if (!authSession.ready || !authSession.authenticated || typeof window === 'undefined') return;
     if (!portalRoute && redirectUserAfterAuth(authSession.user, authSession.yuntuDisabled)) {
       return;
-    }
-    if (authSession.user?.mustChangePwd && !mustChangePwdHandledRef.current && !portalRoute) {
-      mustChangePwdHandledRef.current = true;
-      openAccountCenterModal('security');
     }
     if (portalRoute) return;
     const currentPath = normalizePathname(window.location.pathname);

@@ -278,6 +278,16 @@ func verifyChannelBindingsBatch(ctx context.Context, store relayStore, cfg confi
 		}
 		wg.Wait()
 	}
+	if gateway.IsQianwenCreateBase(baseURL) && passed > 0 {
+		cacheKey := "qianwen_create|" + gateway.DashScopeRoot(baseURL)
+		if entry, ok := catalogs[cacheKey]; ok && entry.qianwenBalance != nil {
+			if saved, sErr := store.channelBalanceSettings(ctx, channelID); sErr == nil {
+				if mode := normalizeBalanceQueryMode(saved.mode); mode != "none" && mode != "usage_only" {
+					_ = saveQianwenCreateBalance(ctx, store, channelID, *entry.qianwenBalance)
+				}
+			}
+		}
+	}
 	return checked, passed, results, nil
 }
 

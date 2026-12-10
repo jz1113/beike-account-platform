@@ -97,6 +97,9 @@ func SubmitVideoGeneration(ctx context.Context, st *store.Store, req VideoInvoke
 	if modelMeta != nil && !modelMeta.PEEnabled {
 		peEnabled = false
 	}
+	if req.StrictSelfHost {
+		peEnabled = false
+	}
 	finalPrompt, peMode := EnhanceMediaPromptWithContext(ctx, sites, "video", canonical, req.Prompt, ratio, duration, peEnabled, rctx)
 
 	scopeType := req.ScopeType

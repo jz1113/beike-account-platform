@@ -66,7 +66,7 @@ else:
     lines.append(f"    Port {new_port}")
     for idf in id_files:
         lines.append(f"    IdentityFile {idf}")
-    lines.extend(["    IdentitiesOnly yes", "    StrictHostKeyChecking no", "    UserKnownHostsFile /dev/null", ""])
+    lines.extend(["    IdentitiesOnly yes", "    StrictHostKeyChecking accept-new", ""])
     new_txt = txt.rstrip() + "\n" + "\n".join(lines)
 
 cfg_p.write_text(new_txt, encoding="utf-8")
@@ -121,8 +121,12 @@ PY
         if [[ -z "$(ls -A /root/autodl-tmp 2>/dev/null || true)" ]]; then
           rmdir /root/autodl-tmp
         else
-          cp -rn /root/autodl-tmp/. "${target_data}/" 2>/dev/null || true
-          rm -rf /root/autodl-tmp
+          if cp -rn /root/autodl-tmp/. "${target_data}/"; then
+            rm -rf /root/autodl-tmp
+          else
+            echo "[ERR] 迁移 /root/autodl-tmp 至 ${target_data} 失败，已保留原目录" >&2
+            exit 1
+          fi
         fi
       fi
       ln -sfn "${target_data}" /root/autodl-tmp

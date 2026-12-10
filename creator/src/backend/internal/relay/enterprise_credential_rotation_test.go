@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"beike.local/cloud/src/backend/internal/auth"
 	"beike.local/cloud/src/backend/internal/platform/database"
@@ -52,21 +53,30 @@ func TestSharedChannelSyncRetainsUnchangedHistoricalReference(t *testing.T) {
 		t.Fatalf("新引用应仅依赖新主密钥：%v", err)
 	}
 
-	// 写入新引用并清理孤儿凭据后，旧凭据文件应彻底物理删除
+	// 写入新引用并超过宽限期后，清理孤儿凭据应彻底物理删除旧凭据文件
 	if err := dbrelay.UpsertEnterpriseChannels(ctx, db, []dbrelay.SharedChannelRow{{
 		ID: id, Name: "测试渠道", Protocol: "openai", BaseURL: base, KeysRef: newRef, Enabled: true,
 	}}); err != nil {
 		t.Fatal(err)
 	}
+	oldPath := filepath.Join(cfg.DataDir(), "channel-secrets", strings.TrimPrefix(oldRef, "vault:v1:"))
+	pastGrace := time.Now().Add(-auth.DefaultChannelVaultPruneGrace - time.Minute)
+	if err := os.Chtimes(oldPath, pastGrace, pastGrace); err != nil {
+		t.Fatal(err)
+	}
 	if err := PruneUnreferencedChannelVault(ctx, db, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(cfg.DataDir(), "channel-secrets", strings.TrimPrefix(oldRef, "vault:v1:"))); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(oldPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("旧企业渠道凭据文件未被清理: %s", oldRef)
 	}
 
-	// 移除企业渠道后，RelayChannel 应删除该行并清理对应凭据文件
+	// 移除企业渠道后，RelayChannel 应删除该行并在宽限期外清理对应凭据文件
 	if err := dbrelay.UpsertEnterpriseChannels(ctx, db, nil); err != nil {
+		t.Fatal(err)
+	}
+	newPath := filepath.Join(cfg.DataDir(), "channel-secrets", strings.TrimPrefix(newRef, "vault:v1:"))
+	if err := os.Chtimes(newPath, pastGrace, pastGrace); err != nil {
 		t.Fatal(err)
 	}
 	if err := PruneUnreferencedChannelVault(ctx, db, cfg); err != nil {
@@ -76,7 +86,7 @@ func TestSharedChannelSyncRetainsUnchangedHistoricalReference(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM "RelayChannel" WHERE "id" = ?`, id).Scan(&remain); err != nil || remain != 0 {
 		t.Fatalf("已移除的企业渠道仍残留在 RelayChannel: remain=%d err=%v", remain, err)
 	}
-	if _, err := os.Stat(filepath.Join(cfg.DataDir(), "channel-secrets", strings.TrimPrefix(newRef, "vault:v1:"))); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(newPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("已移除企业渠道的凭据文件仍残留在磁盘: %s", newRef)
 	}
 }

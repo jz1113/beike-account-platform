@@ -281,3 +281,26 @@ func TestSandVideoProxyAllowsOnlyExactOutputHost(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyHTTPClientRejectsDisallowedRedirectHostAndHTTPInProduction(t *testing.T) {
+	cfg := config.Config{NodeEnv: "production", Root: repoRoot(t)}
+	client := proxyHTTPClient(cfg, &http.Client{})
+	via := []*http.Request{httptest.NewRequest(http.MethodGet, "https://cdn.sandai.cn/a.mp4", nil)}
+
+	for _, target := range []string{
+		"https://evil.example/secret.png",
+		"http://cdn.sandai.cn/a.mp4",
+		"https://127.0.0.1/a.png",
+		"https://user:pass@cdn.sandai.cn/a.mp4",
+	} {
+		next := httptest.NewRequest(http.MethodGet, target, nil)
+		if err := client.CheckRedirect(next, via); err == nil {
+			t.Fatalf("expected redirect to %s to be blocked in production", target)
+		}
+	}
+
+	allowedNext := httptest.NewRequest(http.MethodGet, "https://cdn.sandai.cn/other.mp4", nil)
+	if err := client.CheckRedirect(allowedNext, via); err != nil {
+		t.Fatalf("expected allowed HTTPS redirect to pass, got %v", err)
+	}
+}

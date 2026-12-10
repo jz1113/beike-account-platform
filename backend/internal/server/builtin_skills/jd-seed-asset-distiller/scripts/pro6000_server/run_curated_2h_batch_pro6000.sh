@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 一键启动 PRO 6000 v6.2.0 「边生成边回传」微批流水线：
-# 1) 同步最新服务端与 v6.2.0 清洗脚本并重启 :6006（5 路 DiT 流 + 原生 768x1024 + YOLO/BiRef 锁分离）
+# 一键启动云端 GPU v8.0 「边生成边回传」微批流水线：
+# 1) 同步最新服务端与清洗脚本并重启 :6006（<48GB 默认 Qwen-Image-2.1-Turbo 6步高画质 / >=48GB FLUX.2-klein-9B 多流）
 # 2) 通过 4 路并发 ssh tar 流将待产精品池原图与存量资产包传至云端 /root/autodl-tmp
-# 3) 云端按微批（默认 BATCH_SIZE_CATS=1 类目/批）连续执行 gen + analyze，每完成 1 批立即打不可变 snapshots/READY 标记，GPU 零停顿继续下一批
-# 4) 本机后台回传队列与云端 GPU 计算 100% 并行重叠：发现一批 READY 立即 4 路增量拉回新增/改动图 + 规则/*.json，本机渲染 PingFang SC 色卡、校验 validate-dynamic，可选自动归档已清洗类目
+# 3) 云端按微批（默认 BATCH_SIZE_CATS=1 类目/批）连续执行 gen（默认 SKIP_CLOUD_ANALYZE=1 留本机 MLX VLM），每完成 1 批立即打不可变 snapshots/READY 标记
+# 4) 本机后台回传队列与云端 GPU 计算并行重叠：发现 READY 立即增量拉回并归档；或通过 distiller_tool.py cloud-pull-close + local-finish 收口
 # 5) 全部批次完工且终验 PASS 后，支持 AUTO_SHUTDOWN_REMOTE=1 自动关停云端实例
 #
 # 用法：
 #   bash run_curated_2h_batch_pro6000.sh [可选新SSH端口号]
 # 可选环境变量：
 #   BATCH_SIZE_CATS=1        # 每批处理几个类目（默认 1，生成完一批立刻回传一批）
-#   TARGET_CATS_OVERRIDE=""  # 手动指定逗号分隔类目；留空则自动发现 在产类目 除冲锋衣裤外的待洗类目
-#   AUTO_ARCHIVE_CLEANED=0   # 设为 1 时，每批本机验收 PASS 后自动将对应类目移入 精品池/已经清洗/
+#   TARGET_CATS_OVERRIDE=""  # 手动指定逗号分隔类目；留空则自动发现待洗类目
+#   AUTO_ARCHIVE_CLEANED=0   # 设为 1 时，每批本机验收 PASS 后自动归档已清洗类目
 #   AUTO_SHUTDOWN_REMOTE=0   # 设为 1 时，全部验收 PASS 后自动关闭云端实例
-#   DETACH_REMOTE=0          # 设为 1 时，云端启动后立即退出，后续可用 pull_and_finalize_categories.sh 增量拉回
+#   DETACH_REMOTE=0          # 设为 1 时，云端启动后立即退出，后续用 distiller_tool.py cloud-pull-close 拉回收口
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILL_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -43,8 +43,8 @@ if [[ -z "${OUT_ROOT:-}" ]]; then
     OUT_ROOT="/Volumes/H/清洗完_成品资产库"
   fi
 fi
-if [[ -d "${OUT_ROOT}/动作/人物全身" || -d "${OUT_ROOT}/场景/室内" ]]; then
-  echo "[ERR] 目标输出目录 ${OUT_ROOT} 包含旧版 v7.1/v7.2 分池子目录，严禁与 v7.3 极简四件套混装！请指定新 OUT_ROOT（如 /Volumes/H/清洗完_成品资产库）或先运行 reorganize-pack 迁移。" >&2
+if [[ -d "${OUT_ROOT}/动作/人物全身" || -d "${OUT_ROOT}/场景/人物空间" || -d "${OUT_ROOT}/场景/室内" ]]; then
+  echo "[ERR] 目标输出目录 ${OUT_ROOT} 为分层主库目录，严禁直接作为极简分片输出目录！请指定独立分片目录（如 /Volumes/H/清洗完_成品资产库），完成后用 local-finish / merge-packs 合入主库。" >&2
   exit 1
 fi
 NEW_PORT="${1:-}"
@@ -825,14 +825,14 @@ UPLOAD_SCRIPT_EOF
 fi
 
 if [[ "${DETACH_REMOTE}" == "1" ]]; then
-  echo "[DETACH_REMOTE=1] 已完成上传并在云端 nohup 后台按批生成，后续可运行 pull_and_finalize_categories.sh 随时拉回。"
+  echo "[DETACH_REMOTE=1] 已完成上传并在云端 nohup 后台按批生成，后续可运行 distiller_tool.py cloud-pull-close 随时拉回收口。"
   exit 0
 fi
 
 echo "=== [4/5] 启动本机后台流式增量回传监听（与云端 GPU 下一批生成 100% 并行重叠；输入原目录绝对只读） ==="
 
 python3 - "${OUT_ROOT}" "${POOL_ROOT}" "${POOL_CORE}" "${SKILL_SCRIPTS_DIR}" "${AUTO_ARCHIVE_CLEANED}" "${SSH_HOST}" "${SSH_CONFIG_FILE}" "${CLEAN_REMOTE_AFTER_PULL}" "${PULL_STREAMS}" "${USE_TOS_RELAY}" "${SSH_CTL_PATH}" "${LIVE_SYNC_INTERVAL_SEC}" "${SCAN_PRESET}" <<'STREAM_PULL_PY'
-import json, os, random, shutil, subprocess, sys, tarfile, threading, time
+import json, os, random, shlex, shutil, subprocess, sys, tarfile, threading, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -1016,8 +1016,34 @@ def _probe_batch_bundle(b_remote: str) -> dict:
         "if not dp.startswith(b+'/files') and os.path.relpath(os.path.join(dp,fn), b) not in ('READY','meta.json','delta_files.txt')}); "
         "print(json.dumps({'meta':meta,'delta_files':df,'has_files':has_files,'rule_rels':rules}, ensure_ascii=False))"
     )
-    raw = run_ssh(f"/root/miniconda3/bin/python3 -c {json.dumps(py_probe)}")
+    raw = run_ssh(f"/root/miniconda3/bin/python3 -c {shlex.quote(py_probe)}")
     return json.loads(raw)
+
+def _safe_extract_tar(tf: tarfile.TarFile, dest: Path) -> None:
+    dest_resolved = dest.resolve()
+    members = tf.getmembers()
+    for member in members:
+        m_name = member.name
+        if not m_name or m_name.startswith(("/", "\\")):
+            raise ValueError(f"Unsafe tar member path (absolute): {m_name!r}")
+        if ".." in Path(m_name).parts:
+            raise ValueError(f"Unsafe tar member path (traversal): {m_name!r}")
+        if member.isdev() or member.ischr() or member.isblk() or member.isfifo():
+            raise ValueError(f"Unsafe tar member type (device/fifo): {m_name!r}")
+        target_path = (dest_resolved / m_name).resolve()
+        if target_path != dest_resolved and not target_path.is_relative_to(dest_resolved):
+            raise ValueError(f"Tar member escapes destination: {m_name!r}")
+        if member.issym() or member.islnk():
+            link_raw = member.linkname or ""
+            if not link_raw or link_raw.startswith(("/", "\\")):
+                raise ValueError(f"Unsafe tar link (absolute): {m_name!r} -> {link_raw!r}")
+            link_target = ((target_path.parent / link_raw) if member.issym() else (dest_resolved / link_raw)).resolve()
+            if link_target != dest_resolved and not link_target.is_relative_to(dest_resolved):
+                raise ValueError(f"Unsafe tar link escapes destination: {m_name!r} -> {link_raw!r}")
+    if sys.version_info >= (3, 12):
+        tf.extractall(dest_resolved, members=members, filter="data")
+    else:
+        tf.extractall(dest_resolved, members=members)
 
 def _try_pull_via_tos(b_name: str, img_remote_base: str, delta_files: list[str], b_remote: str, rule_rels: list[str], stage_dir: Path) -> bool:
     if tos_cfg is None or tos_fast_relay is None:
@@ -1052,12 +1078,12 @@ with urllib.request.urlopen(req, timeout=180) as resp:
 print(f'TOS_PUT_OK {{len(data)}}')
 """
         subprocess.run(
-            _ssh_ctl_prefix(30) + ["/root/miniconda3/bin/python3 -c " + json.dumps(upload_py)],
+            _ssh_ctl_prefix(30) + ["/root/miniconda3/bin/python3 -c " + shlex.quote(upload_py)],
             capture_output=True, text=True, check=True,
         )
         dl_bytes = tos_fast_relay.download_parallel_ranges(get_url, tar_path, workers=pull_streams, chunk_mb=4, timeout=180)
         with tarfile.open(tar_path, mode="r") as tf:
-            tf.extractall(stage_dir)
+            _safe_extract_tar(tf, stage_dir)
         tar_path.unlink(missing_ok=True)
         print(f"  [TOS_PULL_OK] {b_name} ({dl_bytes / (1024*1024):.1f} MB, {len(delta_files)} 图) in {time.time()-t0:.1f}s", flush=True)
         return True

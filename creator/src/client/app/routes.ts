@@ -1,5 +1,6 @@
 import { lazy, type ComponentType } from 'react';
 import { normalizeAppView, type AppView } from '@client/store/appView';
+import { canonicalManageHref } from '@shared/domain/shell/manageNavigation';
 
 /**
  * React.lazy 动态代码分割与自动容错重试机制
@@ -183,4 +184,30 @@ export function syncViewToHistory(view: AppView, extra?: Record<string, string>,
   const state = { ...history.state, beikeRoute: next };
   if (replace) history.replaceState(state, '', targetUrl);
   else history.pushState(state, '', targetUrl);
+}
+
+/** 将历史 /admin* 路径归一化为管理中台 /manage 下的规范相对地址（保留并正确合并查询参数与锚点）。 */
+export function resolveLegacyAdminManageHref(pathname: string, search = '', hash = ''): string {
+  const segment = pathname.split('/')[2] || '';
+  let mappedPath: string;
+  switch (segment) {
+    case '':
+    case 'overview':
+    case 'channels':
+      mappedPath = '/ai/channels';
+      break;
+    case 'plaza':
+      mappedPath = '/ai/models';
+      break;
+    case 'keys':
+      mappedPath = '/ai/keys';
+      break;
+    case 'logs':
+      mappedPath = '/ai/billing-logs';
+      break;
+    default:
+      mappedPath = pathname;
+      break;
+  }
+  return canonicalManageHref(`${mappedPath}${search}${hash}`);
 }

@@ -44,7 +44,6 @@ _SCRIPTS_DIR_HINT = Path(__file__).resolve().parents[1]
 if str(_SCRIPTS_DIR_HINT) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR_HINT))
 
-import gateway_client as mvt  # noqa: E402
 import v4_common  # noqa: E402
 from async_task_logger import AsyncTaskLogger  # noqa: E402
 from .schema_and_recipes import *  # noqa: F401,F403
@@ -579,7 +578,7 @@ def _normalize_wireframe_visual_style(
         ink_raw = np.maximum(np.maximum(0.0, bg_local - gray_f), np.maximum(0.0, 248.0 - gray_f))
         ink = _hysteresis_ink_recovery(gray_f, bg_local, strong_thresh=38.0, weak_thresh=14.0, iters=6)
     else:
-        ink = _hysteresis_ink_recovery(gray_f, bg_local, strong_thresh=18.0, weak_thresh=4.5, iters=6)
+        ink = _hysteresis_ink_recovery(gray_f, bg_local, strong_thresh=24.0, weak_thresh=10.0, iters=6)
 
     info: dict[str, Any] = {"was_dual_split": False, "rescaled": False, "stroke_boosted": False}
 
@@ -616,14 +615,37 @@ def _normalize_wireframe_visual_style(
         if len(fg_bot) == 0 or int(fg_bot[-1]) < int(th * 0.955):
             ink[-pad:, :] = 0.0
 
-    # 连续平滑抗锯齿映射到 #181818 (24) .. #FFFFFF (255)，严禁硬截断吃掉锯齿过渡
-    active = ink >= 12.0
+    # 孤立飞墨噪点剔除（与服务端 _postprocess_mannequin_png 保持一致，清除散落白底的小灰斑/脏点）
+    if bool((ink >= 12.0).any()):
+        try:
+            import cv2 as _cv2_wf  # type: ignore
+            n_cc, cc_labels, cc_stats, _ = _cv2_wf.connectedComponentsWithStats((ink >= 12.0).astype(np.uint8), connectivity=8)
+            if n_cc > 1:
+                min_px = 6 if tw <= 800 else 10
+                soft_px = 14 if tw <= 800 else 22
+                dirty_mask = np.zeros(ink.shape, dtype=bool)
+                for lb in range(1, n_cc):
+                    area = int(cc_stats[lb, _cv2_wf.CC_STAT_AREA])
+                    if area < min_px:
+                        dirty_mask |= (cc_labels == lb)
+                    elif area < soft_px:
+                        comp_m = cc_labels == lb
+                        if float(ink[comp_m].max()) < 92.0:
+                            dirty_mask |= comp_m
+                if bool(dirty_mask.any()):
+                    ink[dirty_mask] = 0.0
+        except Exception:
+            pass
+
+    # 连续平滑抗锯齿映射到 #181818 (24) .. #FFFFFF (255)，软底噪扣减消除浅灰毛刺
+    active = ink >= 16.0
     if int(active.sum()) >= 80:
         p90 = float(np.percentile(ink[active], 90))
-        scale_ref = max(68.0, min(220.0, p90))
+        scale_ref = max(72.0, min(220.0, p90))
     else:
-        scale_ref = 140.0
-    alpha = np.clip(ink / scale_ref, 0.0, 1.0) ** 0.82
+        scale_ref = 145.0
+    ink_eff = np.maximum(0.0, ink - 6.0)
+    alpha = np.clip(ink_eff / max(60.0, scale_ref - 6.0), 0.0, 1.0) ** 0.92
     out_l = np.clip(np.round(255.0 - alpha * (255.0 - 24.0)), 24.0, 255.0).astype(np.uint8)
     return v4_common._encode_wireframe_jpeg(out_l, quality=quality), info
 
@@ -2721,11 +2743,18 @@ def distill_dynamic_poses(
                         attempt_prompt = prompt_en + fix_suffix
                         attempt_co_prompt = (co_prompt_base + fix_suffix) if co_prompt_base else ""
                         try:
+                            # 默认提升至 1024x1344 原生高清线稿渲染（避免 768x1024 全身远景五指/细线被压断）；可用 FAST_VISION_POSE_RES=768x1024 回退
+                            _pose_res_raw = os.environ.get("FAST_VISION_POSE_RES", "1024x1344").strip().lower()
+                            try:
+                                _pw_s, _ph_s = _pose_res_raw.split("x", 1)
+                                _pose_w, _pose_h = int(_pw_s), int(_ph_s)
+                            except Exception:
+                                _pose_w, _pose_h = 1024, 1344
                             cand, last_engine = edit_pool.edit(
                                 attempt_prompt,
                                 ref_list,
-                                width=(768 if (fast_vision_only or not is_obj) else 1536),
-                                height=(1024 if (fast_vision_only or not is_obj) else 2048),
+                                width=(_pose_w if (fast_vision_only or not is_obj) else 1536),
+                                height=(_pose_h if (fast_vision_only or not is_obj) else 2048),
                                 seed=base_seed + attempt,
                                 min_generation_area=1024,
                                 bridge_mode=("obj_blueprint" if is_obj else "pose_mannequin"),
@@ -2934,8 +2963,8 @@ def _repair_existing_pack_broken_poses(
                 cand, _ = edit_pool.edit(
                     repair_prompt,
                     [fp],
-                    width=768,
-                    height=1024,
+                    width=1024,
+                    height=1344,
                     seed=base_seed + attempt,
                     min_generation_area=1024,
                     bridge_mode="pose_mannequin",

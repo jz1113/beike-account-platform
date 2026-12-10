@@ -37,7 +37,7 @@ def target_alive(target_id: int, is_pgid: bool) -> bool:
         return False
     except PermissionError:
         return _has_live_non_zombie(target_id, is_pgid)
-    return True if is_pgid else _has_live_non_zombie(target_id, False)
+    return _has_live_non_zombie(target_id, is_pgid)
 
 
 def send_signal(target_id: int, is_pgid: bool, sig: int) -> None:

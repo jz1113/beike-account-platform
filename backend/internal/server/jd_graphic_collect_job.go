@@ -45,8 +45,9 @@ var (
 )
 
 var jdVerifyImageClient = &http.Client{
-	Timeout:   8 * time.Second,
-	Transport: newJdHTTPTransport(),
+	Timeout:       8 * time.Second,
+	Transport:     jdDefaultImageHTTPTransport,
+	CheckRedirect: jdSafeImageCheckRedirect,
 }
 
 // jdGlobalImageVerifySem 控制高并发采集时对京东图片 CDN 的全局并发连接数，避免瞬时拥塞。

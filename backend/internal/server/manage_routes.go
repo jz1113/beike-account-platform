@@ -201,7 +201,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/jd/{bizType}/export-selected.zip", jdAll(s.handleJdExportSelectedZip))
 	mux.HandleFunc("POST /api/jd/{bizType}/export-selected.zip", jdAll(s.handleJdExportSelectedZip))
 	mux.HandleFunc("GET /api/jd/files/{id}/{name...}", s.requireAuth(s.handleServeJdMediaFile))
-	mux.HandleFunc("GET /api/jd/proxy-image", s.requireAuth(s.handleJdProxyImage))
+	mux.HandleFunc("GET /api/jd/proxy-image", s.requireAnyJdBiz(s.handleJdProxyImage))
 
 	// 5B-1. 京东图文 SKU 商品采集池、画廊聚合与 AI 协同接口（严格按 jd_graphic 隔离）
 	jdGraphicAll := s.requireBiz("jd_graphic", "biz_lead", "biz_auditor", "biz_uploader")

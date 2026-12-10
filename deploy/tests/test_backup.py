@@ -117,3 +117,73 @@ class SnapshotTest(unittest.TestCase):
         res = self.backup()
         self.assertNotEqual(res.returncode, 0)
         self.assertEqual(self.snapshots(), healthy)
+
+    def test_tar_add_live_dir_tolerates_vanishing_files(self):
+        import tarfile
+        from unittest import mock
+
+        if str(DEPLOY) not in sys.path:
+            sys.path.insert(0, str(DEPLOY))
+        import backup
+
+        live_dir = self.root / "live_uploads"
+        live_dir.mkdir()
+        keep_file = live_dir / "keep.txt"
+        vanish_file = live_dir / "vanish.tmp"
+        keep_file.write_text("ok", encoding="utf-8")
+        vanish_file.write_text("gone", encoding="utf-8")
+
+        tar_path = self.root / "live.tar.gz"
+        orig_add = tarfile.TarFile.add
+
+        def flaky_add(tar_self, name, arcname=None, recursive=True, *args, **kwargs):
+            if Path(name).name == "vanish.tmp":
+                raise FileNotFoundError(name)
+            return orig_add(tar_self, name, arcname=arcname, recursive=recursive, *args, **kwargs)
+
+        with mock.patch.object(tarfile.TarFile, "add", new=flaky_add):
+            with tarfile.open(tar_path, "w:gz") as tar:
+                backup.tar_add_live_dir(tar, live_dir, "uploads")
+
+        with tarfile.open(tar_path, "r:gz") as tar:
+            names = tar.getnames()
+        self.assertIn("uploads/keep.txt", names)
+        self.assertNotIn("uploads/vanish.tmp", names)
+
+    def test_yuntu_created_mid_backup_does_not_fail_toctou_validation(self):
+        import argparse
+        from unittest import mock
+
+        if str(DEPLOY) not in sys.path:
+            sys.path.insert(0, str(DEPLOY))
+        import backup
+
+        yuntu_path = self.data / "yuntu" / "yuntu.db"
+        yuntu_path.unlink()
+        self.output.mkdir(parents=True, exist_ok=True)
+        (self.data / "uploads").mkdir(parents=True, exist_ok=True)
+        (self.data / "uploads" / "a.txt").write_text("hi", encoding="utf-8")
+
+        orig_tar_add = backup.tar_add_live_dir
+
+        def create_yuntu_during_tar(tar, directory, arcname):
+            if arcname == "uploads" and not yuntu_path.exists():
+                with sqlite3.connect(yuntu_path) as conn:
+                    conn.execute("CREATE TABLE late_table(id)")
+            return orig_tar_add(tar, directory, arcname)
+
+        args = argparse.Namespace(
+            pg_url="",
+            db=str(self.data / "novel.db"),
+            uploads="",
+            novels="",
+            imports="",
+            keep_count=1,
+            force_rotate=False,
+            _db_explicit=False,
+        )
+        with mock.patch.dict(os.environ, {"BEIKE_DATA_DIR": str(self.data)}, clear=False), \
+             mock.patch.object(backup, "tar_add_live_dir", side_effect=create_yuntu_during_tar):
+            rc = backup.create_snapshot(args, self.data, self.output)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(self.snapshots()), 1)

@@ -1059,7 +1059,7 @@ def call_5090_edit(
     max_retries: int = 4,
     extra_fields: dict[str, str] | None = None,
 ) -> bytes:
-    """调用远端 5090 MiniMax-H3-Image 或兼容本地桥 /edit（multipart/form-data）。"""
+    """调用远端 GPU fast_vision_server 或兼容本地桥 /edit（multipart/form-data）。"""
     url = f"{h3_url.rstrip('/')}/edit"
     fields = {
         "prompt": prompt,

@@ -109,6 +109,10 @@ func dashscopeVideoRoute(base, protocol string) bool {
 
 // RouteWanEndpoints chooses the native DashScope or compatible gateway URLs.
 func RouteWanEndpoints(base, protocol string) (submit, query []string) {
+	if IsQianwenCreateBase(base) {
+		root := DashScopeRoot(base)
+		return []string{root + QianwenCreateTaskPath}, []string{root + QianwenCreateQueryPath}
+	}
 	const submitPath = "/api/v1/services/aigc/video-generation/video-synthesis"
 	const queryPath = "/api/v1/tasks/{taskId}"
 	if dashscopeVideoRoute(base, protocol) {

@@ -718,6 +718,17 @@ func TestSelfHostDualPortAndSSRFValidation(t *testing.T) {
 		t.Fatalf("显式 QWEN_IMAGE_SELFHOST_URL 应路由到 :16007，实际=%q", got)
 	}
 
+	// 1.5 显式配置的 AutoDL 公网域名不应被任何全局/模型环境变量劫持
+	explicitAutoDL := "https://u1315441-newgpu.bjb3.seetacloud.com:8443"
+	t.Setenv("CLOUD_BASE_URL", "https://u1315441-oldgpu.westb.seetacloud.com:8443")
+	t.Setenv("CLOUD_GPU_BASE_URL", "https://u1315441-oldgpu.westb.seetacloud.com:8443")
+	t.Setenv("MINIMAX_H3_SELFHOST_URL", "https://u1315441-oldgpu.westb.seetacloud.com:8443")
+	for _, m := range []string{"minimax-h3-image", "moss-image-sft", "qwen-image-2.1-turbo", "flux.2-klein-4b"} {
+		if got := resolveEffectiveSelfHostRoot(explicitAutoDL, m); got != explicitAutoDL {
+			t.Fatalf("显式 AutoDL 域名(%s)不应被环境变量覆盖，实际=%q", m, got)
+		}
+	}
+
 	// 2. loadH3RefImageBytes SSRF 校验阻断内网/元数据/回环 URL
 	for _, bad := range []string{
 		"http://169.254.169.254/latest/meta-data/",

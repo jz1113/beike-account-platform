@@ -117,6 +117,7 @@ class LauncherLifecycleTest(unittest.TestCase):
 
     def test_missing_pid_recovers_repo_port_listener(self):
         server_code = (
+            "# novel-server\n"
             "import socket, time\n"
             "s = socket.socket()\n"
             "s.bind(('127.0.0.1', 0))\n"
@@ -135,3 +136,90 @@ class LauncherLifecycleTest(unittest.TestCase):
         proc.wait(timeout=3)
         with socket.socket() as probe:
             self.assertNotEqual(probe.connect_ex(("127.0.0.1", port)), 0)
+
+    def test_unrelated_port_listener_without_marker_is_not_killed(self):
+        server_code = (
+            "import socket, time\n"
+            "s = socket.socket()\n"
+            "s.bind(('127.0.0.1', 0))\n"
+            "s.listen(1)\n"
+            "print(s.getsockname()[1], flush=True)\n"
+            "time.sleep(30)\n"
+        )
+        proc = self._spawn_session([sys.executable, "-c", server_code], cwd=self.backend_dir)
+        port_line = proc.stdout.readline().strip()
+        self.assertTrue(port_line.isdigit(), f"未获取到测试监听端口: {port_line!r}")
+        port = int(port_line)
+
+        with mock.patch.dict(launcher_state.PORTS, {"backend": port}):
+            self.assertEqual(launcher_state.repo_port_targets("backend"), [])
+            self.assertTrue(stop.stop_target("backend", "统一后端"))
+
+        self.assertIsNone(proc.poll())
+        with socket.socket() as probe:
+            self.assertEqual(probe.connect_ex(("127.0.0.1", port)), 0)
+
+    def test_repo_port_targets_does_not_mark_unrelated_group_leader_as_pgid(self):
+        fake_lsof = mock.Mock(stdout="4200\n")
+        with mock.patch.object(launcher_state.shutil, "which", return_value="/usr/sbin/lsof"), \
+             mock.patch.object(launcher_state.subprocess, "run", return_value=fake_lsof), \
+             mock.patch.object(launcher_state, "process_cwd", return_value=self.backend_dir), \
+             mock.patch.object(launcher_state.os, "getpgid", return_value=4100), \
+             mock.patch.object(launcher_state.os, "getpgrp", return_value=9999), \
+             mock.patch.object(
+                 launcher_state,
+                 "process_field",
+                 side_effect=lambda pid, field, locale="C": (
+                     "/repo/backend/bin/novel-server" if pid == 4200 else "/bin/zsh"
+                 ),
+             ):
+            self.assertEqual(launcher_state.repo_port_targets("backend"), [(4200, False)])
+
+    def test_reused_pid_with_mismatched_started_returns_false_without_fuzzy_fallback(self):
+        with mock.patch.object(launcher_state.os, "getpgid", return_value=5000), \
+             mock.patch.object(launcher_state, "process_field", return_value="Tue Dec  1 12:00:00 2026"), \
+             mock.patch.object(launcher_state, "matches_cwd_and_command", return_value=True) as fuzzy:
+            self.assertFalse(
+                launcher_state.process_matches("backend", 5000, "Mon Jan  1 00:00:00 2020")
+            )
+            fuzzy.assert_not_called()
+
+    def test_target_alive_treats_zombie_process_group_as_not_alive(self):
+        proc = subprocess.Popen(["/bin/sh", "-c", "exit 0"], start_new_session=True)
+        try:
+            time.sleep(0.15)
+            self.assertFalse(stop.target_alive(proc.pid, True))
+        finally:
+            proc.wait(timeout=3)
+
+    def test_start_stops_unhealthy_backend_and_creator_before_relaunch(self):
+        import start  # noqa: E402
+
+        creator_dir = self.root / "creator"
+        creator_dir.mkdir(parents=True)
+        (creator_dir / "go.mod").write_text("module test\n", encoding="utf-8")
+        backend_bin = self.backend_dir / "bin" / "novel-server"
+        backend_bin.parent.mkdir(parents=True)
+        backend_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+
+        api_calls = iter([False, True])
+        web_calls = iter([False, True])
+        creator_calls = iter([False, True])
+
+        with mock.patch.object(start, "ROOT", self.root), \
+             mock.patch.object(start, "RUNTIME", self.runtime), \
+             mock.patch.object(start, "BACKEND_DIR", self.backend_dir), \
+             mock.patch.object(start, "BACKEND_BIN", backend_bin), \
+             mock.patch.object(start, "ADMIN_WEB_DIR", self.root / "admin-web"), \
+             mock.patch.object(start, "CREATOR_DIR", creator_dir), \
+             mock.patch.object(start, "api_alive", side_effect=lambda: next(api_calls)), \
+             mock.patch.object(start, "web_alive", side_effect=lambda: next(web_calls)), \
+             mock.patch.object(start, "creator_alive", side_effect=lambda: next(creator_calls)), \
+             mock.patch.object(start.shutil, "which", side_effect=lambda name, path=None: None if name == "go" else "/usr/bin/npx"), \
+             mock.patch.object(start, "stop_target", return_value=True) as mock_stop, \
+             mock.patch.object(start, "clean_frontend_caches"), \
+             mock.patch.object(start, "launch_process", return_value=12345):
+            rc = start.main()
+        self.assertEqual(rc, 0)
+        stopped_names = [call.args[0] for call in mock_stop.call_args_list]
+        self.assertEqual(stopped_names, ["backend", "frontend", "creator"])

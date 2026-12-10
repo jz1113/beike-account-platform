@@ -174,6 +174,8 @@ function ensureShimmerKeyframes() {
 const JD_PRELOADED_MAX_SIZE = 512;
 // 浏览器同源 HTTP/1.1 最多 6 条并发连接：预加载上限压至 2，为屏幕可见 4 张成图留足直通通道
 const JD_PRELOAD_MAX_CONCURRENCY = 2;
+const JD_PRELOAD_TIMEOUT_MS = 15_000;
+const JD_PRELOAD_QUEUE_MAX_SIZE = 64;
 const jdPreloadedFullUrls = new Set<string>();
 const jdPreloadingFullUrls = new Set<string>();
 const jdPreloadQueue: string[] = [];
@@ -213,7 +215,17 @@ function drainJdPreloadQueue() {
     const img = new window.Image();
     img.decoding = 'async';
     img.fetchPriority = 'low';
+    let settled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
     const settle = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutId !== undefined) {
+        clearTimeout(timeoutId);
+        timeoutId = undefined;
+      }
+      img.onload = null;
+      img.onerror = null;
       jdPreloadingFullUrls.delete(nextUrl);
       jdPreloadInFlightCount = Math.max(0, jdPreloadInFlightCount - 1);
       if (ok) {
@@ -221,6 +233,10 @@ function drainJdPreloadQueue() {
       }
       drainJdPreloadQueue();
     };
+    timeoutId = setTimeout(() => {
+      img.src = '';
+      settle(false);
+    }, JD_PRELOAD_TIMEOUT_MS);
     img.onload = () => settle(true);
     img.onerror = () => settle(false);
     img.src = nextUrl;
@@ -261,6 +277,15 @@ export function preloadJdImageUrl(
       }
     }
     return;
+  }
+  if (jdPreloadQueue.length >= JD_PRELOAD_QUEUE_MAX_SIZE) {
+    if (priority === 'low') {
+      return;
+    }
+    const evicted = jdPreloadQueue.pop();
+    if (evicted) {
+      jdPreloadQueuedSet.delete(evicted);
+    }
   }
   jdPreloadQueuedSet.add(trimmed);
   if (priority === 'high') {
@@ -428,17 +453,53 @@ export function supportsJdThumbProxy(rawUrl?: string): boolean {
   }
 }
 
+function deriveDirectOriginFallbackUrl(
+  rawUrl: string,
+  fullSrc: string,
+): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || !fullSrc || trimmed === fullSrc) return '';
+  if (
+    !trimmed.startsWith('//') &&
+    !trimmed.startsWith('http://') &&
+    !trimmed.startsWith('https://')
+  ) {
+    return '';
+  }
+  const normalized = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
+  try {
+    const parsed = new URL(normalized);
+    // HTTPS 页面禁止直连 http:// 源站，防止 Mixed Content 拦截
+    if (
+      typeof window !== 'undefined' &&
+      window.location.protocol === 'https:' &&
+      parsed.protocol === 'http:'
+    ) {
+      return '';
+    }
+    const host = parsed.hostname.toLowerCase();
+    // 仅对无 CDN 火山 TOS 源站在主通道走服务端热缓存代理时，保留源站直连作为二级容灾兜底
+    if (host === 'volces.com' || host.endsWith('.volces.com')) {
+      return normalized !== fullSrc ? normalized : '';
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
 export function deriveJdGridImageUrls(rawUrl?: string): {
   thumbSrc: string;
   fullSrc: string;
   proxyFullSrc: string;
+  directFallbackSrc: string;
 } {
   const trimmed = (rawUrl || '').trim();
   if (!trimmed) {
-    return { thumbSrc: '', fullSrc: '', proxyFullSrc: '' };
+    return { thumbSrc: '', fullSrc: '', proxyFullSrc: '', directFallbackSrc: '' };
   }
   const fullSrc = buildJdImageUrl(trimmed);
-  // 仅当后端确实能生成更轻量的 s360x360 缩略图时才区分 thumbSrc，
+  // 仅当后端确实能生成更轻量的 s360x360 / 480px 缩略图时才区分 thumbSrc，
   // 其余地址直接复用 fullSrc，避免大图预览与列表网格重复拉取同一份原图。
   const thumbSrc = supportsJdThumbProxy(trimmed)
     ? buildJdImageUrl(trimmed, { thumb: true })
@@ -446,7 +507,8 @@ export function deriveJdGridImageUrls(rawUrl?: string): {
   const candidateProxy = buildJdImageUrl(trimmed, { forceProxy: true });
   const proxyFullSrc =
     candidateProxy && candidateProxy !== fullSrc ? candidateProxy : '';
-  return { thumbSrc, fullSrc, proxyFullSrc };
+  const directFallbackSrc = deriveDirectOriginFallbackUrl(trimmed, fullSrc);
+  return { thumbSrc, fullSrc, proxyFullSrc, directFallbackSrc };
 }
 
 /** 全站列表与卡片缩略图统一入口：命中 360buyimg s800x800 自动使用 thumb=1 轻量 WebP 通道并与详情页网格共享缓存 */
@@ -577,7 +639,7 @@ export const JdGridPreviewImage: React.FC<JdGridPreviewImageProps> = ({
     dispatch({ type: 'SYNC_URL', rawUrl });
   }, [rawUrl]);
 
-  const { thumbSrc, fullSrc, proxyFullSrc } = useMemo(
+  const { thumbSrc, fullSrc, proxyFullSrc, directFallbackSrc } = useMemo(
     () => deriveJdGridImageUrls(rawUrl),
     [rawUrl],
   );
@@ -627,11 +689,12 @@ export const JdGridPreviewImage: React.FC<JdGridPreviewImageProps> = ({
           }
           fullSrc={fullSrc}
           proxyFullSrc={proxyFullSrc}
+          directFallbackSrc={directFallbackSrc}
           thumbSrc={thumbSrc}
         />
       ),
     }),
-    [singlePreviewOpen, fullSrc, proxyFullSrc, thumbSrc],
+    [singlePreviewOpen, fullSrc, proxyFullSrc, directFallbackSrc, thumbSrc],
   );
 
   return (
@@ -767,14 +830,16 @@ interface JdPreviewStageImageProps {
   originalNode: React.ReactElement<React.ImgHTMLAttributes<HTMLImageElement>>;
   fullSrc: string;
   proxyFullSrc?: string;
+  directFallbackSrc?: string;
   thumbSrc: string;
 }
 
-/** 构造预览弹窗候选加载链路（去重）：直连原图 -> 服务端代理原图 -> 已缓存缩略图兜底 */
+/** 构造预览弹窗候选加载链路（去重）：主高清地址 -> 代理/源站互备高清地址 -> 已缓存缩略图兜底 */
 export function buildJdPreviewCandidateUrls(
   fullSrc: string,
   proxyFullSrc?: string,
   thumbSrc?: string,
+  directFallbackSrc?: string,
 ): string[] {
   const resolvedProxy = (() => {
     const explicit = (proxyFullSrc || '').trim();
@@ -794,6 +859,7 @@ export function buildJdPreviewCandidateUrls(
   };
   pushUnique(fullSrc);
   pushUnique(resolvedProxy);
+  pushUnique(directFallbackSrc);
   pushUnique(thumbSrc);
   return list;
 }
@@ -802,18 +868,26 @@ export function buildJdPreviewCandidateUrls(
  * 预览弹窗内的单图过渡舞台：
  * - 精准定位 `img[data-jd-preview-primary="true"]` 监听 load/error，避免误选中占位缩略图 <img>；
  * - 原图未下载完时先用已缓存的缩略图秒出占位 + 居中加载提示，原图就绪后无闪烁切入；
- * - 直连原图失败或超时时自动无缝降级到 `/api/jd/proxy-image` 服务端热缓存代理，仍失败则兜底展示已缓存缩略图，确保随时可放大缩放。
+ * - 无 CDN 的火山 TOS 源站优先经由 `/api/jd/proxy-image` 拉取 1920px 高清 WebP 并复用服务端热缓存，失败时自动降级源站直连及缩略图兜底；
+ * - 第三方 CDN 直连原图失败或超时时自动无缝降级到 `/api/jd/proxy-image` 服务端热缓存代理，仍失败则兜底展示已缓存缩略图，确保随时可放大缩放。
  */
 export const JdPreviewStageImage: React.FC<JdPreviewStageImageProps> = ({
   originalNode,
   fullSrc,
   proxyFullSrc,
+  directFallbackSrc,
   thumbSrc,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const candidates = useMemo(
-    () => buildJdPreviewCandidateUrls(fullSrc, proxyFullSrc, thumbSrc),
-    [fullSrc, proxyFullSrc, thumbSrc],
+    () =>
+      buildJdPreviewCandidateUrls(
+        fullSrc,
+        proxyFullSrc,
+        thumbSrc,
+        directFallbackSrc,
+      ),
+    [fullSrc, proxyFullSrc, thumbSrc, directFallbackSrc],
   );
   const resolvedProxyFullSrc = useMemo(() => {
     const explicit = (proxyFullSrc || '').trim();
@@ -1190,6 +1264,7 @@ export const JdImagePreviewGroup: React.FC<JdImagePreviewGroupProps> = ({
         const entry = validDerivedList[info.current];
         const fullSrc = entry?.fullSrc || info.image?.url || '';
         const proxyFullSrc = entry?.proxyFullSrc || '';
+        const directFallbackSrc = entry?.directFallbackSrc || '';
         const thumbSrc = entry?.thumbSrc || '';
         return (
           <JdPreviewStageImage
@@ -1201,6 +1276,7 @@ export const JdImagePreviewGroup: React.FC<JdImagePreviewGroupProps> = ({
             }
             fullSrc={fullSrc}
             proxyFullSrc={proxyFullSrc}
+            directFallbackSrc={directFallbackSrc}
             thumbSrc={thumbSrc}
           />
         );

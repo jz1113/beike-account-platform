@@ -16,6 +16,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.parse
 from pathlib import Path
 
 from verify_snapshot import cleanup_old_snapshots, sha256_file
@@ -56,10 +57,115 @@ def is_postgres_dsn(dsn: str) -> bool:
     raise ValueError("DATABASE_URL 应为 PostgreSQL URI 或 libpq 的 key=value 连接串")
 
 
-def run_pg_client(command: list[str], operation: str, timeout: int) -> subprocess.CompletedProcess:
+def _split_pg_uri_password(pg_url: str) -> tuple[str, str | None]:
+    parsed = urllib.parse.urlsplit(pg_url)
+    password: str | None = None
+    netloc = parsed.netloc
+    if "@" in netloc:
+        userinfo, hostport = netloc.rsplit("@", 1)
+        if ":" in userinfo:
+            user_part, raw_pw = userinfo.split(":", 1)
+            password = urllib.parse.unquote(raw_pw)
+            netloc = f"{user_part}@{hostport}" if user_part else hostport
+    query = parsed.query
+    if query:
+        pairs = urllib.parse.parse_qsl(query, keep_blank_values=True)
+        kept_pairs: list[tuple[str, str]] = []
+        removed_q_pw = False
+        for k, v in pairs:
+            if k == "password":
+                password = v
+                removed_q_pw = True
+            else:
+                kept_pairs.append((k, v))
+        if removed_q_pw:
+            query = urllib.parse.urlencode(kept_pairs)
+    if password is None:
+        return pg_url, None
+    clean_url = urllib.parse.urlunsplit((parsed.scheme, netloc, parsed.path, query, parsed.fragment))
+    return clean_url, password
+
+
+def _split_pg_conninfo_password(dsn: str) -> tuple[str, str | None]:
+    n = len(dsn)
+    i = 0
+    kept_segments: list[str] = []
+    password: str | None = None
+    while i < n:
+        while i < n and dsn[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        seg_start = i
+        key_start = i
+        while i < n and (dsn[i].isalnum() or dsn[i] == "_"):
+            i += 1
+        key = dsn[key_start:i]
+        while i < n and dsn[i].isspace():
+            i += 1
+        if not key or i >= n or dsn[i] != "=":
+            kept_segments.append(dsn[seg_start:])
+            break
+        i += 1
+        while i < n and dsn[i].isspace():
+            i += 1
+        val_chars: list[str] = []
+        if i < n and dsn[i] == "'":
+            i += 1
+            while i < n:
+                ch = dsn[i]
+                if ch == "\\" and i + 1 < n:
+                    val_chars.append(dsn[i + 1])
+                    i += 2
+                elif ch == "'":
+                    i += 1
+                    break
+                else:
+                    val_chars.append(ch)
+                    i += 1
+        else:
+            while i < n and not dsn[i].isspace():
+                ch = dsn[i]
+                if ch == "\\" and i + 1 < n:
+                    val_chars.append(dsn[i + 1])
+                    i += 2
+                else:
+                    val_chars.append(ch)
+                    i += 1
+        seg_end = i
+        if key == "password":
+            password = "".join(val_chars)
+        else:
+            kept_segments.append(dsn[seg_start:seg_end])
+    if password is None:
+        return dsn, None
+    return " ".join(kept_segments), password
+
+
+def split_postgres_dsn_password(pg_url: str) -> tuple[str, str | None]:
+    """从 PostgreSQL URI 或 libpq key=value 连接串中剥离密码，避免命令行参数暴露口令。"""
+    if pg_url.startswith(("postgres://", "postgresql://")):
+        return _split_pg_uri_password(pg_url)
+    return _split_pg_conninfo_password(pg_url)
+
+
+def build_pg_env(password: str | None) -> dict[str, str] | None:
+    if password is None:
+        return None
+    env = os.environ.copy()
+    env["PGPASSWORD"] = password
+    return env
+
+
+def run_pg_client(
+    command: list[str],
+    operation: str,
+    timeout: int,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess:
     # 客户端命令与错误输出可能含有连接串，面向日志仅保留阶段、状态码与超时。
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"{operation}超时，已有快照已保留") from None
     if result.returncode != 0:
@@ -115,8 +221,10 @@ def hot_backup_postgres(pg_url: str, dst_dump: Path) -> dict[str, int]:
     psql = shutil.which("psql")
     if not psql:
         raise RuntimeError("PostgreSQL 一致性备份需要安装 psql")
+    safe_dsn, pg_password = split_postgres_dsn_password(pg_url)
+    pg_env = build_pg_env(pg_password)
     count_sql = " UNION ALL ".join(f"SELECT '{name}', COUNT(*) FROM {name}" for name in CORE_TABLES)
-    command = [psql, "--dbname", pg_url, "--no-password", "-X", "-qAt", "-F", "|", "-v", "ON_ERROR_STOP=1", "-f", "-"]
+    command = [psql, "--dbname", safe_dsn, "--no-password", "-X", "-qAt", "-F", "|", "-v", "ON_ERROR_STOP=1", "-f", "-"]
     query = (
         "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
         "SET LOCAL statement_timeout='60s';\n"
@@ -125,7 +233,7 @@ def hot_backup_postgres(pg_url: str, dst_dump: Path) -> dict[str, int]:
         "\\echo BEIKE_SNAPSHOT_READY\n"
     )
     # 保持只读导出事务存活，直到 pg_dump 读完该快照。关闭 psql 会自动结束事务。
-    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=pg_env) as proc:
         try:
             proc.stdin.write(query.encode("ascii"))
             proc.stdin.flush()
@@ -150,9 +258,11 @@ def dump_postgres_snapshot(pg_url: str, dst_dump: Path, snapshot: str) -> None:
     pg_dump = shutil.which("pg_dump")
     if not pg_dump:
         raise RuntimeError("未检测到 pg_dump 命令，请先安装 postgresql-client")
+    safe_dsn, pg_password = split_postgres_dsn_password(pg_url)
+    pg_env = build_pg_env(pg_password)
     run_pg_client(
-        [pg_dump, "--dbname", pg_url, "--no-password", "--snapshot", snapshot, "--format=custom", "--no-owner", "--no-acl", "--file", str(dst_dump)],
-        "pg_dump 备份", 600,
+        [pg_dump, "--dbname", safe_dsn, "--no-password", "--snapshot", snapshot, "--format=custom", "--no-owner", "--no-acl", "--file", str(dst_dump)],
+        "pg_dump 备份", 600, env=pg_env,
     )
     if not dst_dump.exists() or dst_dump.stat().st_size == 0:
         raise RuntimeError(f"pg_dump 输出为空: {dst_dump}")
@@ -180,6 +290,33 @@ def hot_backup_sqlite(src_db: Path, dst_db: Path) -> None:
     finally:
         dst_conn.close()
         src_conn.close()
+
+
+def tar_add_live_dir(tar: tarfile.TarFile, directory: Path, arcname: str) -> None:
+    """打包活目录时对扫描到归档期间消失的临时文件/目录做 FileNotFoundError 容错，避免中止整次备份。"""
+    root = directory.resolve()
+    try:
+        tar.add(root, arcname=arcname, recursive=False)
+    except FileNotFoundError:
+        return
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=lambda _err: None):
+        dirnames.sort()
+        filenames.sort()
+        cur_dir = Path(dirpath)
+        for entry_name in dirnames:
+            entry_path = cur_dir / entry_name
+            rel = entry_path.relative_to(root).as_posix()
+            try:
+                tar.add(entry_path, arcname=f"{arcname}/{rel}", recursive=False)
+            except FileNotFoundError:
+                continue
+        for entry_name in filenames:
+            entry_path = cur_dir / entry_name
+            rel = entry_path.relative_to(root).as_posix()
+            try:
+                tar.add(entry_path, arcname=f"{arcname}/{rel}", recursive=False)
+            except FileNotFoundError:
+                continue
 
 
 def validate_staged_snapshot(stage_dir: Path, has_yuntu: bool = False) -> None:
@@ -323,7 +460,8 @@ def create_snapshot(args, data_root: Path, out_dir: Path) -> int:
             hot_backup_sqlite(src_db, db_file)
             row_counts = sqlite_row_counts(db_file)
         yuntu_db = creator_data / "yuntu.db"
-        if yuntu_db.exists():
+        has_yuntu = yuntu_db.exists()
+        if has_yuntu:
             hot_backup_sqlite(yuntu_db, stage_dir / "yuntu.db.dump")
 
         files_tar = stage_dir / "files.tar.gz"
@@ -343,11 +481,11 @@ def create_snapshot(args, data_root: Path, out_dir: Path) -> int:
                 if out_dir.is_relative_to(directory.resolve()):
                     raise ValueError("备份输出目录不可位于被归档的素材目录中")
                 if directory.exists():
-                    tar.add(directory.resolve(), arcname=name)
+                    tar_add_live_dir(tar, directory, name)
 
         (stage_dir / "objects").mkdir(exist_ok=True)
         # 切换为正式目录前的最终校验：数据库备份文件必须存在且非空，否则中止（旧备份保持原样）
-        validate_staged_snapshot(stage_dir, has_yuntu=yuntu_db.exists())
+        validate_staged_snapshot(stage_dir, has_yuntu=has_yuntu)
         dump_size = db_file.stat().st_size
         manifest = {
             "format": 1,

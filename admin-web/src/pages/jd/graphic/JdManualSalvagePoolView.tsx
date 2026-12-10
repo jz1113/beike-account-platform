@@ -32,6 +32,7 @@ import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FilterTabs } from '@/components/FilterTabs';
 import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
+import { toSafeHttpUrl } from '@/utils/safeUrl';
 import type { JdSkuPoolItem } from '@/services/manage/types';
 import { partitionCollectedImages } from './JdGraphicSplitView';
 import {
@@ -858,7 +859,10 @@ export const JdManualSalvagePoolView: React.FC<
               fixed: 'right',
               render: (_, r) => {
                 const jdHref =
-                  r.productUrl || `https://item.jd.com/${r.skuId}.html`;
+                  toSafeHttpUrl(r.productUrl) ||
+                  (r.skuId
+                    ? `https://item.jd.com/${encodeURIComponent(r.skuId)}.html`
+                    : null);
                 if (isJdMultiviewFailedSalvage(r)) {
                   const hasPreview = Boolean((r.multiview?.url || '').trim());
                   return (
@@ -888,15 +892,17 @@ export const JdManualSalvagePoolView: React.FC<
                       >
                         详情
                       </a>
-                      <Tooltip title="打开京东原商品页核实">
-                        <a
-                          href={jdHref}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          <LinkOutlined />
-                        </a>
-                      </Tooltip>
+                      {jdHref && (
+                        <Tooltip title="打开京东原商品页核实">
+                          <a
+                            href={jdHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            <LinkOutlined />
+                          </a>
+                        </Tooltip>
+                      )}
                       {access.canDeleteData && (
                         <a
                           style={{ color: token.colorError }}
@@ -916,15 +922,17 @@ export const JdManualSalvagePoolView: React.FC<
                     >
                       <ToolOutlined /> 挑图回捞
                     </a>
-                    <Tooltip title="打开京东原商品页核实">
-                      <a
-                        href={jdHref}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        <LinkOutlined />
-                      </a>
-                    </Tooltip>
+                    {jdHref && (
+                      <Tooltip title="打开京东原商品页核实">
+                        <a
+                          href={jdHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          <LinkOutlined />
+                        </a>
+                      </Tooltip>
+                    )}
                     {access.canDeleteData && (
                       <a
                         style={{ color: token.colorError }}

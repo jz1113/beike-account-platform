@@ -305,13 +305,20 @@ def _discover_category_units(
     parsed_lookup = dd.load_parsed_json_category_lookup(input_dir)
     by_cat: dict[str, list[tuple[str, str, Path, str, list[Path]]]] = defaultdict(list)
     ignored_dirs = set(getattr(dd, "IGNORED_RAW_SCAN_DIRS", ("_json", "__pycache__", "清洗完_原图", "清洗完", "已经清洗", "清洗完_成品资产库")))
+    _is_ignored = getattr(dd, "is_ignored_raw_scan_dirname", None)
+
+    def _skip_dir(name: str) -> bool:
+        if not name or name.startswith(".") or name in ignored_dirs:
+            return True
+        return bool(_is_ignored(name)) if callable(_is_ignored) else False
+
     for root, dirs, files in os.walk(input_dir):
         dirs[:] = sorted(
-            (d for d in dirs if not d.startswith(".") and d not in ignored_dirs),
+            (d for d in dirs if not _skip_dir(d)),
             key=v4_common.natural_sort_key,
         )
         root_p = Path(root)
-        if root_p.name.startswith(".") or root_p.name in ignored_dirs:
+        if _skip_dir(root_p.name):
             continue
         img_files = [
             root_p / f
@@ -2176,17 +2183,47 @@ def run_corpus_prescreen(
     pose_dedup_angle: float = 12.0,
     allow_mutate_input: bool = False,
     scene_mode: str = "curated",
+    split_folders: bool = False,
 ) -> dict[str, Any]:
     """
-    执行零 GPU 本机多核断点预筛（支持 --delete-waste 物理删废、--v70-deep-rescreen 增量深筛 与 --scene-mode full 全量场景），生成标准化三风格缓存与漏斗报告。
+    执行零 GPU 本机多核断点预筛（支持 --delete-waste 物理删废、--v70-deep-rescreen 增量深筛、--scene-mode full 全量场景与 --split-folders 动作/场景分文件夹输出），生成标准化三风格缓存与漏斗报告。
     """
     eff_scene_mode = (scene_mode or "curated").strip().lower()
     if eff_scene_mode not in ("curated", "full"):
         raise ValueError(f"不支持的 scene_mode: {scene_mode}（可选 curated/full）")
     if delete_waste and (not allow_mutate_input):
         raise PermissionError("安全锁拦截：默认严禁修改或删除输入原目录文件；如确需物理删除废片，请显式传入 --allow-mutate-input")
+    if split_folders:
+        v70_deep_rescreen = True
     if v70_deep_rescreen:
-        return run_v70_deep_rescreen(
+        out_root_chk = Path(out_dir).expanduser().resolve()
+        cat_cache_chk = out_root_chk / ".distill_cache" / "prescreen_cats"
+        has_cat_cache = cat_cache_chk.is_dir() and any(cat_cache_chk.glob("*.json"))
+        if force_rescan or (not has_cat_cache):
+            run_corpus_prescreen(
+                input_dir=input_dir,
+                out_dir=out_dir,
+                categories=categories,
+                db_path=db_path,
+                dedup_threshold=dedup_threshold,
+                max_poses_per_cat=max_poses_per_cat,
+                max_flatlays_per_cat=max_flatlays_per_cat,
+                max_scene_posts_per_cat=max_scene_posts_per_cat,
+                min_env_views=min_env_views,
+                min_side=min_side,
+                io_workers=io_workers,
+                vision_workers=vision_workers,
+                only_filtered_in_summary=only_filtered_in_summary,
+                force_rescan=force_rescan,
+                delete_waste=False,
+                v70_deep_rescreen=False,
+                dry_run_delete=False,
+                pose_dedup_angle=pose_dedup_angle,
+                allow_mutate_input=allow_mutate_input,
+                scene_mode=eff_scene_mode,
+                split_folders=False,
+            )
+        deep_res = run_v70_deep_rescreen(
             input_dir=input_dir,
             out_dir=out_dir,
             categories=categories,
@@ -2201,6 +2238,12 @@ def run_corpus_prescreen(
             min_side=min_side,
             scene_mode=eff_scene_mode,
         )
+        if split_folders:
+            deep_res["split_folders"] = export_pose_scene_folders(
+                input_dir=Path(input_dir),
+                out_dir=Path(out_dir),
+            )
+        return deep_res
     in_dir = Path(input_dir).expanduser().resolve()
     out_root = Path(out_dir).expanduser().resolve()
     if not in_dir.is_dir():
@@ -2529,4 +2572,134 @@ def move_curated_pool_split(
         "remaining_backup_images": rem_files_total,
         "ledger_path": str(ledger_p),
         "summary_path": str(summary_p),
+    }
+
+
+def _fast_clone_file(src: Path, dst: Path) -> None:
+    """在 macOS APFS 上优先使用 clonefile 零额外空间克隆，失败时自动退回 copy2。"""
+    import sys
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists():
+        return
+    if sys.platform == "darwin":
+        try:
+            import ctypes
+            libc = ctypes.CDLL("libc.dylib", use_errno=True)
+            clonefile_fn = libc.clonefile
+            clonefile_fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
+            clonefile_fn.restype = ctypes.c_int
+            if clonefile_fn(str(src).encode("utf-8"), str(dst).encode("utf-8"), 0) == 0:
+                return
+        except Exception:
+            pass
+    shutil.copy2(src, dst)
+
+
+def _resolve_pose_export_bucket(post: dict[str, Any], im: dict[str, Any]) -> str:
+    """按业务展示大类将动作归入：鞋子展示 / 服饰穿搭 / 手部与静物 / 其他动作。"""
+    bz = str(post.get("body_zone") or im.get("body_zone") or "").strip().lower()
+    if bz == "footwear":
+        return "鞋子展示"
+    if bz in ("upper_body", "lower_body", "headwear"):
+        return "服饰穿搭"
+    if bz in ("object", "handwear"):
+        return "手部与静物"
+    pool_raw = str(im.get("_v7_pose_pool") or im.get("style_kind") or "").strip()
+    if "鞋" in pool_raw:
+        return "鞋子展示"
+    if any(k in pool_raw for k in ("手部", "静物", "地面")):
+        return "手部与静物"
+    if any(k in pool_raw for k in ("人物", "human")):
+        return "服饰穿搭"
+    return "其他动作"
+
+
+def export_pose_scene_folders(
+    *,
+    input_dir: Path,
+    out_dir: Path,
+    queue_path: Path | None = None,
+    poses_only: bool = False,
+) -> dict[str, Any]:
+    """
+    基于 v70_dedup_full_queue.json，在 out_dir 下梳理出「动作/」与「场景/」两个文件夹：
+    - 动作/：去重后的唯一动作（not _skip_pose），按展示大类分「鞋子展示/」「服饰穿搭/」「手部与静物/」子目录，内部按 0001.ext 编号；
+    - 场景/：全量合格场景（not _skip_env and not _skip_env_view），直接按 0001/<filename>, 0002/<filename>... 保持多视角分组。
+    """
+    in_root = Path(input_dir).expanduser().resolve()
+    out_root = Path(out_dir).expanduser().resolve()
+    q_path = Path(queue_path).expanduser().resolve() if queue_path else (out_root / ".distill_cache" / "v70_dedup_full_queue.json")
+    if not q_path.is_file():
+        raise FileNotFoundError(f"未找到 v7.0 去重队列缓存: {q_path}")
+
+    pose_dir = out_root / "动作"
+    scene_dir = out_root / "场景"
+    if pose_dir.exists():
+        shutil.rmtree(pose_dir)
+    pose_dir.mkdir(parents=True, exist_ok=True)
+    if not poses_only:
+        if scene_dir.exists():
+            shutil.rmtree(scene_dir)
+        scene_dir.mkdir(parents=True, exist_ok=True)
+
+    posts = json.loads(q_path.read_text(encoding="utf-8"))
+    pose_count = 0
+    scene_count = 0
+    scene_post_count = 0
+    missing_sources = 0
+    pose_pool_stats: Counter[str] = Counter()
+    pose_bucket_counts: Counter[str] = Counter()
+    scene_cat_stats: Counter[str] = Counter()
+
+    for post in posts if isinstance(posts, list) else []:
+        skip_env_post = bool(post.get("_skip_env"))
+        post_scene_imgs: list[tuple[Path, str]] = []
+
+        for im in post.get("images") or []:
+            src_str = str(im.get("path") or "").strip()
+            if not src_str:
+                continue
+            src = Path(src_str)
+            if not src.is_file():
+                missing_sources += 1
+                continue
+
+            try:
+                rel = src.relative_to(in_root)
+                top_cat = (rel.parts[0] if len(rel.parts) >= 2 else "其他").strip()
+            except ValueError:
+                top_cat = "其他"
+
+            if not bool(im.get("_skip_pose")):
+                pose_count += 1
+                bucket = _resolve_pose_export_bucket(post, im)
+                pose_bucket_counts[bucket] += 1
+                bucket_dir = pose_dir / bucket
+                bucket_dir.mkdir(parents=True, exist_ok=True)
+                pool_raw = str(im.get("_v7_pose_pool") or im.get("style_kind") or "其他动作").strip()
+                _fast_clone_file(src, bucket_dir / f"{pose_bucket_counts[bucket]:04d}{src.suffix.lower()}")
+                pose_pool_stats[pool_raw.split("/")[0] if "/" in pool_raw else pool_raw] += 1
+
+            if (not poses_only) and (not skip_env_post) and (not bool(im.get("_skip_env_view"))):
+                post_scene_imgs.append((src, top_cat))
+
+        if (not poses_only) and post_scene_imgs:
+            scene_post_count += 1
+            group_dir = scene_dir / f"{scene_post_count:04d}"
+            for src, top_cat in post_scene_imgs:
+                _fast_clone_file(src, group_dir / src.name)
+                scene_count += 1
+                scene_cat_stats[top_cat] += 1
+
+    return {
+        "status": "ok",
+        "pose_dir": str(pose_dir),
+        "pose_count": pose_count,
+        "pose_bucket_stats": dict(pose_bucket_counts),
+        "pose_pool_stats": dict(pose_pool_stats),
+        "scene_dir": str(scene_dir),
+        "scene_posts": scene_post_count,
+        "scene_count": scene_count,
+        "scene_cat_stats": dict(sorted(scene_cat_stats.items())),
+        "missing_sources": missing_sources,
     }

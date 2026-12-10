@@ -398,7 +398,7 @@ func (s *Server) handleGetJdItemRecipeAssets(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	content, err := s.store.GetJdContent(id)
-	if err != nil || content == nil {
+	if err != nil || content == nil || content.BizType != "graphic" {
 		writeErr(w, http.StatusNotFound, "内容记录不存在")
 		return
 	}

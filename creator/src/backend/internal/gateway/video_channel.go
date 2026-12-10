@@ -141,6 +141,13 @@ func ResolveVideoSubmitProtocol(adapted VideoRequest, model, prompt, preferredPr
 	}
 	if adapted.Family == "wan" {
 		adapted.Endpoints, adapted.Queries = RouteWanEndpoints(base, protocol)
+		if IsQianwenCreateBase(base) {
+			delete(adapted.Headers, "X-DashScope-Async")
+			if params, ok := adapted.Payload["parameters"].(map[string]any); ok {
+				delete(params, "prompt_extend")
+				delete(params, "watermark")
+			}
+		}
 	}
 	if adapted.Family != "fal-video" {
 		ApplyNativeVideoRoute(base, ResolveVideoMode(model, VideoRefMode(payload), len(adapted.Images), len(RawStringList(payload["videos"]))), apiKey, &adapted)

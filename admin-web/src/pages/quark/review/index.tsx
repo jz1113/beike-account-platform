@@ -39,6 +39,7 @@ import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { PlatformLogo } from '@/components';
 import { quarkApi } from '@/services/manage/quark';
+import { toSafeHttpUrl } from '@/utils/safeUrl';
 import type {
   QuarkAccount,
   QuarkReviewDailyOrgStat,
@@ -1080,31 +1081,34 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                     {current.homepage || '未提供有效主页链接'}
                   </div>
                 </div>
-                {current.homepage?.startsWith('http') && (
-                  <Space size={10}>
-                    <Button
-                      style={{ height: 40, borderRadius: 9, fontSize: 14 }}
-                      onClick={() =>
-                        void copyText(current.homepage, '主页链接')
-                      }
-                    >
-                      复制链接
-                    </Button>
-                    <Button
-                      type="primary"
-                      href={current.homepage}
-                      target="_blank"
-                      style={{
-                        height: 40,
-                        borderRadius: 9,
-                        fontSize: 14,
-                        fontWeight: 600,
-                      }}
-                    >
-                      新窗口打开主页核验
-                    </Button>
-                  </Space>
-                )}
+                {(() => {
+                  const safeHomepage = toSafeHttpUrl(current.homepage);
+                  if (!safeHomepage) return null;
+                  return (
+                    <Space size={10}>
+                      <Button
+                        style={{ height: 40, borderRadius: 9, fontSize: 14 }}
+                        onClick={() => void copyText(safeHomepage, '主页链接')}
+                      >
+                        复制链接
+                      </Button>
+                      <Button
+                        type="primary"
+                        href={safeHomepage}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{
+                          height: 40,
+                          borderRadius: 9,
+                          fontSize: 14,
+                          fontWeight: 600,
+                        }}
+                      >
+                        新窗口打开主页核验
+                      </Button>
+                    </Space>
+                  );
+                })()}
               </Flex>
             </div>
 

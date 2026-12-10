@@ -32,6 +32,7 @@ import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FilterTabs } from '@/components/FilterTabs';
 import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
+import { toSafeHttpUrl } from '@/utils/safeUrl';
 import type { JdSkuPoolItem } from '@/services/manage/types';
 import { partitionCollectedImages } from '../graphic/JdGraphicSplitView';
 import {
@@ -722,7 +723,10 @@ export const JdVideoSalvagePoolView: React.FC<JdVideoSalvagePoolViewProps> = ({
                 fixed: 'right',
                 render: (_, r) => {
                   const jdHref =
-                    r.productUrl || `https://item.jd.com/${r.skuId}.html`;
+                    toSafeHttpUrl(r.productUrl) ||
+                    (r.skuId
+                      ? `https://item.jd.com/${encodeURIComponent(r.skuId)}.html`
+                      : null);
                   if (isJdMultiviewFailedSalvage(r)) {
                     const hasPreview = Boolean((r.multiview?.url || '').trim());
                     return (
@@ -752,14 +756,16 @@ export const JdVideoSalvagePoolView: React.FC<JdVideoSalvagePoolViewProps> = ({
                         >
                           详情
                         </a>
-                        <a
-                          href={jdHref}
-                          target="_blank"
-                          rel="noreferrer"
-                          style={{ color: token.colorTextSecondary }}
-                        >
-                          <LinkOutlined />
-                        </a>
+                        {jdHref && (
+                          <a
+                            href={jdHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{ color: token.colorTextSecondary }}
+                          >
+                            <LinkOutlined />
+                          </a>
+                        )}
                         {access.canDeleteData && (
                           <a
                             style={{ color: token.colorError }}
@@ -779,14 +785,16 @@ export const JdVideoSalvagePoolView: React.FC<JdVideoSalvagePoolViewProps> = ({
                       >
                         <ToolOutlined /> 挑图回捞
                       </a>
-                      <a
-                        href={jdHref}
-                        target="_blank"
-                        rel="noreferrer"
-                        style={{ color: token.colorTextSecondary }}
-                      >
-                        <LinkOutlined />
-                      </a>
+                      {jdHref && (
+                        <a
+                          href={jdHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{ color: token.colorTextSecondary }}
+                        >
+                          <LinkOutlined />
+                        </a>
+                      )}
                       {access.canDeleteData && (
                         <a
                           style={{ color: token.colorError }}

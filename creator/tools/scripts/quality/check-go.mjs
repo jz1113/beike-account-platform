@@ -8,14 +8,25 @@ import { resolveGo, resolveGofmt } from '../common/go-toolchain.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
-function run(go, args) {
-  const result = spawnSync(go, args, { cwd: root, encoding: 'utf8', env: { ...process.env, GOTOOLCHAIN: 'local' } });
+function run(go, args, { inherit = false } = {}) {
+  const result = spawnSync(go, args, {
+    cwd: root,
+    encoding: 'utf8',
+    stdio: inherit ? 'inherit' : 'pipe',
+    env: { ...process.env, GOTOOLCHAIN: 'local' },
+  });
+  if (result.error) {
+    console.error(result.error);
+    process.exit(1);
+  }
   if (result.status !== 0) {
-    console.error(result.stdout || '');
-    console.error(result.stderr || '');
+    if (!inherit) {
+      console.error(result.stdout || '');
+      console.error(result.stderr || '');
+    }
     process.exit(result.status || 1);
   }
-  return result.stdout;
+  return result.stdout || '';
 }
 
 function effectiveLines(file) {
@@ -74,5 +85,5 @@ run(go, ['vet', './src/backend/...']);
 const testArgs = process.platform === 'win32' && process.env.CGO_ENABLED !== '1'
   ? ['test', './src/backend/...']
   : ['test', '-race', './src/backend/...'];
-run(go, testArgs);
+run(go, testArgs, { inherit: true });
 console.log('[go] fmt, vet, max-lines and tests OK');

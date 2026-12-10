@@ -92,7 +92,7 @@ func (s *Server) handleDownloadBizTemplate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fname))
+	w.Header().Set("Content-Disposition", formatContentDisposition("attachment", fname, "template.xlsx"))
 	_, _ = w.Write(data)
 }
 

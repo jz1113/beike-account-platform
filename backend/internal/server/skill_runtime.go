@@ -47,15 +47,29 @@ func findRuntimeTool(name string) string {
 	if !validBinNameRe.MatchString(name) {
 		return ""
 	}
-	oldPath := os.Getenv("PATH")
-	enhanced := buildEnhancedPath()
-	_ = os.Setenv("PATH", enhanced)
-	p, err := exec.LookPath(name)
-	_ = os.Setenv("PATH", oldPath)
-	if err != nil {
-		return ""
+	seen := make(map[string]bool)
+	for _, dir := range filepath.SplitList(buildEnhancedPath()) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" || seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		candidates := []string{name}
+		if runtime.GOOS == "windows" && filepath.Ext(name) == "" {
+			candidates = append(candidates, name+".exe", name+".cmd", name+".bat")
+		}
+		for _, bin := range candidates {
+			full := filepath.Join(dir, bin)
+			info, err := os.Stat(full)
+			if err != nil || info.IsDir() {
+				continue
+			}
+			if runtime.GOOS == "windows" || info.Mode()&0o111 != 0 {
+				return full
+			}
+		}
 	}
-	return p
+	return ""
 }
 
 func (s *Server) buildIsolatedCmdEnv(extra ...string) []string {
@@ -445,7 +459,7 @@ func (s *Server) provisionSkillSync(skillID int64) error {
 			pkgBytes, _ := json.MarshalIndent(pkgObj, "", "  ")
 			_ = os.WriteFile(filepath.Join(nodeDir, "package.json"), pkgBytes, 0o644)
 			logBuf.WriteString(fmt.Sprintf("[Node.js] 自动安装 NPM 依赖 (%s)...\n", strings.Join(npmList, ", ")))
-			out, nErr := runToolCmd(ctx, nodeDir, cmdEnv, npmBin, "install", "--omit=dev", "--no-audit", "--no-fund")
+			out, nErr := runToolCmd(ctx, nodeDir, cmdEnv, npmBin, "install", "--omit=dev", "--no-audit", "--no-fund", "--ignore-scripts")
 			if out != "" {
 				logBuf.WriteString(out + "\n")
 			}

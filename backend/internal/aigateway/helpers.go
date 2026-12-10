@@ -295,14 +295,15 @@ func sameOriginURL(a, b *url.URL) bool {
 	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
 }
 
-// NewSafeExternalHTTPClient 构造具备防 DNS Rebinding（Dial 阶段二次校验解析 IP）与防恶意重定向的出站客户端
-func NewSafeExternalHTTPClient(timeout time.Duration, allowLoopbackForDev bool, stripAuthOnCrossOrigin bool) *http.Client {
-	tr := sharedGatewayTransport.Clone()
-	dialer := &net.Dialer{
-		Timeout:   15 * time.Second,
-		KeepAlive: 30 * time.Second,
+// NewSafeDialContext 构造带拨号阶段公网 IP 校验（防 DNS Rebinding）的 DialContext。
+func NewSafeDialContext(dialer *net.Dialer, allowLoopbackForDev bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if dialer == nil {
+		dialer = &net.Dialer{
+			Timeout:   15 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}
 	}
-	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
 			return nil, err
@@ -338,9 +339,35 @@ func NewSafeExternalHTTPClient(timeout time.Duration, allowLoopbackForDev bool, 
 		}
 		return nil, lastDialErr
 	}
+}
+
+func newSafeExternalTransport(allowLoopbackForDev bool) *http.Transport {
+	tr := sharedGatewayTransport.Clone()
+	tr.DialContext = NewSafeDialContext(&net.Dialer{
+		Timeout:   15 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}, allowLoopbackForDev)
+	return tr
+}
+
+var (
+	safeExternalTransportStrict = newSafeExternalTransport(false)
+	safeExternalTransportDev    = newSafeExternalTransport(true)
+)
+
+// SharedSafeExternalTransport 返回按 allowLoopbackForDev 复用的包级单例安全 Transport，避免每请求 Clone 泄漏连接池与协程。
+func SharedSafeExternalTransport(allowLoopbackForDev bool) *http.Transport {
+	if allowLoopbackForDev {
+		return safeExternalTransportDev
+	}
+	return safeExternalTransportStrict
+}
+
+// NewSafeExternalHTTPClient 构造具备防 DNS Rebinding（Dial 阶段二次校验解析 IP）与防恶意重定向的出站客户端
+func NewSafeExternalHTTPClient(timeout time.Duration, allowLoopbackForDev bool, stripAuthOnCrossOrigin bool) *http.Client {
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: tr,
+		Transport: SharedSafeExternalTransport(allowLoopbackForDev),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return errors.New("重定向次数过多")

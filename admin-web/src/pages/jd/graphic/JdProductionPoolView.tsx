@@ -42,6 +42,7 @@ import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FilterTabs } from '@/components/FilterTabs';
 import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
+import { toSafeHttpUrl } from '@/utils/safeUrl';
 import type {
   JdFilterJobStatus,
   JdMultiviewJobStatus,
@@ -1360,7 +1361,10 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                 onCell: () => ({ style: { whiteSpace: 'nowrap' } }),
                 render: (_, r) => {
                   const jdHref =
-                    r.productUrl || `https://item.jd.com/${r.skuId}.html`;
+                    toSafeHttpUrl(r.productUrl) ||
+                    (r.skuId
+                      ? `https://item.jd.com/${encodeURIComponent(r.skuId)}.html`
+                      : null);
                   return (
                     <Space size={10} style={{ whiteSpace: 'nowrap' }}>
                       <a
@@ -1376,11 +1380,11 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                         >
                           去审核
                         </a>
-                      ) : (
+                      ) : jdHref ? (
                         <a
                           href={jdHref}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           style={{
                             whiteSpace: 'nowrap',
                             color: token.colorTextSecondary,
@@ -1388,7 +1392,7 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                         >
                           <LinkOutlined /> 原页
                         </a>
-                      )}
+                      ) : null}
                     </Space>
                   );
                 },

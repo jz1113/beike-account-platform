@@ -18,6 +18,11 @@ WORK_DIR="${FAST_VISION_WORK_DIR:-${ROOT_DIR}/fast_distill}"
 MODELS_DIR="${FAST_VISION_MODELS_DIR:-${WORK_DIR}/models}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# 默认仅绑定 127.0.0.1（推荐通过 SSH 隧道转发访问）；
+# 若显式设置 VISION_BIND_HOST=0.0.0.0 将暴露至网卡/公网，存在未授权推理与本地文件探测风险，
+# 务必同时配置防火墙白名单及 VISION_API_TOKEN Bearer 鉴权。
+VISION_BIND_HOST="${VISION_BIND_HOST:-127.0.0.1}"
+
 export HF_HOME="${ROOT_DIR}/.cache/hf"
 export TORCH_HOME="${ROOT_DIR}/.cache/torch"
 export MODELSCOPE_CACHE="${ROOT_DIR}/.cache/modelscope"
@@ -241,14 +246,38 @@ if [[ "${TOTAL_VRAM_MIB}" -gt 0 && "${TOTAL_VRAM_MIB}" -lt 45000 ]]; then
   export FAST_VISION_VAE_TILING="${FAST_VISION_VAE_TILING:-1}"
   export FAST_VISION_SCENE_PHASE_SWAP="${FAST_VISION_SCENE_PHASE_SWAP:-1}"
   export FLUX2_KLEIN_STEPS="${FLUX2_KLEIN_STEPS:-6}"
-  export FAST_VISION_LAMA_MAX_RATIO="${FAST_VISION_LAMA_MAX_RATIO:-0.10}"
+  export FAST_VISION_LAMA_MAX_RATIO="${FAST_VISION_LAMA_MAX_RATIO:-0.035}"
+  export FAST_VISION_FAST_MASK="${FAST_VISION_FAST_MASK:-0}"
+  export FAST_VISION_ENV_FULL_RES="${FAST_VISION_ENV_FULL_RES:-1056x1408}"
+  export FAST_VISION_ENV_JPEG_QUALITY="${FAST_VISION_ENV_JPEG_QUALITY:-94}"
+  export FAST_VISION_ENV_SUBSAMPLING="${FAST_VISION_ENV_SUBSAMPLING:-0}"
+  export QWEN_IMAGE_STEPS="${QWEN_IMAGE_STEPS:-6}"
+  export QWEN_IMAGE_POSE_STEPS="${QWEN_IMAGE_POSE_STEPS:-6}"
+  export QWEN_IMAGE_RETRY_STEPS="${QWEN_IMAGE_RETRY_STEPS:-8}"
+  export FAST_VISION_POSE_EAGER_BIREF="${FAST_VISION_POSE_EAGER_BIREF:-1}"
   export FAST_VISION_FLUX2_COMPOSITE="${FAST_VISION_FLUX2_COMPOSITE:-0}"
 elif [[ "${ACCEL_TYPE}" == "cuda" && "${FORCE_BIREF_CPU:-0}" != "1" ]]; then
   unset FAST_VISION_BIREF_DEVICE
+  export FAST_VISION_LAMA_MAX_RATIO="${FAST_VISION_LAMA_MAX_RATIO:-0.035}"
+  export FAST_VISION_FAST_MASK="${FAST_VISION_FAST_MASK:-0}"
+  export FAST_VISION_ENV_FULL_RES="${FAST_VISION_ENV_FULL_RES:-1056x1408}"
+  export FAST_VISION_ENV_JPEG_QUALITY="${FAST_VISION_ENV_JPEG_QUALITY:-94}"
+  export FAST_VISION_ENV_SUBSAMPLING="${FAST_VISION_ENV_SUBSAMPLING:-0}"
+  export QWEN_IMAGE_STEPS="${QWEN_IMAGE_STEPS:-6}"
+  export QWEN_IMAGE_POSE_STEPS="${QWEN_IMAGE_POSE_STEPS:-6}"
+  export QWEN_IMAGE_RETRY_STEPS="${QWEN_IMAGE_RETRY_STEPS:-8}"
+  export FAST_VISION_POSE_EAGER_BIREF="${FAST_VISION_POSE_EAGER_BIREF:-1}"
 fi
 
 PREF_SCENE_BACKEND=""
-if [[ "${TOTAL_VRAM_MIB}" -gt 0 && "${TOTAL_VRAM_MIB}" -lt 48000 && "${_scene_be}" != "flux2_klein_9b" ]] && _is_flux_dir_ready "${FLUX2_4B_DIR}"; then
+# 32GB RTX 5090 (<48GB) 在默认 auto 下优先直接复用已常驻的 Qwen-Image-2.1-Turbo 跑空镜（画质远超 4B 且免 phase-swap 与 8 卡 64~80GB RAM 开销）
+if [[ "${_scene_be}" == "qwen" || "${_scene_be}" == "none" || "${_scene_be}" == "off" ]]; then
+  export FAST_VISION_SCENE_BACKEND="qwen"
+  PREF_SCENE_BACKEND="${FAST_VISION_MODEL_BACKEND}"
+elif [[ "${TOTAL_VRAM_MIB}" -gt 0 && "${TOTAL_VRAM_MIB}" -lt 48000 && "${_scene_be}" == "auto" && "${FAST_VISION_MODEL_BACKEND}" == "qwen_image_21" ]]; then
+  export FAST_VISION_SCENE_BACKEND="qwen"
+  PREF_SCENE_BACKEND="qwen_image_21"
+elif [[ "${TOTAL_VRAM_MIB}" -gt 0 && "${TOTAL_VRAM_MIB}" -lt 48000 && "${_scene_be}" != "flux2_klein_9b" ]] && _is_flux_dir_ready "${FLUX2_4B_DIR}"; then
   export FLUX2_KLEIN_MODEL_PATH="${FLUX2_KLEIN_MODEL_PATH:-${FLUX2_4B_DIR}}"
   PREF_SCENE_BACKEND="flux2_klein_4b"
 elif _is_flux_dir_ready "${FLUX2_9B_DIR}"; then
@@ -257,6 +286,14 @@ elif _is_flux_dir_ready "${FLUX2_9B_DIR}"; then
 elif _is_flux_dir_ready "${FLUX2_4B_DIR}"; then
   export FLUX2_KLEIN_MODEL_PATH="${FLUX2_KLEIN_MODEL_PATH:-${FLUX2_4B_DIR}}"
   PREF_SCENE_BACKEND="flux2_klein_4b"
+fi
+
+SERVER_CODE_STAMP_FILE="${TMPDIR}/fast_vision_server.sha"
+CUR_SERVER_SHA="$(sha256sum "${WORK_DIR}/fast_vision_server.py" "${SCRIPT_DIR}/start_fast_vision_6006.sh" 2>/dev/null | sha256sum | awk '{print $1}' || true)"
+PREV_SERVER_SHA="$(cat "${SERVER_CODE_STAMP_FILE}" 2>/dev/null || true)"
+if [[ -n "${CUR_SERVER_SHA}" && "${CUR_SERVER_SHA}" != "${PREV_SERVER_SHA}" ]]; then
+  echo "[SYNC] 检测到服务端脚本已更新，将自动重启 GPU 服务加载最新优化配置 ..."
+  FORCE_RESTART=1
 fi
 
 if [[ "${FORCE_RESTART:-0}" != "1" ]]; then
@@ -268,7 +305,7 @@ if [[ "${FORCE_RESTART:-0}" != "1" ]]; then
       ALL_LIVE=0
       break
     fi
-    if [[ -n "${PREF_SCENE_BACKEND}" && "${_scene_be}" != "qwen" && "${_scene_be}" != "none" && "${_scene_be}" != "off" ]]; then
+    if [[ -n "${PREF_SCENE_BACKEND}" ]]; then
       if [[ "${h_json}" != *"\"scene_backend\":\"${PREF_SCENE_BACKEND}\""* ]]; then
         ALL_LIVE=0
         break
@@ -311,7 +348,7 @@ if [[ "${GPU_COUNT}" -ge 2 && "${ROLLING_RESTART:-0}" == "1" ]]; then
     port=$((6006 + g))
     echo "[ROLLING] 正在切换 GPU${g} (:${port}) ..."
     _kill_uvicorn_ports "uvicorn .*--port ${port}"
-    env "${DEV_ENV_KEY}=${g}" nohup "${PYTHON_BIN}" -m uvicorn fast_vision_server:app --host 0.0.0.0 --port "${port}" --workers 1 < /dev/null > "${ROOT_DIR}/logs/api_${port}.log" 2>&1 9>&- &
+    env "${DEV_ENV_KEY}=${g}" nohup "${PYTHON_BIN}" -m uvicorn fast_vision_server:app --host "${VISION_BIND_HOST}" --port "${port}" --workers 1 < /dev/null > "${ROOT_DIR}/logs/api_${port}.log" 2>&1 9>&- &
     READY_P=0
     for i in $(seq 1 180); do
       if curl -s -f "http://127.0.0.1:${port}/health"; then
@@ -328,6 +365,7 @@ if [[ "${GPU_COUNT}" -ge 2 && "${ROLLING_RESTART:-0}" == "1" ]]; then
       exit 1
     fi
   done
+  [[ -n "${CUR_SERVER_SHA}" ]] && printf '%s\n' "${CUR_SERVER_SHA}" > "${SERVER_CODE_STAMP_FILE}"
   wait_c2c_sync_if_active
   exit 0
 fi
@@ -343,7 +381,7 @@ if [[ "${GPU_COUNT}" -ge 2 ]]; then
   for g in $(seq 0 $((GPU_COUNT - 1))); do
     port=$((6006 + g))
     PORTS+=("${port}")
-    env "${DEV_ENV_KEY}=${g}" nohup "${PYTHON_BIN}" -m uvicorn fast_vision_server:app --host 0.0.0.0 --port "${port}" --workers 1 < /dev/null > "${ROOT_DIR}/logs/api_${port}.log" 2>&1 9>&- &
+    env "${DEV_ENV_KEY}=${g}" nohup "${PYTHON_BIN}" -m uvicorn fast_vision_server:app --host "${VISION_BIND_HOST}" --port "${port}" --workers 1 < /dev/null > "${ROOT_DIR}/logs/api_${port}.log" 2>&1 9>&- &
   done
   for port in "${PORTS[@]}"; do
     READY_P=0
@@ -362,6 +400,7 @@ if [[ "${GPU_COUNT}" -ge 2 ]]; then
       exit 1
     fi
   done
+  [[ -n "${CUR_SERVER_SHA}" ]] && printf '%s\n' "${CUR_SERVER_SHA}" > "${SERVER_CODE_STAMP_FILE}"
   wait_c2c_sync_if_active
   exit 0
 fi
@@ -374,7 +413,7 @@ if [[ "${ACCEL_TYPE}" == "cuda" && "${FAST_VISION_MODEL_BACKEND}" == "qwen_image
   export FAST_VISION_DIT_STREAMS="${FAST_VISION_DIT_STREAMS:-3}"
 fi
 
-env "${DEV_ENV_KEY}=0" nohup "${PYTHON_BIN}" -m uvicorn fast_vision_server:app --host 0.0.0.0 --port 6006 --workers 1 < /dev/null > "${ROOT_DIR}/logs/api.log" 2>&1 9>&- &
+env "${DEV_ENV_KEY}=0" nohup "${PYTHON_BIN}" -m uvicorn fast_vision_server:app --host "${VISION_BIND_HOST}" --port 6006 --workers 1 < /dev/null > "${ROOT_DIR}/logs/api.log" 2>&1 9>&- &
 
 echo "[INFO] Waiting for http://127.0.0.1:6006/health (accel=${ACCEL_TYPE}, total_vram=${TOTAL_VRAM_MIB}MiB, dual=${ENABLE_DUAL}) ..."
 READY_6006=0
@@ -399,7 +438,7 @@ if [[ "${ENABLE_DUAL}" == "1" ]]; then
   [[ -z "${FREE_VRAM_MIB}" ]] && FREE_VRAM_MIB=0
   if [[ "${FREE_VRAM_MIB}" -ge 44000 ]]; then
     echo "[INFO] Free VRAM ${FREE_VRAM_MIB} MiB >= 44000 MiB -> launching 2nd resident instance on :6007 ..."
-    env "${DEV_ENV_KEY}=0" nohup "${PYTHON_BIN}" -m uvicorn fast_vision_server:app --host 0.0.0.0 --port 6007 --workers 1 < /dev/null > "${ROOT_DIR}/logs/api_6007.log" 2>&1 9>&- &
+    env "${DEV_ENV_KEY}=0" nohup "${PYTHON_BIN}" -m uvicorn fast_vision_server:app --host "${VISION_BIND_HOST}" --port 6007 --workers 1 < /dev/null > "${ROOT_DIR}/logs/api_6007.log" 2>&1 9>&- &
     READY_6007=0
     for i in $(seq 1 120); do
       if curl -s -f http://127.0.0.1:6007/health; then
@@ -420,5 +459,6 @@ if [[ "${ENABLE_DUAL}" == "1" ]]; then
   fi
 fi
 
+[[ -n "${CUR_SERVER_SHA}" ]] && printf '%s\n' "${CUR_SERVER_SHA}" > "${SERVER_CODE_STAMP_FILE}"
 wait_c2c_sync_if_active
 exit 0

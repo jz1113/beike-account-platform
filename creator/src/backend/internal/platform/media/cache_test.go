@@ -221,3 +221,48 @@ func TestVisionReadsLocalOriginalsAndKeepsRemoteSignatures(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyCacheRecoversSingleflightFromPanicWithoutPoisoning(t *testing.T) {
+	c := NewProxyCache(128, 8, time.Minute, 2)
+	entered, release := make(chan struct{}), make(chan struct{})
+	panicked := make(chan any, 1)
+	go func() {
+		defer func() { panicked <- recover() }()
+		_, _, _ = c.FetchWithError(context.Background(), "boom", func() ([]byte, string, error) {
+			close(entered)
+			<-release
+			panic("loader crash")
+		})
+	}()
+	<-entered
+
+	waiterErr := make(chan error, 1)
+	go func() {
+		_, _, err := c.FetchWithError(context.Background(), "boom", func() ([]byte, string, error) {
+			return []byte("fallback"), "image/png", nil
+		})
+		waiterErr <- err
+	}()
+	time.Sleep(10 * time.Millisecond)
+	close(release)
+
+	if recovered := <-panicked; recovered == nil {
+		t.Fatal("expected leader panic to propagate")
+	}
+	select {
+	case err := <-waiterErr:
+		if err == nil {
+			t.Fatal("expected waiter to receive error after leader panic")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("waiter hung after leader panic")
+	}
+
+	// 后续对相同 key 的调用必须能够正常执行，不再被毒化。
+	body, ct, err := c.FetchWithError(context.Background(), "boom", func() ([]byte, string, error) {
+		return []byte("ok"), "image/png", nil
+	})
+	if err != nil || string(body) != "ok" || ct != "image/png" {
+		t.Fatalf("expected subsequent fetch to succeed after panic cleanup, got body=%q ct=%q err=%v", body, ct, err)
+	}
+}

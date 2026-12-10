@@ -4,6 +4,7 @@ import {
   CHANNEL_CATEGORIES,
   channelDirectory,
   isSelfHostedChannel,
+  relayProbeSummary,
 } from './channelDirectory';
 import type { RelayChannel } from './RelayChannelEditor';
 
@@ -256,5 +257,156 @@ describe('渠道目录', () => {
     expect(rows.find((row) => row.key === 'site:12')?.state).toBe('已启用');
     expect(rows.find((row) => row.key === 'site:13')?.state).toBe('已停用');
     expect(rows.find((row) => row.key === 'site:14')?.state).toBe('待配密钥');
+  });
+
+  it('已启用的中转渠道与站点渠道统一排在待配密钥/停用/可接入之前，并保持同状态内原有顺序', () => {
+    const enabledSiteA = site(
+      1,
+      'Sand AI',
+      'https://api.sandai.cn',
+      true,
+      true,
+    );
+    const enabledSiteB = site(2, 'Comfly', 'https://ai.comfly.org', true, true);
+    const missingKeySite = site(3, 'xAI', 'https://api.x.ai', false, false);
+    const disabledSite = site(
+      4,
+      '已停用站点',
+      'https://disabled.example.com',
+      true,
+      false,
+    );
+    const enabledRelay = relay(
+      'qianwen',
+      'https://open-api-create.qianwen.com',
+      'passed',
+    );
+    const unverifiedRelay = relay(
+      'unverified-relay',
+      'https://unverified.example.com',
+      'unverified',
+    );
+    const unboundRelay = relay('unbound-relay', 'https://unbound.example.com');
+
+    const rows = channelDirectory(
+      [enabledSiteA, enabledSiteB, missingKeySite, disabledSite],
+      [unverifiedRelay, unboundRelay, enabledRelay],
+      true,
+      true,
+      true,
+    );
+
+    const configuredKeys = rows
+      .filter((row) => row.state !== '可接入')
+      .map((row) => row.key);
+    expect(configuredKeys).toEqual([
+      'site:1',
+      'site:2',
+      'relay:qianwen',
+      'wanbang',
+      'relay:unverified-relay',
+      'relay:unbound-relay',
+      'site:3',
+      'site:4',
+    ]);
+    // 所有“可接入”预设都应排在已配置项之后
+    const firstPresetIndex = rows.findIndex((row) => row.state === '可接入');
+    expect(firstPresetIndex).toBe(configuredKeys.length);
+  });
+
+  it('按启用绑定汇总中转渠道的探测状态（正常/告警/异常/待探测）', () => {
+    const base = {
+      id: 'chn_1',
+      name: '千问创作',
+      baseUrl: 'https://open-api-create.qianwen.com',
+      protocol: 'dashscope',
+      status: 'enabled',
+      keyCount: 1,
+    } as RelayChannel;
+
+    expect(relayProbeSummary({ ...base, bindings: [] }).status).toBeNull();
+    expect(
+      relayProbeSummary({
+        ...base,
+        bindings: [
+          {
+            id: 'b1',
+            canonicalModelId: 'qwen-image-3.0-pro',
+            upstreamModelId: 'qwen-image-3.0-pro',
+            modality: 'image',
+            enabled: true,
+            verifiedStatus: 'unverified',
+          },
+        ],
+      }).status,
+    ).toBeNull();
+
+    const okSummary = relayProbeSummary({
+      ...base,
+      bindings: [
+        {
+          id: 'b1',
+          canonicalModelId: 'qwen-image-3.0-pro',
+          upstreamModelId: 'qwen-image-3.0-pro',
+          modality: 'image',
+          enabled: true,
+          verifiedStatus: 'passed',
+          lastProbeAt: '2026-12-10T10:00:00Z',
+        },
+        {
+          id: 'b2',
+          canonicalModelId: 'disabled-model',
+          upstreamModelId: 'disabled-model',
+          modality: 'image',
+          enabled: false,
+          verifiedStatus: 'failed',
+          lastProbeError: 'ignored',
+        },
+      ],
+    });
+    expect(okSummary.status).toBe('ok');
+    expect(okSummary.lastProbeAt).toBe('2026-12-10T10:00:00Z');
+
+    const warnSummary = relayProbeSummary({
+      ...base,
+      bindings: [
+        {
+          id: 'b1',
+          canonicalModelId: 'm1',
+          upstreamModelId: 'm1',
+          modality: 'image',
+          enabled: true,
+          verifiedStatus: 'passed',
+        },
+        {
+          id: 'b2',
+          canonicalModelId: 'm2',
+          upstreamModelId: 'm2',
+          modality: 'video',
+          enabled: true,
+          verifiedStatus: 'failed',
+          lastProbeError: '鉴权失败',
+        },
+      ],
+    });
+    expect(warnSummary.status).toBe('warn');
+    expect(warnSummary.message).toContain('鉴权失败');
+
+    const errSummary = relayProbeSummary({
+      ...base,
+      bindings: [
+        {
+          id: 'b1',
+          canonicalModelId: 'm1',
+          upstreamModelId: 'm1',
+          modality: 'image',
+          enabled: true,
+          verifiedStatus: 'failed',
+          lastProbeError: 'HTTP 401',
+        },
+      ],
+    });
+    expect(errSummary.status).toBe('error');
+    expect(errSummary.message).toBe('HTTP 401');
   });
 });

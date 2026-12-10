@@ -7,10 +7,10 @@
 # ]
 # ///
 """
-京东种草实拍数据清洗、全量动态资产提炼与 LoRA 炼丹工厂 CLI 入口 (distiller_tool.py · v7.2.0)
+京东种草实拍数据清洗、全量动态资产提炼与 LoRA 炼丹工厂 CLI 入口 (distiller_tool.py · v8.0.0)
 
-核心架构 (v7.2.0 中文分层架构 + 双轨驱动，向下兼容 v7.1 / v7.0 / v6.x 与旧版 03_system_assets_pack/)：
-  - 领域模块全部收敛于 `scripts/distiller_core/`，本文件仅保留清爽的参数解析、路由分发与 `--self-test` 冒烟门禁；
+核心架构 (v8.0.0 7步敏捷清洗流水线 + 双布局自适应，向下兼容 v7.3 / v7.2 / v7.1 与旧版 03_system_assets_pack/)：
+  - 领域模块全部收敛于 `scripts/distiller_core/`，本文件仅保留参数解析、路由分发与 `--self-test` 冒烟门禁；
   - 对外全量重导出既往公开函数符号以保持向后兼容。
 """
 
@@ -32,8 +32,6 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import corpus_prescreener  # noqa: E402
-import dynamic_distiller  # noqa: E402
-import gateway_client as mvt  # noqa: E402
 import v4_common  # noqa: E402
 from distiller_core import (  # noqa: E402
     corpus_scanner,
@@ -641,19 +639,6 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _normalize_engine_args(args: argparse.Namespace) -> None:
-    base = getattr(args, "engine", None) or "minimax"
-    if getattr(args, "pose_engine", None) is None:
-        args.pose_engine = base
-    if getattr(args, "env_engine", None) is None:
-        args.env_engine = base
-    base_res = getattr(args, "resolution", None) or "2k"
-    if getattr(args, "pose_resolution", None) is None:
-        args.pose_resolution = base_res
-    if getattr(args, "env_resolution", None) is None:
-        args.env_resolution = base_res
-
-
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
@@ -664,7 +649,6 @@ def main() -> int:
     if not getattr(args, "cmd", None):
         parser.print_help()
         return 2
-    _normalize_engine_args(args)
 
     if args.cmd == "calibrate-and-clean":
         res = corpus_scanner.cmd_calibrate_and_clean(args)

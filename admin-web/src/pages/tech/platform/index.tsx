@@ -382,8 +382,12 @@ const TechPlatformPage: React.FC = () => {
             </a>
             <a
               onClick={async () => {
-                await navigator.clipboard.writeText(r.appSecret);
-                message.success('密钥已复制到剪贴板');
+                try {
+                  await navigator.clipboard.writeText(r.appSecret);
+                  message.success('密钥已复制到剪贴板');
+                } catch {
+                  message.warning('剪贴板受限，请手动选择复制');
+                }
               }}
             >
               <CopyOutlined />
@@ -726,8 +730,8 @@ const TechPlatformPage: React.FC = () => {
             await platformApi.saveTechKey({
               ...editing,
               ...values,
-              scopeType: 'project',
-              projectKeys: [],
+              scopeType: editing?.scopeType || 'project',
+              projectKeys: editing?.projectKeys || [],
               extraConfig: editing?.extraConfig || '',
             });
             message.success('平台接口配置已保存');

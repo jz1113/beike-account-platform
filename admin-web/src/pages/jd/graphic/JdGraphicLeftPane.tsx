@@ -28,6 +28,7 @@ import {
 } from 'antd';
 import React from 'react';
 import type { JdContentItem, JdSkuPoolItem } from '@/services/manage/types';
+import { toSafeHttpUrl } from '@/utils/safeUrl';
 import {
   JdGridPreviewImage,
   JdImagePreviewGroup,
@@ -1173,30 +1174,35 @@ export const JdGraphicLeftPane: React.FC<JdGraphicLeftPaneProps> = ({
                     )}
                   </Space>
 
-                  {displaySkuId && (
-                    <Tooltip title="查看京东商详原页">
-                      <Button
-                        size="small"
-                        type="link"
-                        icon={<LinkOutlined />}
-                        href={
-                          sku?.productUrl ||
-                          fallbackItem?.productUrl ||
-                          `https://item.jd.com/${displaySkuId}.html`
-                        }
-                        target="_blank"
-                        rel="noreferrer"
-                        style={{
-                          padding: 0,
-                          height: 'auto',
-                          fontSize: 11.5,
-                          color: token.colorTextSecondary,
-                        }}
-                      >
-                        商详
-                      </Button>
-                    </Tooltip>
-                  )}
+                  {(() => {
+                    const safeJdHref =
+                      toSafeHttpUrl(sku?.productUrl) ||
+                      toSafeHttpUrl(fallbackItem?.productUrl) ||
+                      (displaySkuId
+                        ? `https://item.jd.com/${encodeURIComponent(displaySkuId)}.html`
+                        : null);
+                    if (!safeJdHref) return null;
+                    return (
+                      <Tooltip title="查看京东商详原页">
+                        <Button
+                          size="small"
+                          type="link"
+                          icon={<LinkOutlined />}
+                          href={safeJdHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{
+                            padding: 0,
+                            height: 'auto',
+                            fontSize: 11.5,
+                            color: token.colorTextSecondary,
+                          }}
+                        >
+                          商详
+                        </Button>
+                      </Tooltip>
+                    );
+                  })()}
                 </Flex>
               )}
 

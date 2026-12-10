@@ -54,13 +54,20 @@ func postImageEdit(ctx context.Context, endpoint, apiKey string, payload map[str
 	if apiKey != "" {
 		request.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	response, err := ModelHTTP(ctx).Do(request)
+	const imageEditResponseLimit = 32 << 20
+	response, err := AuthenticatedModelClient(ModelHTTP(ctx)).Do(request)
 	if err != nil {
 		return 0, nil, err
 	}
 	defer response.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(response.Body, 32<<20))
-	return response.StatusCode, raw, err
+	raw, err := io.ReadAll(io.LimitReader(response.Body, imageEditResponseLimit+1))
+	if err != nil {
+		return response.StatusCode, nil, err
+	}
+	if len(raw) > imageEditResponseLimit {
+		return response.StatusCode, nil, errors.New("model response exceeds size limit")
+	}
+	return response.StatusCode, raw, nil
 }
 
 func buildImageEditBody(ctx context.Context, payload map[string]any, workspace string, production bool) (*bytes.Reader, string, error) {
@@ -154,11 +161,13 @@ func DecodeDataImage(ctx context.Context, ref string) (editImageFile, error) {
 }
 
 func downloadEditImage(ctx context.Context, ref string) (editImageFile, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, ref, nil)
+	dlCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(dlCtx, http.MethodGet, ref, nil)
 	if err != nil {
 		return editImageFile{}, errors.New("参考图下载失败")
 	}
-	response, err := ModelHTTP(ctx).Do(request)
+	response, err := ModelHTTP(dlCtx).Do(request)
 	if err != nil {
 		return editImageFile{}, fmt.Errorf("参考图下载失败：%s", PresentUpstreamError(err.Error()))
 	}
@@ -170,7 +179,7 @@ func downloadEditImage(ctx context.Context, ref string) (editImageFile, error) {
 	if err != nil {
 		return editImageFile{}, errors.New("参考图下载失败")
 	}
-	return bytesToEditImage(ctx, response.Header.Get("Content-Type"), raw)
+	return bytesToEditImage(dlCtx, response.Header.Get("Content-Type"), raw)
 }
 
 func ReadStorageImage(ctx context.Context, ref, workspace string, production bool) (editImageFile, error) {

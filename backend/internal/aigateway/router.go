@@ -437,12 +437,15 @@ func ProbeSite(ctx context.Context, site model.AiProviderSite) (status string, m
 	if strings.TrimSpace(site.APIKey) == "" {
 		return "error", "尚未填写 API Key", nil
 	}
-	client := &http.Client{Timeout: 12 * time.Second}
+	client := &http.Client{Timeout: 12 * time.Second, Transport: sharedGatewayTransport}
 	root := normalizeRootURL(site.BaseURL)
 
 	if proto == "sandai_cn" {
 		probeURL := root + "/v2/generations/9223372036854775807"
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+		if err != nil {
+			return "error", "构造 Sand AI 探测请求失败: " + err.Error(), nil
+		}
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(site.APIKey))
 		resp, err := client.Do(req)
 		if err != nil {
@@ -461,7 +464,10 @@ func ProbeSite(ctx context.Context, site model.AiProviderSite) (status string, m
 
 	if proto == "vidu" {
 		probeURL := root + "/ent/v2/tasks/0/creations"
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+		if err != nil {
+			return "error", "构造生数 Vidu 探测请求失败: " + err.Error(), nil
+		}
 		req.Header.Set("Authorization", "Token "+strings.TrimSpace(site.APIKey))
 		req.Header.Set("Accept", "application/json")
 		resp, err := client.Do(req)
@@ -481,7 +487,10 @@ func ProbeSite(ctx context.Context, site model.AiProviderSite) (status string, m
 
 	if proto == "kling" {
 		probeURL := root + "/v1/videos/text2video?pageNum=1&pageSize=1"
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+		if err != nil {
+			return "error", "构造快手可灵探测请求失败: " + err.Error(), nil
+		}
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(site.APIKey))
 		req.Header.Set("Accept", "application/json")
 		resp, err := client.Do(req)

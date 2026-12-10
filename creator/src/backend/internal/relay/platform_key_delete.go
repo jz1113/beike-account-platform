@@ -1,11 +1,43 @@
 package relay
 
 import (
+	relaydomain "beike.local/cloud/src/backend/internal/relay/domain"
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"strings"
 )
+
+const maxPlatformKeyPoints = float64(math.MaxInt64/relaydomain.MicrosPerPoint) / 2
+
+func pointsToPositiveMicros(points float64, invalidMsg string) (int64, error) {
+	if math.IsNaN(points) || math.IsInf(points, 0) || points <= 0 || points > maxPlatformKeyPoints {
+		return 0, errors.New(invalidMsg)
+	}
+	micros := int64(math.Round(points * float64(relaydomain.MicrosPerPoint)))
+	if micros <= 0 {
+		return 0, errors.New(invalidMsg)
+	}
+	return micros, nil
+}
+
+func proportionalMigratedBalances(microsTotal, available, grantMicros, purchasedMicros int64) (migratedGrant, migratedPurchased int64) {
+	if available <= 0 || microsTotal <= 0 {
+		return 0, 0
+	}
+	effectiveGrant := min(max(0, grantMicros), microsTotal)
+	effectivePurchased := max(0, purchasedMicros)
+	if effectiveGrant+effectivePurchased == 0 {
+		effectivePurchased = microsTotal
+	}
+	if effectiveGrant > 0 {
+		migratedGrant = int64(math.Round(float64(effectiveGrant) * (float64(available) / float64(microsTotal))))
+		migratedGrant = min(max(0, migratedGrant), min(available, effectiveGrant))
+	}
+	migratedPurchased = available - migratedGrant
+	return migratedGrant, migratedPurchased
+}
 
 var (
 	// ErrPlatformKeyNotFound 表示指定的专属算力卡密不存在或已被删除。

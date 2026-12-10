@@ -82,9 +82,7 @@ const destinations: Readonly<Record<string, string>> = {
   '/ai/relay-channels': '/ai/channels',
   '/tech/ai/relay-channels': '/ai/channels',
   '/admin/channels': '/ai/channels',
-  '/tech/ai/models': '/ai/models',
   '/tech/ai/projects': '/ai/projects',
-  '/tech/models': '/ai/models',
   '/tech/tasks': '/ai/channels',
   '/tech/gateway': '/tech/platform',
   '/tech/keys': '/tech/platform?tab=registry',
@@ -100,7 +98,9 @@ const destinations: Readonly<Record<string, string>> = {
   '/ai': '/ai/channels',
 };
 
-const retiredChannelViews: Readonly<Record<string, 'billing' | 'keys'>> = {
+type RetiredChannelView = 'billing' | 'keys' | 'models';
+
+const retiredChannelViews: Readonly<Record<string, RetiredChannelView>> = {
   '/ai/billing-logs': 'billing',
   '/tech/ai/billing-logs': 'billing',
   '/ai/gpu-logs': 'billing',
@@ -111,26 +111,51 @@ const retiredChannelViews: Readonly<Record<string, 'billing' | 'keys'>> = {
   '/tech/ai/keys': 'keys',
   '/tech/commercial': 'keys',
   '/admin/keys': 'keys',
+  '/ai/models': 'models',
+  '/tech/ai/models': 'models',
+  '/tech/models': 'models',
 };
 
-function channelHref(search: string, hash: string, fixedView?: 'billing' | 'keys'): string {
+function channelHref(search: string, hash: string, fixedView?: RetiredChannelView): string {
   const params = new URLSearchParams(search);
   const oldTab = params.get('tab');
   const hasOldTab = oldTab === 'keys' || oldTab === 'models' || oldTab === 'projects';
   const view = params.get('view');
-  if (!fixedView && !hasOldTab && view !== 'table' && view !== 'gpu-logs') return '/ai/channels' + search + hash;
+  const sub = params.get('sub');
+  const hasModelSub = sub === 'pricing' || sub === 'calculator';
+  if (
+    !fixedView &&
+    !hasOldTab &&
+    view !== 'table' &&
+    view !== 'gpu-logs' &&
+    view !== 'calculator' &&
+    !(view === 'models' && hasModelSub)
+  ) {
+    return '/ai/channels' + search + hash;
+  }
 
   for (const oldSection of ['keys', 'models', 'projects']) params.delete('tab', oldSection);
   params.delete('view');
+  if (hasModelSub) params.delete('sub');
   const filters = params.toString();
   const currentView =
     view === 'gpu-logs'
       ? 'billing'
-      : view === 'storage' || view === 'billing' || view === 'keys' || view === 'table'
-        ? view
-        : null;
-  const selected = fixedView || currentView || (hasOldTab ? oldTab : 'table');
-  if (selected === 'models' || selected === 'projects' || selected === 'table') {
+      : view === 'calculator'
+        ? 'pricing'
+        : view === 'storage' ||
+            view === 'billing' ||
+            view === 'keys' ||
+            view === 'models' ||
+            view === 'pricing' ||
+            view === 'table'
+          ? view
+          : null;
+  let selected = fixedView || currentView || (hasOldTab ? oldTab : 'table');
+  if (selected === 'models' && hasModelSub) {
+    selected = 'pricing';
+  }
+  if (selected === 'projects' || selected === 'table') {
     const path = selected === 'table' ? '/ai/channels' : '/ai/' + selected;
     return path + (filters ? '?' + filters : '') + hash;
   }

@@ -25,7 +25,7 @@ function buildSmoothPath(points: { x: number; y: number }[]): string {
 }
 
 export function formatKBps(kbps: number): string {
-  if (!kbps || kbps <= 0) return '0 KB/s';
+  if (!Number.isFinite(kbps) || kbps <= 0) return '0 KB/s';
   if (kbps >= 1024) return `${(kbps / 1024).toFixed(2)} MB/s`;
   return `${kbps.toFixed(1)} KB/s`;
 }
@@ -77,22 +77,28 @@ export const BaotaMonitorChart: React.FC<BaotaMonitorChartProps> = ({
   const plotH = height - padT - padB;
 
   const isNet = mode === 'net';
-  const primaryVals = series.map((p) => (isNet ? p.netTxKBps : p.cpuPct));
-  const secondaryVals = series.map((p) => (isNet ? p.netRxKBps : p.memPct));
+  const sanitize = (v: number) => (Number.isFinite(v) ? v : 0);
+  const primaryVals = series.map((p) =>
+    sanitize(isNet ? p.netTxKBps : p.cpuPct),
+  );
+  const secondaryVals = series.map((p) =>
+    sanitize(isNet ? p.netRxKBps : p.memPct),
+  );
 
   const maxVal = useMemo(() => {
     if (!isNet) return 100;
     const peak = Math.max(...primaryVals, ...secondaryVals, 8);
-    if (peak <= 10) return 10;
+    if (!Number.isFinite(peak) || peak <= 10) return 10;
     if (peak <= 50) return Math.ceil(peak / 10) * 10;
     if (peak <= 500) return Math.ceil(peak / 50) * 50;
     return Math.ceil(peak / 200) * 200;
   }, [isNet, primaryVals, secondaryVals]);
 
   const toCoords = (vals: number[]) =>
-    vals.map((v, i) => {
+    vals.map((raw, i) => {
+      const v = Number.isFinite(raw) ? raw : 0;
       const ratioX = series.length > 1 ? i / (series.length - 1) : 0;
-      const ratioY = Math.max(0, Math.min(1, v / maxVal));
+      const ratioY = maxVal > 0 ? Math.max(0, Math.min(1, v / maxVal)) : 0;
       return {
         x: padL + ratioX * plotW,
         y: padT + plotH - ratioY * plotH,
@@ -120,8 +126,9 @@ export const BaotaMonitorChart: React.FC<BaotaMonitorChartProps> = ({
     return [0, Math.floor((n - 1) / 3), Math.floor(((n - 1) * 2) / 3), n - 1];
   }, [series]);
 
-  const activePoint = hoverIdx !== null ? series[hoverIdx] : null;
-  const activeX = hoverIdx !== null ? ptsA[hoverIdx]?.x : null;
+  const activePoint = hoverIdx !== null ? series[hoverIdx] : undefined;
+  const ptA = hoverIdx !== null ? ptsA[hoverIdx] : undefined;
+  const ptB = hoverIdx !== null ? ptsB[hoverIdx] : undefined;
 
   const colorA = 'var(--ant-blue-7)';
   const colorB = 'var(--ant-green-8)';
@@ -220,28 +227,28 @@ export const BaotaMonitorChart: React.FC<BaotaMonitorChartProps> = ({
         )}
 
         {/* 悬停准星竖线与圆点 */}
-        {hoverIdx !== null && activeX !== null && (
+        {ptA && ptB && (
           <g>
             <line
-              x1={activeX}
+              x1={ptA.x}
               y1={padT}
-              x2={activeX}
+              x2={ptA.x}
               y2={padT + plotH}
               stroke="var(--ant-color-text-secondary)"
               strokeDasharray="3 3"
               strokeWidth={1}
             />
             <circle
-              cx={ptsA[hoverIdx].x}
-              cy={ptsA[hoverIdx].y}
+              cx={ptA.x}
+              cy={ptA.y}
               r={4}
               fill="var(--ant-color-bg-container)"
               stroke={colorA}
               strokeWidth={2}
             />
             <circle
-              cx={ptsB[hoverIdx].x}
-              cy={ptsB[hoverIdx].y}
+              cx={ptB.x}
+              cy={ptB.y}
               r={4}
               fill="var(--ant-color-bg-container)"
               stroke={colorB}
@@ -268,7 +275,7 @@ export const BaotaMonitorChart: React.FC<BaotaMonitorChartProps> = ({
       </svg>
 
       {/* 悬浮浮层卡片 */}
-      {activePoint && hoverIdx !== null && (
+      {activePoint && ptA && ptB && (
         <div
           style={{
             position: 'absolute',
@@ -297,7 +304,7 @@ export const BaotaMonitorChart: React.FC<BaotaMonitorChartProps> = ({
             <b>
               {isNet
                 ? formatKBps(activePoint.netTxKBps)
-                : `${activePoint.cpuPct}%`}
+                : `${sanitize(activePoint.cpuPct)}%`}
             </b>
           </div>
           <div>
@@ -305,7 +312,7 @@ export const BaotaMonitorChart: React.FC<BaotaMonitorChartProps> = ({
             <b>
               {isNet
                 ? formatKBps(activePoint.netRxKBps)
-                : `${activePoint.memPct}%`}
+                : `${sanitize(activePoint.memPct)}%`}
             </b>
           </div>
         </div>

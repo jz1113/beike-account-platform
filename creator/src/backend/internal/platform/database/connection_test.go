@@ -2,6 +2,8 @@ package database
 
 import (
 	"context"
+	"database/sql/driver"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -305,5 +307,144 @@ func TestCheckpointModes(t *testing.T) {
 	}
 	if info, statErr := os.Stat(dbPath + "-wal"); statErr == nil && info.Size() != 0 {
 		t.Fatalf("expected WAL truncated to 0 bytes, got %d", info.Size())
+	}
+}
+
+func TestPoolReadOnlyTxCloseAndResetDoNotReleaseWriteLock(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "ro-tx-lock.db")
+	t.Cleanup(func() { ClosePath(dbPath) })
+
+	db, err := OpenWrite(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE "t" ("v" INTEGER); INSERT INTO "t" VALUES (1);`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	p, err := getPool(dbPath, false, sqliteWriteOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := &pooledConnector{pool: p}
+
+	// 1) 写连接持有池写锁
+	writer, err := conn.Connect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtx, err := writer.(*pooledConn).BeginTx(context.Background(), driver.TxOptions{ReadOnly: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = wtx.Rollback()
+		_ = writer.Close()
+	}()
+
+	// 2) 只读事务未提交直接 ResetSession 和 Close，绝不能偷放池写锁
+	roConn1, err := conn.Connect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := roConn1.(*pooledConn).BeginTx(context.Background(), driver.TxOptions{ReadOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := roConn1.(*pooledConn).ResetSession(context.Background()); err != nil {
+		t.Fatalf("readonly ResetSession failed: %v", err)
+	}
+	_ = roConn1.Close()
+
+	roConn2, err := conn.Connect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := roConn2.(*pooledConn).BeginTx(context.Background(), driver.TxOptions{ReadOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := roConn2.Close(); err != nil {
+		t.Fatalf("readonly Close failed: %v", err)
+	}
+
+	// 3) 此时池写锁必须仍被 writer 独占，新的写锁请求必须超时阻塞
+	tryCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	if err := p.acquireWrite(tryCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected pool write lock to remain held by active writer, got err=%v", err)
+	}
+}
+
+func TestPoolQueryContextReturningSerializesWrites(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "returning-write.db")
+	t.Cleanup(func() { ClosePath(dbPath) })
+
+	db, err := OpenWrite(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE "seq" ("id" INTEGER PRIMARY KEY, "n" INTEGER); INSERT INTO "seq" VALUES (1, 0);`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	const workers = 10
+	const iters = 10
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers*iters)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < iters; i++ {
+				wdb, openErr := OpenRequired(dbPath)
+				if openErr != nil {
+					errCh <- openErr
+					return
+				}
+				var next int
+				err := wdb.QueryRowContext(context.Background(), `UPDATE "seq" SET "n" = "n" + 1 WHERE "id" = 1 RETURNING "n"`).Scan(&next)
+				_ = wdb.Close()
+				if err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for e := range errCh {
+		t.Fatalf("concurrent UPDATE RETURNING failed: %v", e)
+	}
+
+	checkDB, err := OpenRequired(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkDB.Close()
+	var total int
+	if err := checkDB.QueryRow(`SELECT "n" FROM "seq" WHERE "id" = 1`).Scan(&total); err != nil || total != workers*iters {
+		t.Fatalf("expected total=%d, got %d err=%v", workers*iters, total, err)
+	}
+}
+
+type failingTx struct{ err error }
+
+func (f failingTx) Commit() error   { return f.err }
+func (f failingTx) Rollback() error { return f.err }
+
+func TestPoolTxCommitOrRollbackErrorMarksConnDirty(t *testing.T) {
+	c1 := &pooledConn{}
+	tx1 := &pooledTx{conn: c1, inner: failingTx{err: errors.New("commit failed")}}
+	if err := tx1.Commit(); err == nil || !c1.dirty {
+		t.Fatalf("expected Commit error to mark conn dirty, got err=%v dirty=%v", err, c1.dirty)
+	}
+	c2 := &pooledConn{}
+	tx2 := &pooledTx{conn: c2, inner: failingTx{err: errors.New("rollback failed")}}
+	if err := tx2.Rollback(); err == nil || !c2.dirty {
+		t.Fatalf("expected Rollback error to mark conn dirty, got err=%v dirty=%v", err, c2.dirty)
 	}
 }

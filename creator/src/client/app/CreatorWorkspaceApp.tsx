@@ -38,11 +38,15 @@ const ImageLightboxModal = lazyWithRetry(() => import('@client/app/lightbox/Imag
 const CanvasWorkspaceView = lazyWithRetry(() => import('@client/features/canvas/CanvasWorkspaceView'));
 const GenerateWorkspace = lazyWithRetry(() => import('@client/features/generate/GenerateWorkspace'));
 const ProjectDeliveryModal = lazyWithRetry(() => import('@client/features/delivery/ProjectDeliveryModal'));
+const AccountCenterModal = lazyWithRetry(async () => ({
+  default: (await import('./AccountCenterModal')).AccountCenterModal,
+}));
+const NOOP = () => {};
 
 function resolveManageAiSettingsUrl(section?: string): string {
   const base = resolveAigcManageBaseUrl();
   if (section === 'chat' || section === 'image' || section === 'video' || section === 'voice') {
-    return `${base}/manage/ai/models`;
+    return `${base}/manage/ai/channels?view=models`;
   }
   if (section === 'storage') {
     return `${base}/manage/ai/channels?view=storage`;
@@ -88,7 +92,8 @@ export function CreatorWorkspaceApp() {
       backFromSettings: s.backFromSettings,
     })),
   );
-  const { user, enterpriseMode } = useAuthSession();
+  const { authenticated, user, enterpriseMode } = useAuthSession();
+  const mustChangePwd = Boolean(authenticated && user?.mustChangePwd);
   useEffect(() => {
     if (enterpriseMode && locale !== 'zh-CN') {
       void setLocale('zh-CN');
@@ -416,6 +421,11 @@ export function CreatorWorkspaceApp() {
           <AIAssistantDrawer />
         </AppErrorBoundary>}
       </Suspense>
+      {mustChangePwd && (
+        <Suspense fallback={null}>
+          <AccountCenterModal open initialTab="security" onClose={NOOP} />
+        </Suspense>
+      )}
 
 
     </div>

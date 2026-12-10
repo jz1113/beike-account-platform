@@ -232,6 +232,45 @@ class PruneReleasesTest(unittest.TestCase):
         self.assertFalse(old_dir.exists())
         self.assertTrue(active_dir.is_dir())
 
+    def test_clean_tmp_removes_expired_deploy_and_unit_backup_dirs(self):
+        active_dir = make_release_dir(self.releases_dir, "beike-aigc-linux-amd64-20261205-162000")
+        (self.server_root / "current").symlink_to(active_dir)
+
+        old_stage = self.tmp_dir / ".beike-deploy-release1-1234"
+        fresh_stage = self.tmp_dir / ".beike-deploy-release2-5678"
+        old_unit = self.tmp_dir / ".beike-unit-backup-1234"
+        fresh_unit = self.tmp_dir / ".beike-unit-backup-5678"
+        unrelated_dir = self.tmp_dir / ".other-tmp-dir"
+        target_outside = self.root / "outside_target"
+        target_outside.mkdir()
+        symlink_stage = self.tmp_dir / ".beike-deploy-symlink-9999"
+        symlink_stage.symlink_to(target_outside)
+
+        for d in (old_stage, fresh_stage, old_unit, fresh_unit, unrelated_dir):
+            d.mkdir()
+            (d / "f.txt").write_text("x", encoding="utf-8")
+
+        stale_ts = time.time() - 7200
+        os.utime(old_stage, (stale_ts, stale_ts))
+        os.utime(old_unit, (stale_ts, stale_ts))
+        os.utime(unrelated_dir, (stale_ts, stale_ts))
+
+        res = self.run_cli(
+            "--server-root", str(self.server_root),
+            "--keep", "1",
+            "--clean-tmp",
+            "--tmp-min-age", "3600",
+            "--tmp-dir", str(self.tmp_dir),
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(old_stage.exists())
+        self.assertFalse(old_unit.exists())
+        self.assertTrue(fresh_stage.is_dir())
+        self.assertTrue(fresh_unit.is_dir())
+        self.assertTrue(unrelated_dir.is_dir())
+        self.assertTrue(symlink_stage.is_symlink())
+        self.assertTrue(target_outside.is_dir())
+
 
 if __name__ == "__main__":
     unittest.main()

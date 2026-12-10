@@ -1,5 +1,4 @@
 import {
-  CalculatorOutlined,
   EditOutlined,
   RiseOutlined,
   SearchOutlined,
@@ -13,6 +12,7 @@ import {
 } from '@ant-design/pro-components';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Alert,
   App,
   Button,
   Card,
@@ -31,16 +31,37 @@ import type { ColumnsType } from 'antd/es/table';
 import React, { useMemo, useState } from 'react';
 import { AiVendorLogo } from '@/components';
 import { requestCreatorAdminJson } from '@/services/creatorAdminApi';
-import type {
-  PricingModelItemDTO,
-  PricingSettingDTO,
-} from './aiPriceCalculator';
+
+interface PricingSettingDTO {
+  pointsPerYuan: number;
+  usdToCnyRate: number;
+  minMarginBp: number;
+  strategy: string;
+  costAveragingMode: string;
+  lowBalanceCents: number;
+}
+
+interface PricingModelItemDTO {
+  modelId: string;
+  name: string;
+  vendor: string;
+  modality: string;
+  billing: string;
+  unit: string;
+  pricePoints: number;
+  priceInPoints: number;
+  priceOutPoints: number;
+  priceCnyYuan: number;
+  avgCostCnyYuan: number;
+  avgMarginPercent: number;
+  suggestedPoints?: number;
+  boundChannelCount: number;
+  status: string;
+  enabled: boolean;
+  archived?: boolean;
+}
 
 const { Text } = Typography;
-
-interface AiPricingPanelProps {
-  onOpenCalculator?: (modelId: string) => void;
-}
 
 const MODALITY_LABELS: Record<string, { label: string; color: string }> = {
   multimodal: { label: '多模态对话', color: 'blue' },
@@ -57,9 +78,7 @@ const STATUS_META: Record<string, { label: string; color: string }> = {
   unconfigured: { label: '未绑渠道', color: 'default' },
 };
 
-export const AiPricingPanel: React.FC<AiPricingPanelProps> = ({
-  onOpenCalculator,
-}) => {
+export const AiPricingPanel: React.FC = () => {
   const { message } = App.useApp();
   const queryClient = useQueryClient();
   const [modality, setModality] = useState<string>('all');
@@ -69,9 +88,9 @@ export const AiPricingPanel: React.FC<AiPricingPanelProps> = ({
     null,
   );
   const [autoRaising, setAutoRaising] = useState(false);
-  const [savingId, setSavingId] = useState<string>('');
+  const [savingIds, setSavingIds] = useState<Set<string>>(() => new Set());
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['tech-ai-pricing'],
     queryFn: () =>
       requestCreatorAdminJson<{
@@ -101,7 +120,12 @@ export const AiPricingPanel: React.FC<AiPricingPanelProps> = ({
     row: PricingModelItemDTO,
     enabled: boolean,
   ) => {
-    setSavingId(row.modelId);
+    if (savingIds.has(row.modelId)) return;
+    setSavingIds((prev) => {
+      const next = new Set(prev);
+      next.add(row.modelId);
+      return next;
+    });
     try {
       const targetUrl = row.modelId.includes('/')
         ? `/api/admin/pricing/models/_?modelId=${encodeURIComponent(row.modelId)}`
@@ -117,7 +141,11 @@ export const AiPricingPanel: React.FC<AiPricingPanelProps> = ({
     } catch (err) {
       message.error(err instanceof Error ? err.message : '更新状态失败');
     } finally {
-      setSavingId('');
+      setSavingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(row.modelId);
+        return next;
+      });
     }
   };
 
@@ -203,6 +231,8 @@ export const AiPricingPanel: React.FC<AiPricingPanelProps> = ({
       width: 165,
       render: (_, r) => {
         const st = STATUS_META[r.status] || STATUS_META.unconfigured;
+        const avgCost = Number(r.avgCostCnyYuan);
+        const avgMargin = Number(r.avgMarginPercent);
         return (
           <Space size={6} wrap>
             <Tag color={st.color} style={{ margin: 0 }}>
@@ -210,8 +240,8 @@ export const AiPricingPanel: React.FC<AiPricingPanelProps> = ({
             </Tag>
             {r.boundChannelCount > 0 && (
               <Text type="secondary" style={{ fontSize: 12 }}>
-                ¥{Number(r.avgCostCnyYuan || 0).toFixed(3)} ·{' '}
-                {Number(r.avgMarginPercent || 0).toFixed(1)}%
+                {Number.isFinite(avgCost) ? `¥${avgCost.toFixed(3)}` : '—'} ·{' '}
+                {Number.isFinite(avgMargin) ? `${avgMargin.toFixed(1)}%` : '—'}
               </Text>
             )}
           </Space>
@@ -227,7 +257,7 @@ export const AiPricingPanel: React.FC<AiPricingPanelProps> = ({
         <Switch
           size="small"
           checked={enabled}
-          loading={savingId === r.modelId}
+          loading={savingIds.has(r.modelId)}
           onChange={(checked) => handleToggleEnabled(r, checked)}
         />
       ),
@@ -235,34 +265,34 @@ export const AiPricingPanel: React.FC<AiPricingPanelProps> = ({
     {
       title: '操作',
       key: 'actions',
-      width: 145,
+      width: 90,
       render: (_, r) => (
-        <Space size={4}>
-          <Button
-            type="link"
-            size="small"
-            icon={<EditOutlined />}
-            onClick={() => setEditingModel(r)}
-          >
-            调价
-          </Button>
-          {onOpenCalculator && (
-            <Button
-              type="link"
-              size="small"
-              icon={<CalculatorOutlined />}
-              onClick={() => onOpenCalculator(r.modelId)}
-            >
-              测算
-            </Button>
-          )}
-        </Space>
+        <Button
+          type="link"
+          size="small"
+          icon={<EditOutlined />}
+          onClick={() => setEditingModel(r)}
+        >
+          调价
+        </Button>
       ),
     },
   ];
 
   return (
     <Flex vertical gap={12}>
+      {isError && (
+        <Alert
+          showIcon
+          type="error"
+          title="算力积分定价数据读取失败"
+          action={
+            <Button size="small" onClick={() => void refetch()}>
+              重试
+            </Button>
+          }
+        />
+      )}
       <Card
         size="small"
         variant="outlined"
@@ -376,7 +406,7 @@ export const AiPricingPanel: React.FC<AiPricingPanelProps> = ({
                 ),
                 strategy: setting.strategy || 'cost_first',
                 lowBalanceYuan: Math.round(
-                  (setting.lowBalanceCents || 5000) / 100,
+                  (setting.lowBalanceCents ?? 5000) / 100,
                 ),
               }
             : undefined

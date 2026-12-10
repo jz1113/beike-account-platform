@@ -1943,7 +1943,7 @@ func TestJdProxyTransportBypassAndTimeouts(t *testing.T) {
 	if tr.MaxIdleConns != 256 || tr.MaxIdleConnsPerHost != 64 {
 		t.Fatalf("连接池配置不符合预期: MaxIdleConns=%d MaxIdleConnsPerHost=%d", tr.MaxIdleConns, tr.MaxIdleConnsPerHost)
 	}
-	if tr.TLSHandshakeTimeout != 10*time.Second || tr.ResponseHeaderTimeout != 18*time.Second {
+	if tr.TLSHandshakeTimeout != 10*time.Second || tr.ResponseHeaderTimeout != 22*time.Second {
 		t.Fatalf("超时配置不符合预期: TLS=%v RespHeader=%v", tr.TLSHandshakeTimeout, tr.ResponseHeaderTimeout)
 	}
 	if tr.ForceAttemptHTTP2 || tr.TLSNextProto == nil || len(tr.TLSNextProto) != 0 ||

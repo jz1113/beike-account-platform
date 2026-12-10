@@ -62,7 +62,7 @@ const brands: ChannelBrand[] = [
   { names: ['Sand AI'], domains: ['sand.ai', 'sandai.cn'], image: sandai },
   {
     names: ['千问创作'],
-    domains: ['qianwenaiapi.com', 'qianwenai.com'],
+    domains: ['qianwenaiapi.com', 'qianwenai.com', 'open-api-create.qianwen.com'],
     image: qwen,
   },
   {

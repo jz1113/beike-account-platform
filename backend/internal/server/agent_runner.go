@@ -497,12 +497,6 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 		if projectKey != "" && projectKey != "global" {
 			scopeType = "project"
 		}
-		if cu != nil {
-			if code, msg := s.checkActorAiQuotaAvailable(r.Context(), cu, modelID); code != 0 {
-				resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: prompt, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
-				return msg
-			}
-		}
 		actor := s.actorNameForLog(r)
 		var ownerSubject string
 		if cu != nil && cu.ID > 0 {
@@ -525,7 +519,16 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 			if strings.TrimSpace(modelID) == "" {
 				modelID = "gpt-image-2"
 			}
-			task, tErr := aigateway.SubmitImageGeneration(r.Context(), s.store, aigateway.ImageInvokeRequest{
+			var forcedSelfHostSiteID int64
+			if cu != nil {
+				code, msg, selfHostSiteID := s.checkActorAiQuotaAvailableForRoute(r.Context(), cu, modelID, 0, nil)
+				if code != 0 {
+					resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: prompt, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
+					return msg
+				}
+				forcedSelfHostSiteID = selfHostSiteID
+			}
+			imgReq := aigateway.ImageInvokeRequest{
 				Model:        modelID,
 				Prompt:       prompt,
 				AspectRatio:  aspectRatio,
@@ -537,7 +540,12 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 				CreatedBy:    actor,
 				OwnerSubject: ownerSubject,
 				ClientIP:     ip,
-			})
+			}
+			if forcedSelfHostSiteID > 0 {
+				imgReq.SiteID = forcedSelfHostSiteID
+				imgReq.StrictSelfHost = true
+			}
+			task, tErr := aigateway.SubmitImageGeneration(r.Context(), s.store, imgReq)
 			if tErr != nil {
 				resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: prompt, Output: tErr.Error(), Success: false, ElapsedMs: time.Since(start).Milliseconds()})
 				return "图像生成提交失败: " + tErr.Error()
@@ -572,7 +580,16 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 		if duration <= 0 {
 			duration = 5
 		}
-		task, tErr := aigateway.SubmitVideoGeneration(r.Context(), s.store, aigateway.VideoInvokeRequest{
+		var forcedSelfHostSiteID int64
+		if cu != nil {
+			code, msg, selfHostSiteID := s.checkActorAiQuotaAvailableForRoute(r.Context(), cu, modelID, 0, nil)
+			if code != 0 {
+				resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: prompt, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
+				return msg
+			}
+			forcedSelfHostSiteID = selfHostSiteID
+		}
+		vidReq := aigateway.VideoInvokeRequest{
 			Model:         modelID,
 			Prompt:        prompt,
 			AspectRatio:   aspectRatio,
@@ -584,7 +601,12 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 			CreatedBy:     actor,
 			OwnerSubject:  ownerSubject,
 			ClientIP:      ip,
-		})
+		}
+		if forcedSelfHostSiteID > 0 {
+			vidReq.SiteID = forcedSelfHostSiteID
+			vidReq.StrictSelfHost = true
+		}
+		task, tErr := aigateway.SubmitVideoGeneration(r.Context(), s.store, vidReq)
 		if tErr != nil {
 			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: prompt, Output: tErr.Error(), Success: false, ElapsedMs: time.Since(start).Milliseconds()})
 			return "视频生成提交失败: " + tErr.Error()
@@ -800,7 +822,7 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 		},
 	}
 
-	client := &http.Client{Timeout: 45 * time.Second}
+	client := aigateway.NewSafeExternalHTTPClient(45*time.Second, !isProductionEnv(), true)
 	finalAnswer := ""
 	totalToolCalls, mediaToolCalls, scriptToolCalls := 0, 0, 0
 	const (
@@ -826,7 +848,11 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 			"tool_choice": "auto",
 			"temperature": 0.2,
 		})
-		httpReq, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, endpoint+"/chat/completions", bytes.NewReader(reqBody))
+		httpReq, reqErr := http.NewRequestWithContext(r.Context(), http.MethodPost, endpoint+"/chat/completions", bytes.NewReader(reqBody))
+		if reqErr != nil {
+			writeErr(w, http.StatusBadRequest, "构造大模型网关请求失败: "+reqErr.Error())
+			return
+		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		httpReq.Header.Set("Authorization", "Bearer "+apiKey)
 		httpResp, hErr := client.Do(httpReq)

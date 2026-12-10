@@ -143,10 +143,28 @@ func (s *Server) findJdCopyLintScriptPath(copySkill *model.CenterSkill) string {
 		candidates,
 		filepath.Join("builtin_skills", SkillCodeJdSeedCopywriting, "scripts", "jd_copy_lint.py"),
 		filepath.Join("internal", "server", "builtin_skills", SkillCodeJdSeedCopywriting, "scripts", "jd_copy_lint.py"),
+		filepath.Join("backend", "internal", "server", "builtin_skills", SkillCodeJdSeedCopywriting, "scripts", "jd_copy_lint.py"),
 	)
 	for _, p := range candidates {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			return p
+		}
+	}
+	// 若运行时尚未挂载技能文件，从内置 embed.FS 兜底释放脚本及违禁词库至 DataDir
+	if s != nil && s.store != nil {
+		if raw := mustReadEmbeddedSkillFile(SkillCodeJdSeedCopywriting, "scripts/jd_copy_lint.py"); raw != "" {
+			baseDir := filepath.Join(s.store.DataDir(), "skills", SkillCodeJdSeedCopywriting)
+			dst := filepath.Join(baseDir, "scripts", "jd_copy_lint.py")
+			if lex := mustReadEmbeddedSkillFile(SkillCodeJdSeedCopywriting, "resources/jd_banned_lexicon.json"); lex != "" {
+				lexDst := filepath.Join(baseDir, "resources", "jd_banned_lexicon.json")
+				if _, sErr := os.Stat(lexDst); sErr != nil {
+					_ = os.MkdirAll(filepath.Dir(lexDst), 0o755)
+					_ = os.WriteFile(lexDst, []byte(lex), 0o644)
+				}
+			}
+			if os.MkdirAll(filepath.Dir(dst), 0o755) == nil && os.WriteFile(dst, []byte(raw), 0o755) == nil {
+				return dst
+			}
 		}
 	}
 	return ""
@@ -433,7 +451,7 @@ func runJdCopyLintScript(ctx context.Context, scriptPath string, payload map[str
 		return nil, err
 	}
 
-	cmd := exec.CommandContext(ctx, "python3", scriptPath, "lint-json", "--json-stdin")
+	cmd := exec.CommandContext(ctx, "python3", "-B", scriptPath, "lint-json", "--json-stdin")
 	cmd.Stdin = bytes.NewReader(rawIn)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

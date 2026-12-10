@@ -40,8 +40,8 @@ func (s relayStore) effectiveChannelUsdRate(ctx context.Context, customFXRate st
 
 func (s relayStore) recordBalanceSyncErr(ctx context.Context, cfg config.Config, channelID, mode, msg string) (RelayChannelRecord, string, error) {
 	cleaned := strings.TrimSpace(msg)
-	if len(cleaned) > 180 {
-		cleaned = cleaned[:180] + "…"
+	if runes := []rune(cleaned); len(runes) > 180 {
+		cleaned = string(runes[:180]) + "…"
 	}
 	ts := nowTS()
 	_, _ = s.db.ExecContext(ctx, `

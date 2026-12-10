@@ -15,17 +15,17 @@ describe('统一工作区页签', () => {
     }]);
   });
 
-  it('把旧算力渠道标签合并到渠道与密钥，更新标签标题并保留筛选和锚点', () => {
+  it('把旧算力渠道标签合并到渠道与定价，更新标签标题并保留筛选和锚点', () => {
     const legacy = { ...page('/manage/tech/ai/relay-channels'), title: '创作算力渠道', href: '/ai/relay-channels?provider=demo#credential' };
     const [restored] = restoreWorkspaceTabs([legacy], origin);
     expect(restored).toMatchObject({
-      id: 'manage:/ai/channels', title: '渠道与密钥', iconKey: 'api',
+      id: 'manage:/ai/channels', title: '渠道与定价', iconKey: 'api',
       managePath: '/ai/channels', href: '/ai/channels?provider=demo#credential',
     });
     expect(restoreWorkspaceTabs([page('/ai/channels'), chat, legacy], origin)).toEqual([restored, chat]);
   });
 
-  it('账单、卡密和云存储共用一个标签，模型、项目和操作日志仍可单独恢复', () => {
+  it('账单、卡密、云存储和模型定价共用一个渠道与定价标签，项目和操作日志仍可单独恢复', () => {
     const billing = { ...page('/tech/ai/billing-logs'), href: '/tech/ai/billing-logs?tab=keys#recent' };
     const keys = { ...page('/ai/keys'), href: '/ai/keys?view=billing&tab=list#batch' };
     expect(restoreWorkspaceTabs([billing], origin)[0].href).toBe('/ai/channels?view=billing#recent');
@@ -36,10 +36,10 @@ describe('统一工作区页签', () => {
       page('/manage/admin/logs'),
     ], origin);
     expect(merged.map(({ id, href }) => [id, href])).toEqual([
-      ['manage:/ai/channels', '/ai/channels?view=keys&tab=list#batch'],
-      ['manage:/ai/models', '/ai/models#pricing'], ['manage:/ai/projects', '/ai/projects'], ['manage:/admin/logs', '/admin/logs'],
+      ['manage:/ai/channels', '/ai/channels?view=models#pricing'],
+      ['manage:/ai/projects', '/ai/projects'], ['manage:/admin/logs', '/admin/logs'],
     ]);
-    expect(merged.slice(0, 3).map(tab => tab.title)).toEqual(['渠道与密钥', '模型与定价', '项目AI配置']);
+    expect(merged.slice(0, 2).map(tab => tab.title)).toEqual(['渠道与定价', '项目AI配置']);
   });
 
   it('迁移旧缓存并合并别名，保留历史参数、锚点、创作对话和排序', () => {

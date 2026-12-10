@@ -162,7 +162,7 @@ func templateVars(req ImageRequest, images []string, taskID string) map[string]t
 }
 
 func renderTemplateCall(call templateCall, vars map[string]templateValue, apiKey string) (string, map[string]string, string, error) {
-	renderedURL, err := renderTemplateText(call.URL, vars)
+	renderedURL, err := renderTemplateURL(call.URL, vars)
 	if err != nil {
 		return "", nil, "", err
 	}
@@ -191,6 +191,34 @@ func renderTemplateCall(call templateCall, vars map[string]templateValue, apiKey
 		}
 	}
 	return renderedURL, headers, body, nil
+}
+
+func renderTemplateURL(rawURL string, vars map[string]templateValue) (string, error) {
+	if strings.Contains(rawURL, "{{apiKey}}") {
+		return "", MediaPrepareError{"API 密钥只能写在请求头"}
+	}
+	pathPart, queryPart, hasQuery := strings.Cut(rawURL, "?")
+	pathPairs := make([]string, 0, len(vars)*2)
+	queryPairs := make([]string, 0, len(vars)*2)
+	for key, value := range vars {
+		token := "{{" + key + "}}"
+		if strings.Contains(pathPart, token) {
+			pathPairs = append(pathPairs, token, url.PathEscape(value.text))
+		}
+		if hasQuery && strings.Contains(queryPart, token) {
+			queryPairs = append(queryPairs, token, url.QueryEscape(value.text))
+		}
+	}
+	if len(pathPairs) > 0 {
+		pathPart = strings.NewReplacer(pathPairs...).Replace(pathPart)
+	}
+	if !hasQuery {
+		return pathPart, nil
+	}
+	if len(queryPairs) > 0 {
+		queryPart = strings.NewReplacer(queryPairs...).Replace(queryPart)
+	}
+	return pathPart + "?" + queryPart, nil
 }
 
 func renderTemplateText(text string, vars map[string]templateValue) (string, error) {

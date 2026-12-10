@@ -52,23 +52,27 @@ export function AccountCenterModal({
   const { message: toastMsg, show: showToast } = useToast(3000);
   const [activeTab, setActiveTab] = useState<PrimaryTabKey>(() => resolveTabMapping(initialTab).primary);
   const [subMode, setSubMode] = useState<AccountSubMode>(() => resolveTabMapping(initialTab).subMode);
-  const dialogRef = useModalDialog(open, onClose);
+  const forcePasswordChange = Boolean(authenticated && user?.mustChangePwd);
+  const effectiveTab: PrimaryTabKey = forcePasswordChange ? 'account' : activeTab;
+  const effectiveSubMode: AccountSubMode = forcePasswordChange ? 'security' : subMode;
+  const handleRequestClose = forcePasswordChange ? undefined : onClose;
+  const dialogRef = useModalDialog(open, handleRequestClose);
   useScrollLock(open, 'body');
 
   useEffect(() => {
     if (open) {
-      const mapped = resolveTabMapping(initialTab);
+      const mapped = resolveTabMapping(forcePasswordChange ? 'security' : initialTab);
       setActiveTab(mapped.primary);
       setSubMode(mapped.subMode);
     }
-  }, [open, initialTab]);
+  }, [open, initialTab, forcePasswordChange]);
 
   if (!open || typeof document === 'undefined') return null;
 
   return createPortal(
     <div
       className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[2px]"
-      onClick={onClose}
+      onClick={handleRequestClose}
     >
       <div
         ref={dialogRef}
@@ -84,14 +88,16 @@ export function AccountCenterModal({
             <Settings2 className="h-4 w-4 text-slate-600 dark:text-zinc-300" />
             <h2 className="text-base font-semibold tracking-tight">个人中心</h2>
           </div>
-          <button
-            type="button"
-            aria-label="关闭个人中心"
-            onClick={onClose}
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-white"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          {!forcePasswordChange && (
+            <button
+              type="button"
+              aria-label="关闭个人中心"
+              onClick={onClose}
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
         {toastMsg && (
@@ -116,45 +122,47 @@ export function AccountCenterModal({
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            <div className="shrink-0 px-5 pt-3.5">
-              <div
-                role="tablist"
-                aria-label="个人中心分类"
-                className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 dark:bg-white/[0.06]"
-              >
-                {TABS.map(({ id, label, icon: Icon }) => {
-                  const selected = activeTab === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      onClick={() => {
-                        setActiveTab(id);
-                        if (id === 'account') setSubMode('view');
-                      }}
-                      className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium transition ${
-                        selected
-                          ? 'bg-white text-slate-900 shadow-2xs dark:bg-[#24242a] dark:text-white'
-                          : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white'
-                      }`}
-                    >
-                      <Icon className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{label}</span>
-                    </button>
-                  );
-                })}
+            {!forcePasswordChange && (
+              <div className="shrink-0 px-5 pt-3.5">
+                <div
+                  role="tablist"
+                  aria-label="个人中心分类"
+                  className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 dark:bg-white/[0.06]"
+                >
+                  {TABS.map(({ id, label, icon: Icon }) => {
+                    const selected = effectiveTab === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        onClick={() => {
+                          setActiveTab(id);
+                          if (id === 'account') setSubMode('view');
+                        }}
+                        className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium transition ${
+                          selected
+                            ? 'bg-white text-slate-900 shadow-2xs dark:bg-[#24242a] dark:text-white'
+                            : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
+            )}
 
             <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-              {activeTab === 'usage' && (
+              {effectiveTab === 'usage' && (
                 <div className="settings-workspace !block">
                   <UsageTab />
                 </div>
               )}
-              {activeTab === 'account' && subMode === 'view' && (
+              {effectiveTab === 'account' && effectiveSubMode === 'view' && (
                 <AccountOverviewTab
                   user={user}
                   localAvatar={profile.avatar}
@@ -166,7 +174,7 @@ export function AccountCenterModal({
                   onClose={onClose}
                 />
               )}
-              {activeTab === 'account' && subMode === 'profile' && (
+              {effectiveTab === 'account' && effectiveSubMode === 'profile' && (
                 <div className="space-y-3">
                   <button
                     type="button"
@@ -187,16 +195,18 @@ export function AccountCenterModal({
                   />
                 </div>
               )}
-              {activeTab === 'account' && subMode === 'security' && (
+              {effectiveTab === 'account' && effectiveSubMode === 'security' && (
                 <div className="space-y-3">
-                  <button
-                    type="button"
-                    onClick={() => setSubMode('view')}
-                    className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-white/15 dark:bg-white/5 dark:text-zinc-200 dark:hover:bg-white/10"
-                  >
-                    <ArrowLeft className="h-3.5 w-3.5" />
-                    <span>返回账号概览</span>
-                  </button>
+                  {!forcePasswordChange && (
+                    <button
+                      type="button"
+                      onClick={() => setSubMode('view')}
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-white/15 dark:bg-white/5 dark:text-zinc-200 dark:hover:bg-white/10"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" />
+                      <span>返回账号概览</span>
+                    </button>
+                  )}
                   <AccountSecurityTab
                     user={user}
                     onPasswordChanged={async () => {
@@ -204,7 +214,7 @@ export function AccountCenterModal({
                       await signOut();
                       openAuthModal();
                     }}
-                    onCancel={() => setSubMode('view')}
+                    onCancel={forcePasswordChange ? undefined : () => setSubMode('view')}
                   />
                 </div>
               )}

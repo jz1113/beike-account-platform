@@ -38,6 +38,7 @@ const modalListeners = new Set<() => void>();
 // 首次身份、权限和工作区只以当前 Cookie 对应的服务端响应为准。
 let currentState: AuthSessionState = DEFAULT_STATE;
 let inFlightFetch: Promise<AuthSessionState> | null = null;
+let inFlightRevision = -1;
 let lastFetchedAt = 0;
 let sessionRevision = 0;
 let inFlightCatalogFetch: Promise<void> | null = null;
@@ -81,6 +82,8 @@ function publish(next: AuthSessionState) {
 
 export function setAuthSessionState(payload: AuthSessionPayload): void {
   sessionRevision++;
+  inFlightFetch = null;
+  inFlightRevision = -1;
   saveCreatorSessionSnapshot(payload);
   publish({
     ready: true,
@@ -116,10 +119,10 @@ export async function refreshAuthSession(force = true): Promise<AuthSessionState
   if (force) {
     void refreshPlatformRelayCatalog(true);
   }
-  if (inFlightFetch) return inFlightFetch;
+  if (inFlightFetch && inFlightRevision === sessionRevision) return inFlightFetch;
   const revision = sessionRevision;
   const ticket = consumeUrlSSOTicket();
-  inFlightFetch = fetchAuthMe(ticket)
+  const pending = fetchAuthMe(ticket)
     .then((res): AuthSessionState => {
       if (revision !== sessionRevision) return currentState;
       lastFetchedAt = Date.now();
@@ -143,9 +146,14 @@ export async function refreshAuthSession(force = true): Promise<AuthSessionState
       return next;
     })
     .finally(() => {
-      inFlightFetch = null;
+      if (inFlightFetch === pending) {
+        inFlightFetch = null;
+        inFlightRevision = -1;
+      }
     });
-  return inFlightFetch;
+  inFlightFetch = pending;
+  inFlightRevision = revision;
+  return pending;
 }
 
 export async function signOutAuthSession(): Promise<void> {

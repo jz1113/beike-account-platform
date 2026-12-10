@@ -21,6 +21,8 @@ type openAPICaller struct {
 	user        *model.User
 	scopeType   string
 	projectKeys []string
+	channel     string
+	extraConfig string
 }
 
 func (s *Server) requireOpenAPIAccess(next func(w http.ResponseWriter, r *http.Request, caller openAPICaller)) http.HandlerFunc {
@@ -44,6 +46,8 @@ func (s *Server) requireOpenAPIAccess(next func(w http.ResponseWriter, r *http.R
 				label:       "APIKey:" + k.Name,
 				scopeType:   k.ScopeType,
 				projectKeys: k.ProjectKeys,
+				channel:     k.Channel,
+				extraConfig: k.ExtraConfig,
 			})
 			return
 		}

@@ -205,7 +205,7 @@ export function AccountSecurityTab({
 }: {
   user: AuthUserSummary;
   onPasswordChanged: () => Promise<void>;
-  onCancel: () => void;
+  onCancel?: () => void;
 }) {
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -272,13 +272,15 @@ export function AccountSecurityTab({
         </label>
         {error && <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">{error}</p>}
         <div className="flex justify-center gap-3 pt-2">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="inline-flex h-8 items-center rounded-lg border border-slate-200 bg-white px-4 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-white/15 dark:bg-white/5 dark:text-zinc-200"
-          >
-            取消
-          </button>
+          {onCancel && !user.mustChangePwd && (
+            <button
+              type="button"
+              onClick={onCancel}
+              className="inline-flex h-8 items-center rounded-lg border border-slate-200 bg-white px-4 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-white/15 dark:bg-white/5 dark:text-zinc-200"
+            >
+              取消
+            </button>
+          )}
           <button
             type="submit"
             disabled={saving}

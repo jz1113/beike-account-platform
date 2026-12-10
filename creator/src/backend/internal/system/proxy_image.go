@@ -112,7 +112,7 @@ func ProxyImage(cfg config.Config) http.Handler {
 			return
 		}
 		if isMedia {
-			proxyRemoteMedia(w, r, imageURL)
+			proxyRemoteMedia(cfg, w, r, imageURL)
 			return
 		}
 		width := proxyThumbWidth(r)
@@ -123,7 +123,7 @@ func ProxyImage(cfg config.Config) http.Handler {
 		if serveCachedProxy(w, r, cacheKey) {
 			return
 		}
-		body, contentType, err := cachedOrFetchThumb(r, cacheKey, imageURL, width)
+		body, contentType, err := cachedOrFetchThumb(cfg, r, cacheKey, imageURL, width)
 		if err != nil {
 			writeProxyImageError(w, err)
 			return
@@ -154,7 +154,7 @@ func proxyAuthorized(r *http.Request, cfg config.Config) bool {
 	return mediasign.Verify(raw, exp, sig, secret) || mediasign.Verify("proxy-media-session", exp, sig, secret)
 }
 
-func fetchProxy(r *http.Request, rawURL string, video bool) ([]byte, string, error) {
+func fetchProxy(cfg config.Config, r *http.Request, rawURL string, video bool) ([]byte, string, error) {
 	request, err := http.NewRequestWithContext(r.Context(), http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, "", err
@@ -162,7 +162,7 @@ func fetchProxy(r *http.Request, rawURL string, video bool) ([]byte, string, err
 	for key, value := range upstreamHeaders(rawURL, video, "") {
 		request.Header.Set(key, value)
 	}
-	response, err := network.MediaClient(r.Context()).Do(request)
+	response, err := proxyHTTPClient(cfg, network.MediaClient(r.Context())).Do(request)
 	if err != nil {
 		return nil, "", err
 	}
@@ -417,7 +417,7 @@ func serveCachedProxy(w http.ResponseWriter, r *http.Request, key string) bool {
 	return true
 }
 
-func cachedOrFetchThumb(r *http.Request, cacheKey, imageURL string, width int) ([]byte, string, error) {
+func cachedOrFetchThumb(cfg config.Config, r *http.Request, cacheKey, imageURL string, width int) ([]byte, string, error) {
 	return proxyCache.FetchWithError(r.Context(), cacheKey, func() ([]byte, string, error) {
 		var body []byte
 		var contentType string
@@ -428,7 +428,7 @@ func cachedOrFetchThumb(r *http.Request, cacheKey, imageURL string, width int) (
 		}
 		if len(body) == 0 {
 			var err error
-			body, contentType, err = fetchProxy(r, imageURL, false)
+			body, contentType, err = fetchProxy(cfg, r, imageURL, false)
 			if err != nil {
 				return nil, "", err
 			}

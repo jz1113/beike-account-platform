@@ -33,7 +33,7 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { platformApi } from '@/services/manage/platform';
 import type { PlatformPullConfig } from '@/services/manage/types';
 import {
@@ -44,22 +44,39 @@ import {
 
 const { Text } = Typography;
 
-function randomHex(length: number): string {
-  const chars = '0123456789abcdef';
+function randomCharsFromAlphabet(alphabet: string, length: number): string {
+  const cryptoObj =
+    typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  if (!cryptoObj || typeof cryptoObj.getRandomValues !== 'function') {
+    throw new Error(
+      '当前浏览器环境不支持安全随机数生成（crypto.getRandomValues），请手动输入密钥',
+    );
+  }
+  const size = alphabet.length;
+  const maxUnbiased = Math.floor(256 / size) * size;
+  const buf = new Uint8Array(Math.max(length * 2, 16));
   let out = '';
-  for (let i = 0; i < length; i++) {
-    out += chars[Math.floor(Math.random() * chars.length)];
+  while (out.length < length) {
+    cryptoObj.getRandomValues(buf);
+    for (let i = 0; i < buf.length && out.length < length; i++) {
+      const byte = buf[i];
+      if (byte < maxUnbiased) {
+        out += alphabet[byte % size];
+      }
+    }
   }
   return out;
 }
 
+function randomHex(length: number): string {
+  return randomCharsFromAlphabet('0123456789abcdef', length);
+}
+
 function randomAlphaNum(length: number): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
-  let out = '';
-  for (let i = 0; i < length; i++) {
-    out += chars[Math.floor(Math.random() * chars.length)];
-  }
-  return out;
+  return randomCharsFromAlphabet(
+    'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789',
+    length,
+  );
 }
 
 export interface PullGatewayConfigPanelProps {
@@ -102,20 +119,31 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
     Form.useWatch('requiredDateParam', form) ?? config.requiredDateParam;
 
   const meta = PLATFORM_BIZ_META.meituan_novel;
+  const lastConfigSignatureRef = useRef<string | null>(null);
+  const configSignature = `${config.bizLine}:${config.updatedAt ?? ''}`;
 
   useEffect(() => {
+    const versionChanged = lastConfigSignatureRef.current !== configSignature;
+    if (!versionChanged && form.isFieldsTouched()) {
+      return;
+    }
+    lastConfigSignatureRef.current = configSignature;
     form.setFieldsValue(config);
     setShowSecret(false);
     setShowStaticKey(false);
-  }, [config, form]);
+  }, [config, configSignature, form]);
 
   const copyText = async (text: string, tip: string) => {
     if (!text) {
       message.warning('当前字段为空，暂无可复制内容');
       return;
     }
-    await navigator.clipboard.writeText(text);
-    message.success(tip);
+    try {
+      await navigator.clipboard.writeText(text);
+      message.success(tip);
+    } catch {
+      message.warning('剪贴板受限，请手动选择复制');
+    }
   };
 
   const trimmedHost = (hostWatch || '').trim();
@@ -138,6 +166,7 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
   ].join('\n');
 
   const handleFinish = async (values: PlatformPullConfig) => {
+    if (saving) return;
     setSaving(true);
     try {
       const saved = await platformApi.savePlatformPullConfig('meituan_novel', {
@@ -146,8 +175,14 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
         authMode: 'meituan_hmac_md5',
         appKey: values.appKey || config.appKey || '',
       });
+      lastConfigSignatureRef.current = `${saved.bizLine}:${saved.updatedAt ?? ''}`;
+      form.setFieldsValue(saved);
       message.success('美团小说网关配置与验签密钥已保存');
       await onSaved(saved);
+    } catch (err) {
+      message.error(
+        err instanceof Error ? err.message : '保存美团小说网关配置失败',
+      );
     } finally {
       setSaving(false);
     }
@@ -463,11 +498,19 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
                     title="确认重新生成 APP_SECRET？"
                     description="生成后需点击「保存配置」，并同步更新给美团侧。"
                     onConfirm={() => {
-                      form.setFieldValue('appSecret', randomHex(32));
-                      setShowSecret(true);
-                      message.info(
-                        '已生成新 APP_SECRET，请点击「保存配置」生效',
-                      );
+                      try {
+                        form.setFieldValue('appSecret', randomHex(32));
+                        setShowSecret(true);
+                        message.info(
+                          '已生成新 APP_SECRET，请点击「保存配置」生效',
+                        );
+                      } catch (err) {
+                        message.error(
+                          err instanceof Error
+                            ? err.message
+                            : '生成随机 APP_SECRET 失败',
+                        );
+                      }
                     }}
                   >
                     <Button icon={<ReloadOutlined />}>随机生成</Button>
@@ -537,14 +580,22 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
                     title="确认重新生成静态盐 Key？"
                     description="生成后需点击「保存配置」，并同步更新给美团侧。"
                     onConfirm={() => {
-                      form.setFieldValue(
-                        'appSeverAuthStaticKey',
-                        randomAlphaNum(8),
-                      );
-                      setShowStaticKey(true);
-                      message.info(
-                        '已生成新静态盐 Key，请点击「保存配置」生效',
-                      );
+                      try {
+                        form.setFieldValue(
+                          'appSeverAuthStaticKey',
+                          randomAlphaNum(8),
+                        );
+                        setShowStaticKey(true);
+                        message.info(
+                          '已生成新静态盐 Key，请点击「保存配置」生效',
+                        );
+                      } catch (err) {
+                        message.error(
+                          err instanceof Error
+                            ? err.message
+                            : '生成随机静态盐 Key 失败',
+                        );
+                      }
                     }}
                   >
                     <Button icon={<ReloadOutlined />}>随机生成</Button>

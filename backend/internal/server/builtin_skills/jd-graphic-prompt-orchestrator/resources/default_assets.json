@@ -1,5 +1,5 @@
 {
-  "schema_version": "4.0.0",
+  "schema_version": "4.2.1",
   "color_harmony_matrix": {
     "dark_tone": {
       "title": "深暗色主品协调色卡（纯黑/藏青/炭灰）",
@@ -23,7 +23,7 @@
           "secondary_garment_hex": "#8D9196",
           "secondary_garment_desc": "低饱和中灰直筒休闲长裤",
           "footwear_hex": "#D8D6D1",
-          "footwear_desc": "灰白极简无标鞋款（仅七分身以上自然带过）",
+          "footwear_desc": "灰白极简无标鞋款",
           "background_hex": "#D6D5D0",
           "background_desc": "干净浅灰建筑墙面与柔和漫射天光，突出深色帽型纹理"
         },
@@ -53,33 +53,45 @@
         },
         "lower_body": {
           "outerwear_hex": "#E4E1DA",
-          "outerwear_desc": "浅燕麦/冷米灰短款无标夹克或卫衣（下摆不过臀，完整露腰线裤型）",
+          "outerwear_desc": "低饱和素色无标日常上装（不遮盖裤腰，严禁奇装异服）",
           "inner_layer_hex": "#F7F7F5",
-          "inner_layer_desc": "极简纯白圆领打底",
+          "inner_layer_desc": "极简素净内搭",
           "secondary_garment_hex": "#E4E1DA",
-          "secondary_garment_desc": "浅中性色上装配搭深色主品长裤，形成上下明暗层次",
+          "secondary_garment_desc": "浅中性色日常上装配搭深色主品长裤",
           "footwear_hex": "#D8D6D1",
-          "footwear_desc": "灰白无标基础跑鞋/休闲鞋锚定裤脚",
+          "footwear_desc": "低饱和素色日常鞋履",
           "background_hex": "#D2D1CC",
-          "background_desc": "浅灰方砖人行道与明亮自然光，凸显深色裤腿垂坠线条"
+          "background_desc": "日常街景地面与自然光，凸显深色裤腿垂坠线条"
+        },
+        "bag": {
+          "outerwear_hex": "#E4E1DA",
+          "outerwear_desc": "低饱和纯素无标日常上衣（严禁印染主品配色或Logo）",
+          "inner_layer_hex": "#F7F7F5",
+          "inner_layer_desc": "纯素日常打底",
+          "secondary_garment_hex": "#6E7378",
+          "secondary_garment_desc": "素净无标日常下装",
+          "footwear_hex": "#D8D6D1",
+          "footwear_desc": "素净日常鞋履",
+          "background_hex": "#D2D1CC",
+          "background_desc": "日常街景/室内自然光背景，突出包体造型与质感"
         },
         "footwear": {
           "outerwear_hex": "#DCDAD4",
-          "outerwear_desc": "浅灰/燕麦无标休闲上装，整体低饱和不抢鞋履视线",
+          "outerwear_desc": "低饱和纯素日常上装，整体简洁不抢鞋履视线",
           "inner_layer_hex": "#F5F5F3",
-          "inner_layer_desc": "纯白基础圆领打底",
+          "inner_layer_desc": "素净基础内搭",
           "secondary_garment_hex": "#C7C3BA",
-          "secondary_garment_desc": "浅卡其/浅水洗灰利落九分或微阔无标长裤（裤脚自然齐踝不遮挡鞋面）",
-          "footwear_hex": "#2A2C30",
-          "footwear_desc": "配饰以纯白/浅灰极简无标中筒袜衬托深色主品鞋履",
+          "secondary_garment_desc": "素净日常下装（裤脚或裙摆自然露出完整鞋面）",
+          "footwear_hex": "#F2F2EE",
+          "footwear_desc": "协调素净鞋袜衬托深色主品鞋履",
           "background_hex": "#CECCC6",
-          "background_desc": "浅灰干净方砖/石阶地面，与深色鞋面和大底齿纹形成高反差轮廓"
+          "background_desc": "干净日常路面与自然光，与深色鞋面形成清晰轮廓"
         },
         "object": {
           "outerwear_hex": "#D4D3CE",
-          "outerwear_desc": "无穿戴陪衬服饰",
+          "outerwear_desc": "无",
           "inner_layer_hex": "#D4D3CE",
-          "inner_layer_desc": "无穿戴内搭",
+          "inner_layer_desc": "无",
           "secondary_garment_hex": "#BEB9AF",
           "secondary_garment_desc": "浅橡木/浅花岗岩低饱和桌面材质衬托深色器物壳体",
           "footwear_hex": "#D4D3CE",
@@ -158,22 +170,34 @@
           "inner_layer_desc": "深灰基础打底",
           "secondary_garment_hex": "#3B4958",
           "secondary_garment_desc": "深丹宁蓝或深炭灰无标九分裤（利落露踝，衬托浅色鞋面）",
-          "footwear_hex": "#E8E6E0",
-          "footwear_desc": "搭配中深灰极简无标袜口衬托浅白主品鞋款",
+          "footwear_hex": "#3B4248",
+          "footwear_desc": "中深灰极简无标袜口衬托浅白主品鞋款",
           "background_hex": "#7A7C78",
           "background_desc": "中深灰柏油/深石板路面，反衬浅色鞋身与白色大底不融色"
         },
         "object": {
           "outerwear_hex": "#7D7F7C",
-          "outerwear_desc": "无穿戴陪衬服饰",
+          "outerwear_desc": "无",
           "inner_layer_hex": "#7D7F7C",
-          "inner_layer_desc": "无穿戴内搭",
+          "inner_layer_desc": "无",
           "secondary_garment_hex": "#5C5852",
           "secondary_garment_desc": "深胡桃木或中深灰花岗岩桌面衬托浅白色器物",
           "footwear_hex": "#7D7F7C",
           "footwear_desc": "无",
           "background_hex": "#767975",
           "background_desc": "中灰自然光环境背景，避免浅色器物高光过曝"
+        },
+        "bag": {
+          "outerwear_hex": "#3B4248",
+          "outerwear_desc": "深炭灰或深藏青纯素无标日常上衣，稳重衬托浅白/米白包体轮廓",
+          "inner_layer_hex": "#2F353B",
+          "inner_layer_desc": "深灰素净基础打底",
+          "secondary_garment_hex": "#3B4958",
+          "secondary_garment_desc": "深丹宁蓝或炭灰无标日常下装",
+          "footwear_hex": "#2A2C2E",
+          "footwear_desc": "深色素净日常鞋履",
+          "background_hex": "#7D7F7C",
+          "background_desc": "中深灰墙面或自然树影背景，突出浅色包体质感与边缘"
         }
       }
     },
@@ -247,21 +271,33 @@
           "secondary_garment_hex": "#2B2D30",
           "secondary_garment_desc": "无彩色纯黑/深灰利落无标长裤，零抢戏凸显亮色主品鞋履",
           "footwear_hex": "#F5F5F3",
-          "footwear_desc": "搭配纯白极简无标棉袜隔离裤脚与亮色鞋口",
+          "footwear_desc": "纯白极简无标棉袜隔离裤脚与亮色鞋口",
           "background_hex": "#C8C8C3",
           "background_desc": "浅灰中性水泥路面，真实还原鞋面亮色与拼色细节"
         },
         "object": {
           "outerwear_hex": "#CFCFC9",
-          "outerwear_desc": "无穿戴陪衬服饰",
+          "outerwear_desc": "无",
           "inner_layer_hex": "#CFCFC9",
-          "inner_layer_desc": "无穿戴内搭",
+          "inner_layer_desc": "无",
           "secondary_garment_hex": "#B4B4AE",
           "secondary_garment_desc": "极简无彩色水泥灰或哑光浅石桌面",
           "footwear_hex": "#CFCFC9",
           "footwear_desc": "无",
           "background_hex": "#C5C6C1",
           "background_desc": "低饱和中性灰背景，绝不偏色"
+        },
+        "bag": {
+          "outerwear_hex": "#E8E6E1",
+          "outerwear_desc": "低饱和浅灰/米白纯素无标日常上衣，衬托高饱和亮色包体不抢镜",
+          "inner_layer_hex": "#F7F7F5",
+          "inner_layer_desc": "纯白基础打底",
+          "secondary_garment_hex": "#454D56",
+          "secondary_garment_desc": "中深炭灰无标日常下装压重平衡色彩",
+          "footwear_hex": "#D8D6D1",
+          "footwear_desc": "素净灰白日常鞋履",
+          "background_hex": "#CFCFC9",
+          "background_desc": "中性浅灰低饱和真实环境背景，还原亮色包体纯正色相"
         }
       }
     },
@@ -341,15 +377,27 @@
         },
         "object": {
           "outerwear_hex": "#C8C6BE",
-          "outerwear_desc": "无穿戴陪衬服饰",
+          "outerwear_desc": "无",
           "inner_layer_hex": "#C8C6BE",
-          "inner_layer_desc": "无穿戴内搭",
+          "inner_layer_desc": "无",
           "secondary_garment_hex": "#8B8D8B",
           "secondary_garment_desc": "浅灰岩面或浅橡木干净桌面",
           "footwear_hex": "#C8C6BE",
           "footwear_desc": "无",
           "background_hex": "#B8BBB8",
           "background_desc": "自然林间灰石与晴天透光背景"
+        },
+        "bag": {
+          "outerwear_hex": "#F2F0EB",
+          "outerwear_desc": "柔白/奶白纯素无标日常上衣，清爽衬托卡其/大地色包体",
+          "inner_layer_hex": "#FAF9F6",
+          "inner_layer_desc": "纯白素净基础打底",
+          "secondary_garment_hex": "#3B4248",
+          "secondary_garment_desc": "深炭灰或复古丹宁无标下装",
+          "footwear_hex": "#D8D6D1",
+          "footwear_desc": "灰白素净日常鞋履",
+          "background_hex": "#D4D2CC",
+          "background_desc": "自然日光下的干净街景或浅木室内背景，凸显大地色包体纹理"
         }
       }
     },
@@ -429,15 +477,27 @@
         },
         "object": {
           "outerwear_hex": "#B7BCC0",
-          "outerwear_desc": "无穿戴陪衬服饰",
+          "outerwear_desc": "无",
           "inner_layer_hex": "#B7BCC0",
-          "inner_layer_desc": "无穿戴内搭",
+          "inner_layer_desc": "无",
           "secondary_garment_hex": "#4B4F54",
           "secondary_garment_desc": "深灰花岗岩或原木露营桌面",
           "footwear_hex": "#B7BCC0",
           "footwear_desc": "无",
           "background_hex": "#AEB4B9",
           "background_desc": "清晨或傍晚清透冷调户外环境"
+        },
+        "bag": {
+          "outerwear_hex": "#E4E1DA",
+          "outerwear_desc": "浅燕麦或奶白纯素无标日常上衣，提亮冷灰/雾霾蓝包体层次",
+          "inner_layer_hex": "#F5F5F3",
+          "inner_layer_desc": "纯白素净打底",
+          "secondary_garment_hex": "#5E646B",
+          "secondary_garment_desc": "中灰或深牛仔无标下装",
+          "footwear_hex": "#D8D6D1",
+          "footwear_desc": "灰白素净日常鞋履",
+          "background_hex": "#D0D2D4",
+          "background_desc": "清透自然天光下的中性浅色环境背景，凸显冷调包体材质细节"
         }
       }
     }
@@ -556,51 +616,17 @@
       "accessories": "纯黑素色发圈"
     }
   ],
-  "camera_lighting_cards": [
-    {
-      "id": "CAM-IOS-OVERCAST",
-      "title": "阴天漫射原生广角直拍",
-      "device": "iPhone 24mm f/1.78 原生广角直拍",
-      "dof": "真实深景深（背景水泥砖缝与树影清晰可辨，绝无假大光圈奶油虚化）",
-      "light": "日间阴天 5800K 柔和漫射天光，保留真实日光/树荫光比反差与下颌衣褶自然过渡阴影",
-      "color_rule": "关闭滤镜偏色，精准还原商品固有色",
-      "prompt_only": true
-    },
-    {
-      "id": "CAM-IOS-GOLDEN-SIDE",
-      "title": "下午四点侧逆暖阳抓拍",
-      "device": "iPhone 26mm 微仰 5°~8° 显比例抓拍",
-      "dof": "深景深兼顾前后景真实建筑与地面层次",
-      "light": "下午四点 4500K 侧逆暖阳，发丝肩线带自然暖金轮廓光与地面斜长树影",
-      "color_rule": "商品本体保持真实本色不偏黄",
-      "prompt_only": true
-    },
-    {
-      "id": "CAM-35MM-STREET",
-      "title": "35mm 街头人文纪实光影",
-      "device": "35mm f/3.5 街头人文抓拍镜感",
-      "dof": "轻微光学虚化过渡，背景日常建筑轮廓仍然清晰真实",
-      "light": "晴朗林荫下柔和斑驳散射光，衣物材质与鞋面纹理层次立体",
-      "color_rule": "自然纪实色调，零浓重胶片滤镜",
-      "prompt_only": true
-    },
-    {
-      "id": "CAM-OUTDOOR-MOUNTAIN",
-      "title": "山野步道清晰日间直拍",
-      "device": "iPhone 26mm 山野徒步纪实直拍",
-      "dof": "清晰呈现碎石步道、木桌纹理与松林层次",
-      "light": "日间清透顺侧自然散射光，立体还原防水压胶、织物纹理与光学壳体质感",
-      "color_rule": "白平衡准确，真实还原户外色彩饱和度",
-      "prompt_only": true
-    }
-  ],
   "camera_rules": [
     {
       "id": "CAM-RULE-HEAD-CLOSEUP",
       "asset_uid": "camera:CAM-RULE-HEAD-CLOSEUP",
       "title": "头肩45°帽饰大特写机位",
-      "body_zones": ["headwear"],
-      "shot_scales": ["HEAD_CLOSEUP"],
+      "body_zones": [
+        "headwear"
+      ],
+      "shot_scales": [
+        "HEAD_CLOSEUP"
+      ],
       "device": "50mm 中焦人像实拍镜感",
       "focal_length": "50mm",
       "angle": "平视略微俯5°、45°斜侧颜",
@@ -612,8 +638,15 @@
       "id": "CAM-RULE-CHEST-HALF",
       "asset_uid": "camera:CAM-RULE-CHEST-HALF",
       "title": "半身领口光影近景机位",
-      "body_zones": ["headwear", "handwear", "upper_body", "bag"],
-      "shot_scales": ["CHEST_HALF"],
+      "body_zones": [
+        "headwear",
+        "handwear",
+        "upper_body",
+        "bag"
+      ],
+      "shot_scales": [
+        "CHEST_HALF"
+      ],
       "device": "50mm f/2.2 适度光学背景虚化近景",
       "focal_length": "50mm",
       "angle": "平视微斜15°",
@@ -625,8 +658,17 @@
       "id": "CAM-RULE-THREE-QUARTER",
       "asset_uid": "camera:CAM-RULE-THREE-QUARTER",
       "title": "七分身户外穿搭生活机位",
-      "body_zones": ["headwear", "handwear", "upper_body", "lower_body", "bag"],
-      "shot_scales": ["THREE_QUARTER", "SEATED_FULL"],
+      "body_zones": [
+        "headwear",
+        "handwear",
+        "upper_body",
+        "lower_body",
+        "bag"
+      ],
+      "shot_scales": [
+        "THREE_QUARTER",
+        "SEATED_FULL"
+      ],
       "device": "iPhone 28mm 原生纪实抓拍",
       "focal_length": "28mm",
       "angle": "平视略低2°~5°",
@@ -638,8 +680,15 @@
       "id": "CAM-RULE-FULL-BODY",
       "asset_uid": "camera:CAM-RULE-FULL-BODY",
       "title": "全身环境穿搭三分构图机位",
-      "body_zones": ["upper_body", "lower_body", "footwear", "bag"],
-      "shot_scales": ["FULL_BODY"],
+      "body_zones": [
+        "upper_body",
+        "lower_body",
+        "footwear",
+        "bag"
+      ],
+      "shot_scales": [
+        "FULL_BODY"
+      ],
       "device": "26mm f/4.0 原生广角三分构图直拍",
       "focal_length": "26mm",
       "angle": "平视至微仰 6°",
@@ -651,8 +700,12 @@
       "id": "CAM-RULE-LOW-SHOE",
       "asset_uid": "camera:CAM-RULE-LOW-SHOE",
       "title": "低机位双脚迈步特写机位",
-      "body_zones": ["footwear"],
-      "shot_scales": ["LOW_ANGLE_SHOE"],
+      "body_zones": [
+        "footwear"
+      ],
+      "shot_scales": [
+        "LOW_ANGLE_SHOE"
+      ],
       "device": "26mm 低机位贴地实拍",
       "focal_length": "26mm",
       "angle": "贴地平拍或30°前俯斜拍",
@@ -664,8 +717,21 @@
       "id": "CAM-RULE-MACRO-DETAIL",
       "asset_uid": "camera:CAM-RULE-MACRO-DETAIL",
       "title": "纯局部超近景微距机位",
-      "body_zones": ["headwear", "handwear", "upper_body", "lower_body", "footwear", "bag", "object"],
-      "shot_scales": ["MACRO_DETAIL", "HAND_DETAIL", "OBJ_MACRO", "OBJ_HAND"],
+      "body_zones": [
+        "headwear",
+        "handwear",
+        "upper_body",
+        "lower_body",
+        "footwear",
+        "bag",
+        "object"
+      ],
+      "shot_scales": [
+        "MACRO_DETAIL",
+        "HAND_DETAIL",
+        "OBJ_MACRO",
+        "OBJ_HAND"
+      ],
       "device": "65mm~85mm 近摄微距镜感",
       "focal_length": "65mm",
       "angle": "贴近局部材质45°斜拍或正拍",
@@ -677,8 +743,16 @@
       "id": "CAM-RULE-OBJECT-ANGLE",
       "asset_uid": "camera:CAM-RULE-OBJECT-ANGLE",
       "title": "器物桌面开箱与45°~60°挂载机位",
-      "body_zones": ["object"],
-      "shot_scales": ["OBJ_HERO", "OBJ_SIDE45", "THREE_QUARTER", "MACRO_DETAIL", "HAND_DETAIL"],
+      "body_zones": [
+        "object"
+      ],
+      "shot_scales": [
+        "OBJ_HERO",
+        "OBJ_SIDE45",
+        "THREE_QUARTER",
+        "MACRO_DETAIL",
+        "HAND_DETAIL"
+      ],
       "device": "35mm 纪实静物焦段",
       "focal_length": "35mm",
       "angle": "35°~60°大侧角或高角度俯拍",
@@ -697,7 +771,15 @@
       "light_direction": "全天穹均匀漫射顶侧光",
       "shadow_quality": "极柔和无死黑硬影，暗部细节通透",
       "color_rule": "关闭滤镜偏色，白平衡准确，100%还原黑/白/亮色固有色",
-      "suitable_zones": ["headwear", "handwear", "upper_body", "lower_body", "footwear", "bag", "object"],
+      "suitable_zones": [
+        "headwear",
+        "handwear",
+        "upper_body",
+        "lower_body",
+        "footwear",
+        "bag",
+        "object"
+      ],
       "prompt_only": true
     },
     {
@@ -709,7 +791,14 @@
       "light_direction": "侧逆向暖金阳光，发丝与肩线带自然轮廓光",
       "shadow_quality": "地面带真实稀疏长树影，面部与主品受柔和环境反射补光",
       "color_rule": "暖光自然洒在环境路面，商品本体保持真实固有色不偏黄",
-      "suitable_zones": ["headwear", "handwear", "upper_body", "lower_body", "footwear", "bag"],
+      "suitable_zones": [
+        "headwear",
+        "handwear",
+        "upper_body",
+        "lower_body",
+        "footwear",
+        "bag"
+      ],
       "prompt_only": true
     },
     {
@@ -721,7 +810,15 @@
       "light_direction": "45°顺侧自然日光",
       "shadow_quality": "高光通透不溢出，织物褶皱与鞋面纹理立体分明",
       "color_rule": "清透纪实白平衡，无过度锐化与重滤镜",
-      "suitable_zones": ["headwear", "handwear", "upper_body", "lower_body", "footwear", "bag", "object"],
+      "suitable_zones": [
+        "headwear",
+        "handwear",
+        "upper_body",
+        "lower_body",
+        "footwear",
+        "bag",
+        "object"
+      ],
       "prompt_only": true
     },
     {
@@ -733,7 +830,14 @@
       "light_direction": "建筑阴影下开放式漫射环境光",
       "shadow_quality": "柔和包络光影，极度凸显冲锋衣/抓绒/鞋面高级面料质感",
       "color_rule": "100% 原色还原，禁止灰蒙蒙欠曝",
-      "suitable_zones": ["headwear", "handwear", "upper_body", "lower_body", "footwear", "bag"],
+      "suitable_zones": [
+        "headwear",
+        "handwear",
+        "upper_body",
+        "lower_body",
+        "footwear",
+        "bag"
+      ],
       "prompt_only": true
     },
     {
@@ -745,7 +849,15 @@
       "light_direction": "大落地窗侧透入柔和自然天光",
       "shadow_quality": "窗光渐变柔和过渡，暗部细节饱满",
       "color_rule": "严格禁用白炽灯黄调，白平衡自然通透",
-      "suitable_zones": ["headwear", "handwear", "upper_body", "lower_body", "footwear", "bag", "object"],
+      "suitable_zones": [
+        "headwear",
+        "handwear",
+        "upper_body",
+        "lower_body",
+        "footwear",
+        "bag",
+        "object"
+      ],
       "prompt_only": true
     },
     {
@@ -757,7 +869,9 @@
       "light_direction": "日落后清透蓝调天光配合头灯/营灯自身柔和光束",
       "shadow_quality": "环境细节清晰可辨，严禁漆黑死黑夜景",
       "color_rule": "零高ISO噪点，金属磨砂与光学透镜质感通透",
-      "suitable_zones": ["object"],
+      "suitable_zones": [
+        "object"
+      ],
       "prompt_only": true
     }
   ],
@@ -768,10 +882,30 @@
       "name": "街头动感偶遇流",
       "scene_desc": "真实中国城市底商水泥灰墙街角与灰色方砖人行道，地面有轻微真实砖缝与树影",
       "shots": [
-        {"shot": "P1", "pose_slot": "FULL_BODY", "view_ref": "上半区左侧0°正视图", "desc": "正面全身自然迈步抓拍，清晰露出正脸与完整鞋服比例，四周留白完整"},
-        {"shot": "P2", "pose_slot": "HALF_BODY", "view_ref": "上半区中间90°侧视图", "desc": "行走中侧身微回眸抓拍，自然展现侧腰肩线与袖型廓形"},
-        {"shot": "P3", "pose_slot": "DYNAMIC_SEATED", "view_ref": "上半区正视图与前斜侧视图", "desc": "街角石阶/路沿石自然坐姿或低机位微仰视角，突出下摆与裤鞋搭配动势"},
-        {"shot": "P4", "pose_slot": "DETAIL_POV", "view_ref": "下半区特写与纹理框", "desc": "单手轻整理领口/拉链/鞋面的近景局部实拍，清晰呈现面料走线与Logo"}
+        {
+          "shot": "P1",
+          "pose_slot": "FULL_BODY",
+          "view_ref": "上半区左侧0°正视图",
+          "desc": "正面全身自然迈步抓拍，清晰露出正脸与完整鞋服比例，四周留白完整"
+        },
+        {
+          "shot": "P2",
+          "pose_slot": "HALF_BODY",
+          "view_ref": "上半区中间90°侧视图",
+          "desc": "行走中侧身微回眸抓拍，自然展现侧腰肩线与袖型廓形"
+        },
+        {
+          "shot": "P3",
+          "pose_slot": "DYNAMIC_SEATED",
+          "view_ref": "上半区正视图与前斜侧视图",
+          "desc": "街角石阶/路沿石自然坐姿或低机位微仰视角，突出下摆与裤鞋搭配动势"
+        },
+        {
+          "shot": "P4",
+          "pose_slot": "DETAIL_POV",
+          "view_ref": "下半区特写与纹理框",
+          "desc": "单手轻整理领口/拉链/鞋面的近景局部实拍，清晰呈现面料走线与Logo"
+        }
       ]
     },
     {
@@ -780,10 +914,30 @@
       "name": "公园步道与长椅松弛流",
       "scene_desc": "城市公园林荫步道与原木铁艺长椅，背景干净绿植与低饱和石板路面",
       "shots": [
-        {"shot": "P1", "pose_slot": "FULL_BODY", "view_ref": "上半区左侧0°正视图", "desc": "七分身或全身站姿倚靠长椅旁，正脸自然浅笑，完整展示商品正面版型"},
-        {"shot": "P2", "pose_slot": "DYNAMIC_SEATED", "view_ref": "上半区正视图与侧视图", "desc": "长椅自然坐姿斜向伸腿，轻松展现鞋裤轮廓与整身松弛氛围"},
-        {"shot": "P3", "pose_slot": "HALF_BODY", "view_ref": "上半区右侧180°背视图", "desc": "步道转身侧背半身抓拍，严格对照背视图展示真实背部剪裁"},
-        {"shot": "P4", "pose_slot": "DETAIL_POV", "view_ref": "下半区材质纹理框", "desc": "斑驳树影下近距离实拍面料编织肌理、拉链五金或鞋面网孔细节"}
+        {
+          "shot": "P1",
+          "pose_slot": "FULL_BODY",
+          "view_ref": "上半区左侧0°正视图",
+          "desc": "七分身或全身站姿倚靠长椅旁，正脸自然浅笑，完整展示商品正面版型"
+        },
+        {
+          "shot": "P2",
+          "pose_slot": "DYNAMIC_SEATED",
+          "view_ref": "上半区正视图与侧视图",
+          "desc": "长椅自然坐姿斜向伸腿，轻松展现鞋裤轮廓与整身松弛氛围"
+        },
+        {
+          "shot": "P3",
+          "pose_slot": "HALF_BODY",
+          "view_ref": "上半区右侧180°背视图",
+          "desc": "步道转身侧背半身抓拍，严格对照背视图展示真实背部剪裁"
+        },
+        {
+          "shot": "P4",
+          "pose_slot": "DETAIL_POV",
+          "view_ref": "下半区材质纹理框",
+          "desc": "斑驳树影下近距离实拍面料编织肌理、拉链五金或鞋面网孔细节"
+        }
       ]
     },
     {
@@ -792,10 +946,30 @@
       "name": "山野机能实测流",
       "scene_desc": "郊野清晰碎石徒步栈道与松林草坡，日间真实自然风物无杂物",
       "shots": [
-        {"shot": "P1", "pose_slot": "FULL_BODY", "view_ref": "上半区左侧0°正视图", "desc": "山野栈道正面全身站姿，清晰露脸展现防风防水机能廓形"},
-        {"shot": "P2", "pose_slot": "HALF_BODY", "view_ref": "上半区中间90°侧视图", "desc": "抬手拉高衣领/调节帽檐的侧身半身抓拍，突出户外实用防护感"},
-        {"shot": "P3", "pose_slot": "DYNAMIC_SEATED", "view_ref": "上半区正视图与前斜侧视图", "desc": "步道木石台阶小憩坐姿或侧身远眺姿态，自然展示前侧线条"},
-        {"shot": "P4", "pose_slot": "DETAIL_POV", "view_ref": "下半区微距工艺框", "desc": "户外日光下微距聚焦压胶防水拉链、大底抓地齿纹或高蓬松羽绒格"}
+        {
+          "shot": "P1",
+          "pose_slot": "FULL_BODY",
+          "view_ref": "上半区左侧0°正视图",
+          "desc": "山野栈道正面全身站姿，清晰露脸展现防风防水机能廓形"
+        },
+        {
+          "shot": "P2",
+          "pose_slot": "HALF_BODY",
+          "view_ref": "上半区中间90°侧视图",
+          "desc": "抬手拉高衣领/调节帽檐的侧身半身抓拍，突出户外实用防护感"
+        },
+        {
+          "shot": "P3",
+          "pose_slot": "DYNAMIC_SEATED",
+          "view_ref": "上半区正视图与前斜侧视图",
+          "desc": "步道木石台阶小憩坐姿或侧身远眺姿态，自然展示前侧线条"
+        },
+        {
+          "shot": "P4",
+          "pose_slot": "DETAIL_POV",
+          "view_ref": "下半区微距工艺框",
+          "desc": "户外日光下微距聚焦压胶防水拉链、大底抓地齿纹或高蓬松羽绒格"
+        }
       ]
     },
     {
@@ -804,23 +978,65 @@
       "name": "居家临窗暖阳试穿流",
       "scene_desc": "干净极简浅白墙与浅色实木地板居家角落，大落地窗纱透入柔和自然天光",
       "shots": [
-        {"shot": "P1", "pose_slot": "FULL_BODY", "view_ref": "上半区左侧0°正视图", "desc": "窗边全身站姿试穿主图，正面露脸、光影通透显面料高级质感"},
-        {"shot": "P2", "pose_slot": "HALF_BODY", "view_ref": "上半区侧视图", "desc": "自然微侧转身整理衣摆的中近景试穿态"},
-        {"shot": "P3", "pose_slot": "DYNAMIC_SEATED", "view_ref": "上半区正视图", "desc": "坐在浅色木椅或布艺凳边缘的自然松弛穿搭展示"},
-        {"shot": "P4", "pose_slot": "DETAIL_POV", "view_ref": "下半区微距材质框", "desc": "窗光下近景微距展现面料细腻织纹、走线工整度与完整商标"}
+        {
+          "shot": "P1",
+          "pose_slot": "FULL_BODY",
+          "view_ref": "上半区左侧0°正视图",
+          "desc": "窗边全身站姿试穿主图，正面露脸、光影通透显面料高级质感"
+        },
+        {
+          "shot": "P2",
+          "pose_slot": "HALF_BODY",
+          "view_ref": "上半区侧视图",
+          "desc": "自然微侧转身整理衣摆的中近景试穿态"
+        },
+        {
+          "shot": "P3",
+          "pose_slot": "DYNAMIC_SEATED",
+          "view_ref": "上半区正视图",
+          "desc": "坐在浅色木椅或布艺凳边缘的自然松弛穿搭展示"
+        },
+        {
+          "shot": "P4",
+          "pose_slot": "DETAIL_POV",
+          "view_ref": "下半区微距材质框",
+          "desc": "窗光下近景微距展现面料细腻织纹、走线工整度与完整商标"
+        }
       ]
     },
     {
       "id": "object_outdoor_lighting",
       "mode": "object",
-      "categories_hint": ["户外照明"],
+      "categories_hint": [
+        "户外照明"
+      ],
       "name": "户外照明与强光装备实测流",
       "scene_desc": "傍晚林间营地木桌与干燥山野灰褐岩石台面，背景有清透蓝调天光或绿林层次，严禁黑糊暗光",
       "shots": [
-        {"shot": "P1", "pose_slot": "DETAIL_POV", "view_ref": "上半区左侧0°正视图", "desc": "户外照明设备点亮柔和光束置于露营木桌或平坦岩石C位，四周干净留白清晰呈现完整灯体比例"},
-        {"shot": "P2", "pose_slot": "HALF_BODY", "view_ref": "上半区正视图与侧视图", "desc": "真人自然手部入镜握持手电或调整头灯开关角度，展现真实掌心握感与生活化点亮状态"},
-        {"shot": "P3", "pose_slot": "DETAIL_POV", "view_ref": "上半区45°前斜侧视图", "desc": "35度前侧俯视清晰展示灯头散热鳍片、调节卡扣、电源按键及品牌标识"},
-        {"shot": "P4", "pose_slot": "DETAIL_POV", "view_ref": "下半区微距工艺框", "desc": "微距近景聚焦金属磨砂壳体、光学透镜灯珠或防水密封接口细节"}
+        {
+          "shot": "P1",
+          "pose_slot": "DETAIL_POV",
+          "view_ref": "上半区左侧0°正视图",
+          "desc": "户外照明设备点亮柔和光束置于露营木桌或平坦岩石C位，四周干净留白清晰呈现完整灯体比例"
+        },
+        {
+          "shot": "P2",
+          "pose_slot": "HALF_BODY",
+          "view_ref": "上半区正视图与侧视图",
+          "desc": "真人自然手部入镜握持手电或调整头灯开关角度，展现真实掌心握感与生活化点亮状态"
+        },
+        {
+          "shot": "P3",
+          "pose_slot": "DETAIL_POV",
+          "view_ref": "上半区45°前斜侧视图",
+          "desc": "35度前侧俯视清晰展示灯头散热鳍片、调节卡扣、电源按键及品牌标识"
+        },
+        {
+          "shot": "P4",
+          "pose_slot": "DETAIL_POV",
+          "view_ref": "下半区微距工艺框",
+          "desc": "微距近景聚焦金属磨砂壳体、光学透镜灯珠或防水密封接口细节"
+        }
       ]
     },
     {
@@ -829,10 +1045,30 @@
       "name": "户外露营真实桌面交互流",
       "scene_desc": "真实户外木质蛋卷露营桌与草地帐篷旁，傍晚清透蓝调天光不发黑",
       "shots": [
-        {"shot": "P1", "pose_slot": "DETAIL_POV", "view_ref": "上半区左侧0°正视图", "desc": "商品摆放在露营木桌视觉中心位，周边仅留干净桌角留白"},
-        {"shot": "P2", "pose_slot": "HALF_BODY", "view_ref": "上半区正视图与侧视图", "desc": "真人自然手部入镜提握或拨动开关操作工作态"},
-        {"shot": "P3", "pose_slot": "DETAIL_POV", "view_ref": "上半区侧视图", "desc": "45°侧俯视展示完整机身轮廓、接口配件与清晰商标"},
-        {"shot": "P4", "pose_slot": "DETAIL_POV", "view_ref": "下半区微距工艺框", "desc": "微距近景聚焦磨砂/金属表面肌理、发光结构或核心机械细节"}
+        {
+          "shot": "P1",
+          "pose_slot": "DETAIL_POV",
+          "view_ref": "上半区左侧0°正视图",
+          "desc": "商品摆放在露营木桌视觉中心位，周边仅留干净桌角留白"
+        },
+        {
+          "shot": "P2",
+          "pose_slot": "HALF_BODY",
+          "view_ref": "上半区正视图与侧视图",
+          "desc": "真人自然手部入镜提握或拨动开关操作工作态"
+        },
+        {
+          "shot": "P3",
+          "pose_slot": "DETAIL_POV",
+          "view_ref": "上半区侧视图",
+          "desc": "45°侧俯视展示完整机身轮廓、接口配件与清晰商标"
+        },
+        {
+          "shot": "P4",
+          "pose_slot": "DETAIL_POV",
+          "view_ref": "下半区微距工艺框",
+          "desc": "微距近景聚焦磨砂/金属表面肌理、发光结构或核心机械细节"
+        }
       ]
     }
   ]

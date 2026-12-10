@@ -19,12 +19,14 @@ import contextlib
 import copy
 import functools
 import gc
+import hmac
 import io
 import json
 import math
 import os
 import queue
 import re
+import tempfile
 import threading
 import time
 import traceback
@@ -247,7 +249,7 @@ def _apply_torchao_fp8(module: Any, label: str, skip_keywords: tuple[str, ...] =
 from PIL import Image, ImageDraw, ImageFilter
 
 try:
-    from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+    from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
     from fastapi.responses import Response
 except ImportError:
     class HTTPException(Exception):  # type: ignore
@@ -277,6 +279,9 @@ except ImportError:
         return None
 
     def Form(*args: Any, **kwargs: Any) -> Any:  # type: ignore
+        return None
+
+    def Header(*args: Any, **kwargs: Any) -> Any:  # type: ignore
         return None
 
 try:
@@ -533,6 +538,22 @@ def _check_pose_limb_watertightness_srv(raw_bytes: bytes, *, is_object: bool = F
             cov = int((w_rows & i_rows).sum()) / max(1, active_r)
             if rat < 0.35 or cov < 0.52:
                 return False, f"broken_limb_{bname}_{side}:rat={rat:.2f},cov={cov:.2f}"
+    # 扩展覆盖躯干/上肢外轮廓水密性检测（全宽检查防侧倾误杀，精准拦截亮面肩胸/躯干缺边）
+    if bh >= int(sh * 0.30):
+        ry1, ry2 = y1 + int(bh * 0.22), y1 + int(bh * 0.45)
+        if ry2 > ry1 + 4:
+            wb = w2_sealed[ry1:ry2, :]
+            ib = interior[ry1:ry2, :]
+            w_sum = int(wb.sum())
+            i_sum = int(ib.sum())
+            w_rows = wb.sum(axis=1) >= 2
+            i_rows = ib.sum(axis=1) >= 3
+            active_r = int(w_rows.sum())
+            if w_sum >= max(24, int(sh * 0.06)) and active_r >= max(8, int(bh * 0.10)):
+                rat = i_sum / max(1, w_sum)
+                cov = int((w_rows & i_rows).sum()) / max(1, active_r)
+                if rat < 0.30 or cov < 0.48:
+                    return False, f"broken_torso_upper:rat={rat:.2f},cov={cov:.2f}"
     return True, "ok"
 
 
@@ -848,8 +869,8 @@ class Pro6000VisionEngine:
         self.lama_device: str = ACCEL_DEVICE
         self.h3_pipe: Any = None
         self.h3_mode: str = "bf16"
-        self.qwen_steps: int = 5
-        self.qwen_pose_steps: int = 4
+        self.qwen_steps: int = 6
+        self.qwen_pose_steps: int = 6
         self.qwen_retry_steps: int = 8
         self.vlm_enabled: bool = False
 
@@ -1005,9 +1026,9 @@ class Pro6000VisionEngine:
                 raise FileNotFoundError(f"未找到 Qwen-Image-2.1 权重目录: {QWEN_IMAGE_MODEL_PATH}")
             is_turbo = "turbo" in QWEN_IMAGE_MODEL_PATH.name.lower()
             self.backend = "qwen_image_21"
-            self.qwen_steps = int(os.environ.get("QWEN_IMAGE_STEPS", "5" if is_turbo else "28"))
-            self.qwen_pose_steps = int(os.environ.get("QWEN_IMAGE_POSE_STEPS", "4" if is_turbo else "24"))
-            self.qwen_retry_steps = int(os.environ.get("QWEN_IMAGE_RETRY_STEPS", "6" if is_turbo else "28"))
+            self.qwen_steps = int(os.environ.get("QWEN_IMAGE_STEPS", "6" if is_turbo else "28"))
+            self.qwen_pose_steps = int(os.environ.get("QWEN_IMAGE_POSE_STEPS", "6" if is_turbo else "24"))
+            self.qwen_retry_steps = int(os.environ.get("QWEN_IMAGE_RETRY_STEPS", "8" if is_turbo else "28"))
             use_qwen_nf4, default_streams = _select_qwen_residency_policy(
                 total_vram_gib,
                 ACCEL_TYPE,
@@ -1234,10 +1255,20 @@ class Pro6000VisionEngine:
             t_vlm.start()
 
         # 可选加载专职场景擦除高速模型 FLUX.2-klein-9B / 4B（原生 4 步，TextEncoder 预编码后常驻 CPU 零占显存）
+        # <48GB 卡（如 32GB RTX 5090 6/8 卡机）在 auto 模式下默认复用已常驻的 Qwen-Image-2.1-Turbo 跑空镜：
+        # 既大幅提升大面积遮挡的建筑透视与材质修复质量，又彻底免除 phase-swap 与 8 卡 64~80GB 宿主机内存占用；
+        # >=48GB 卡自动用 FLUX.2-klein-9B，或可通过 FAST_VISION_SCENE_BACKEND=flux2_klein_4b/9b 显式指定。
+        _flux2_is_9b_dir = "9b" in FLUX2_KLEIN_MODEL_PATH.name.lower()
+        _auto_prefer_qwen_scene = (
+            self.backend == "qwen_image_21"
+            and (0 < total_vram_gib < 48.0)
+            and (not _flux2_is_9b_dir)
+        )
         want_flux2_scene = (
             FAST_VISION_SCENE_BACKEND in ("flux2_klein", "flux2_klein_4b", "flux2_klein_9b")
             or (
                 FAST_VISION_SCENE_BACKEND == "auto"
+                and (not _auto_prefer_qwen_scene)
                 and (FLUX2_KLEIN_MODEL_PATH / "model_index.json").is_file()
             )
         )
@@ -1891,8 +1922,9 @@ class Pro6000VisionEngine:
             strong = ink_raw >= 38.0
             weak = ink_raw >= 14.0
         else:
-            strong = ink_raw >= (20.0 if tighten else 17.5)
-            weak = ink_raw >= 4.5
+            # 人像去脏收紧门限：阻断 RGB 248~251 极浅灰晕被滞后膨胀吸成脏边，同时保留真实细轮廓线的连贯接续
+            strong = ink_raw >= (28.0 if tighten else 24.0)
+            weak = ink_raw >= (11.5 if tighten else 10.0)
         conn = strong.copy()
         if bool(conn.any()):
             for _ in range(6):
@@ -1911,6 +1943,24 @@ class Pro6000VisionEngine:
                 conn = nxt
         ink = np.where(conn, ink_raw, 0.0).astype(np.float32)
 
+        # 孤立飞墨噪点剔除：清除散落在白底上的细小脏点与孤立灰斑，保留完整闭合结构线与关节环
+        if cv2 is not None and bool((ink >= 12.0).any()):
+            n_cc, cc_labels, cc_stats, _ = cv2.connectedComponentsWithStats((ink >= 12.0).astype(np.uint8), connectivity=8)
+            if n_cc > 1:
+                min_px = 6 if out_w <= 800 else 10
+                soft_px = 14 if out_w <= 800 else 22
+                dirty_mask = np.zeros(ink.shape, dtype=bool)
+                for lb in range(1, n_cc):
+                    area = int(cc_stats[lb, cv2.CC_STAT_AREA])
+                    if area < min_px:
+                        dirty_mask |= (cc_labels == lb)
+                    elif area < soft_px:
+                        comp_m = cc_labels == lb
+                        if float(ink[comp_m].max()) < 92.0:
+                            dirty_mask |= comp_m
+                if bool(dirty_mask.any()):
+                    ink[dirty_mask] = 0.0
+
         if not is_headless:
             pad = max(24, int(round(min(out_w, out_h) * 0.025)))
             ink[:pad, :] = 0.0
@@ -1920,9 +1970,11 @@ class Pro6000VisionEngine:
             if len(fg_bot) == 0 or int(fg_bot[-1]) < int(out_h * 0.955):
                 ink[-pad:, :] = 0.0
 
-        active = ink >= 12.0
-        scale_ref = max(68.0, min(220.0, float(np.percentile(ink[active], 90)))) if int(active.sum()) >= 80 else 140.0
-        alpha = np.clip(ink / scale_ref, 0.0, 1.0) ** 0.82
+        active = ink >= 16.0
+        scale_ref = max(72.0, min(220.0, float(np.percentile(ink[active], 90)))) if int(active.sum()) >= 80 else 145.0
+        # 软底噪扣减 + 温和伽马映射：浅灰毛刺自然洗白成纯 #FFFFFF，主线条保持均匀锐利 #181818
+        ink_eff = np.maximum(0.0, ink - 6.0)
+        alpha = np.clip(ink_eff / max(60.0, scale_ref - 6.0), 0.0, 1.0) ** 0.92
         arr = np.clip(np.round(255.0 - alpha * (255.0 - 24.0)), 24.0, 255.0).astype(np.uint8)
 
         # 直出无 EXIF 4:4:4 q=95 JPEG，彻底消除放大糊粗、膨胀锯齿与客户端二次重编开销
@@ -1958,7 +2010,13 @@ class Pro6000VisionEngine:
         return True, ""
 
     @staticmethod
-    def _build_pose_prompt(prompt: str, gender: str, shot_scale: str, is_headless: bool) -> str:
+    def _build_pose_prompt(
+        prompt: str,
+        gender: str,
+        shot_scale: str,
+        is_headless: bool,
+        backend: str = "",
+    ) -> str:
         raw_p = (prompt or "").strip()
         if raw_p.startswith("Repair and complete"):
             return raw_p
@@ -1966,6 +2024,42 @@ class Pro6000VisionEngine:
         m_retry = re.search(r"(CRITICAL RETRY FIX:.*)$", raw_p, flags=re.IGNORECASE | re.DOTALL)
         if m_retry:
             retry_tail = " " + m_retry.group(1).strip()
+
+        if backend == "qwen_image_21":
+            # 面向 Qwen-Image-2.1 的精炼正向中文 CAD 球形关节人偶指令：去除超长英文否定词串引发的杂线与灰底污染
+            if is_headless or shot_scale in ("LOW_ANGLE_SHOE", "HAND_DETAIL", "MACRO_DETAIL"):
+                part_cn = (
+                    "光滑无纹理的工业球形关节人偶手部与前臂局部"
+                    if shot_scale == "HAND_DETAIL"
+                    else "光滑无纹理的工业球形关节人偶小腿、脚踝与素面楔形脚部局部"
+                )
+                return (
+                    "将图1重绘为纯白底(#FFFFFF)极简工业级黑白矢量CAD线稿：全图仅使用均匀清晰、约3px宽的纯黑(#181818)闭合外轮廓线，绝对零灰阶阴影、零素描排线、零背景杂物。"
+                    f"画面中仅保留单个{part_cn}，严格1:1复刻图1的肢体位置、关节弯曲角度、前后遮挡与画面裁切范围（不缩放、不补画图外躯干头部）。"
+                    "所有轮廓线必须100%连续闭合不断线，表面为完全光滑的素体工业壳体（彻底去除鞋袜衣物、配饰、道具与背景线条）。"
+                    f"{retry_tail}"
+                )
+            framing_cn_map = {
+                "FULL_BODY": "全身完整姿态、站/走/坐/跳重心与画面四周留白比例",
+                "THREE_QUARTER": "大腿/膝盖处七分身裁切构图与精确肢体角度（不补画裁掉的小腿）",
+                "CHEST_HALF": "上半身半身裁切构图与头肩手臂精确姿势",
+                "SEATED_FULL": "完整屈膝坐姿与躯干倾斜角度（纯白背景悬空呈现，不画任何凳子、椅子、台阶或支撑物）",
+            }
+            framing_cn = framing_cn_map.get(shot_scale, "精确全身姿态、朝向与画面裁切比例")
+            body_cn = (
+                "男性宽肩直腰简约工业球形关节素体人偶（平直方正躯干与窄胯壳体，表面绝对光滑无肌肉线条与内衣接缝）"
+                if gender == "male"
+                else "女性纤细流畅简约工业球形关节素体人偶（自然收腰光滑胸盆壳体，表面绝对光滑无写实线条与内衣接缝）"
+            )
+            return (
+                "将图1中的人物重绘为纯白底(#FFFFFF)极简工业级黑白CAD线稿：全图仅由均匀清晰、约3px宽的纯黑(#181818)平滑单线构成，绝对纯白净底，零灰阶阴影、零涂抹杂点、零素描笔触、零背景地面线条。"
+                f"画面中严格仅绘制单个{body_cn}（绝不画正反双人视图），1:1精准复刻图1的{framing_cn}、抬臂弯肘角度、双腿迈步或屈膝位置、躯干倾角、正/侧/背朝向与偏头角度。"
+                "头部为光滑无发无耳的蛋形人偶头（仅当正面或侧面可见面部朝向时画极细正交十字定位线，背面视图头部完全素白无十字线）；"
+                "肩、肘、腕、髋、膝、踝处绘制清晰小巧的球形关节环，五指清晰分明，可见脚部为简约素面楔形脚。"
+                "核心闭合铁律：每一段手臂、躯干、大腿、小腿与脚部的内外双侧轮廓线必须从关节环到关节环100%连续闭合，严禁在受光/白衣侧出现断线或缺口；"
+                "完全去除所有服装褶皱、鞋帽配饰、背包手持物与环境背景，只留干净素体工业线稿。"
+                f"{retry_tail}"
+            )
 
         if is_headless or shot_scale in ("LOW_ANGLE_SHOE", "HAND_DETAIL", "MACRO_DETAIL"):
             if shot_scale == "HAND_DETAIL":
@@ -2055,24 +2149,24 @@ class Pro6000VisionEngine:
                 with self.biref_lock:
                     bprob = self._run_birefnet(im_in, (gen_w, gen_h))
                 fg_u8 = (bprob >= 0.50).astype(np.uint8) * 255
-                edge_band = cv2.morphologyEx(fg_u8, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)) > 0
+                edge_band = cv2.morphologyEx(fg_u8, cv2.MORPH_GRADIENT, np.ones((5, 5), np.uint8)) > 0
                 if int(edge_band.sum()) > 100:
                     local_max = cv2.dilate(gray_loc, np.ones((9, 9), np.uint8))
                     local_min = cv2.erode(gray_loc, np.ones((9, 9), np.uint8))
-                    low_contrast = (local_max - local_min) < 22.0
+                    low_contrast = (local_max - local_min) < 28.0
                     reinforce = edge_band & low_contrast
                     if bool(reinforce.any()):
-                        arr_loc[reinforce] *= 0.76
+                        arr_loc[reinforce] *= 0.72
                         return Image.fromarray(np.clip(arr_loc, 0, 255).astype(np.uint8), mode="RGB")
             except Exception:
                 pass
             return im_in
 
-        # Qwen-Image-2.1 Turbo 首轮直接送 GPU（省去 5~7s 前置 BiRefNet CPU-hop 空转）；若像素门禁未过再对 ref_in 增强边界并以满步兜底
-        eager_biref = (self.backend != "qwen_image_21") or (os.environ.get("FAST_VISION_POSE_EAGER_BIREF", "0").strip() == "1")
+        # 默认首轮即开启 BiRefNet 低对比度亮面轮廓增强（防白衣配白墙/强光侧断线）；可通过 FAST_VISION_POSE_EAGER_BIREF=0 关闭
+        eager_biref = os.environ.get("FAST_VISION_POSE_EAGER_BIREF", "1").strip() != "0"
         if eager_biref:
             ref_in = _apply_biref_edge_boost(ref_in)
-        base_prompt = self._build_pose_prompt(prompt, gender, shot_scale, is_headless)
+        base_prompt = self._build_pose_prompt(prompt, gender, shot_scale, is_headless, backend=self.backend)
         want_pose_vlm = os.environ.get("FAST_VISION_POSE_VLM_HINT", "1" if self.backend != "qwen_image_21" else "0").strip() == "1"
         if self.vlm_enabled and want_pose_vlm and (not is_headless) and (not skip_vlm):
             try:
@@ -2117,7 +2211,13 @@ class Pro6000VisionEngine:
                 print(f"[POSE_RETRY] attempt={attempt} pixel gate failed: {reason}", flush=True)
                 if any(tok in reason for tok in ("collage_grid", "pure_bokeh", "blurry_blank")):
                     break
-                cur_prompt = f"{base_prompt} CRITICAL FIX: previous draft failed [{reason}]; strictly output pure #000000 ink lines on solid #FFFFFF background with clean margins."
+                if self.backend == "qwen_image_21":
+                    cur_prompt = (
+                        f"{base_prompt} 关键返修({reason})：上一版存在断线或杂灰底，请确保躯干与四肢内外轮廓100%连续闭合不断线，"
+                        "彻底清除灰底噪点与阴影，只保留纯白底#FFFFFF与均匀清晰#181818黑线。"
+                    )
+                else:
+                    cur_prompt = f"{base_prompt} CRITICAL FIX: previous draft failed [{reason}]; strictly output pure #000000 ink lines on solid #FFFFFF background with clean margins."
                 continue
             return cand_bytes
         if os.environ.get("FAST_VISION_STRICT_406", "1").strip() != "0":
@@ -2175,9 +2275,11 @@ class Pro6000VisionEngine:
 
         yolo_ratio = float(np.mean(yolo_mask > 0))
         sm_tok = (stilllife_mode or "").strip().lower()
+        # 默认开启 YOLO11x-seg + BiRefNet 连通域融合抠图（FAST_VISION_FAST_MASK=0），彻底消除头发丝/裙摆/衣角/手提包漏抠；
+        # 仅当显式设 FAST_VISION_FAST_MASK=1 时才跳过 BiRefNet。
         fast_yolo_only = (
             (not sm_tok)
-            and (ACCEL_TYPE != "cuda" or os.environ.get("FAST_VISION_FAST_MASK", "1").strip() != "0")
+            and (os.environ.get("FAST_VISION_FAST_MASK", "0").strip() == "1")
             and (0.045 <= yolo_ratio <= 0.65)
         )
         if fast_yolo_only:
@@ -2204,6 +2306,32 @@ class Pro6000VisionEngine:
                     if np.any(comp & (yolo_mask > 0)) or (np.mean(comp & center_box) > area_r * 0.35):
                         keep_mask[comp] = 255
                 biref_mask = keep_mask if np.any(keep_mask > 0) else (bprob >= 0.55).astype(np.uint8) * 255
+            elif (not sm_tok) and yolo_ratio >= 0.015:
+                # 人物实景：仅保留与 YOLO 主体邻域（45px 环带）连通的 BiRefNet 显著块，
+                # 精准补齐头发丝/衣角/手提包/鞋缘，同时杜绝 BiRefNet 误抠远处建筑/树木/路灯
+                yolo_halo = cv2.dilate(
+                    yolo_mask,
+                    cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (45, 45)),
+                    iterations=1,
+                ) > 0
+                num_labels, labels = cv2.connectedComponents((biref_05 > 0).astype(np.uint8))
+                keep_mask = np.zeros((ih, iw), dtype=np.uint8)
+                for lb in range(1, num_labels):
+                    comp = labels == lb
+                    if np.any(comp & yolo_halo):
+                        keep_mask[comp] = 255
+                # 若连通融合后暴涨过度（如把整面墙吸进来），回退到更高置信度 0.72 边缘补全
+                if float(np.mean(keep_mask > 0)) > min(0.82, max(0.55, yolo_ratio * 2.2 + 0.18)):
+                    biref_hi = (bprob >= 0.72).astype(np.uint8) * 255
+                    num_h, labels_h = cv2.connectedComponents((biref_hi > 0).astype(np.uint8))
+                    keep_hi = np.zeros((ih, iw), dtype=np.uint8)
+                    for lb in range(1, num_h):
+                        comp = labels_h == lb
+                        if np.any(comp & yolo_halo):
+                            keep_hi[comp] = 255
+                    biref_mask = keep_hi
+                else:
+                    biref_mask = keep_mask
             elif biref_ratio > 0.68 and yolo_ratio > 0.04:
                 num_labels, labels = cv2.connectedComponents((biref_05 > 0).astype(np.uint8))
                 keep_mask = np.zeros((ih, iw), dtype=np.uint8)
@@ -2319,8 +2447,8 @@ class Pro6000VisionEngine:
 
         def _encode_env_jpeg(im_rgb: Image.Image) -> bytes:
             b_io = io.BytesIO()
-            env_q = max(75, min(98, int(os.environ.get("FAST_VISION_ENV_JPEG_QUALITY", "90") or 90)))
-            env_sub = int(os.environ.get("FAST_VISION_ENV_SUBSAMPLING", "2") or 2)
+            env_q = max(75, min(98, int(os.environ.get("FAST_VISION_ENV_JPEG_QUALITY", "94") or 94)))
+            env_sub = int(os.environ.get("FAST_VISION_ENV_SUBSAMPLING", "0") or 0)
             im_rgb.save(b_io, format="JPEG", quality=env_q, subsampling=env_sub, optimize=True)
             return b_io.getvalue()
 
@@ -2398,11 +2526,43 @@ class Pro6000VisionEngine:
                 im_out = im_out.resize((width, height), Image.Resampling.LANCZOS)
             return im_out, "ok"
 
+        def _restore_unmasked_highfreq(out_rgb: Image.Image, cur_mask_768: np.ndarray) -> Image.Image:
+            """在掩码外纯未遮挡区域做对齐门禁保护的拉普拉斯高频细节回贴：保住原图 2K 真实锐度且绝无色差接缝或重影。"""
+            if cv2 is None or os.environ.get("FAST_VISION_ENV_HF_RESTORE", "1").strip() == "0":
+                return out_rgb
+            try:
+                out_2k = np.asarray(out_rgb.convert("RGB").resize((1536, 2048), Image.Resampling.LANCZOS), dtype=np.float32)
+                orig_f = rgb_2k.astype(np.float32)
+                m_dil = cv2.dilate(
+                    (cur_mask_768 > 127).astype(np.uint8) * 255,
+                    cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (55, 55)),
+                    iterations=1,
+                )
+                m_2k = cv2.resize(m_dil, (1536, 2048), interpolation=cv2.INTER_LINEAR).astype(np.float32) / 255.0
+                bg_alpha = np.clip(1.0 - cv2.GaussianBlur(m_2k, (51, 51), 0), 0.0, 1.0)
+                if float(np.mean(bg_alpha > 0.5)) < 0.15:
+                    return out_rgb
+                low_orig = cv2.GaussianBlur(orig_f, (0, 0), sigmaX=3.2)
+                low_out = cv2.GaussianBlur(out_2k, (0, 0), sigmaX=3.2)
+                # 仅在几何与低频明暗高度对齐的像素注入原图高频，杜绝扩散轻微偏移产生双影边
+                low_diff = np.abs(low_orig - low_out).mean(axis=2)
+                pix_diff = np.abs(orig_f - out_2k).mean(axis=2)
+                align_gate = np.clip((14.0 - low_diff) / 8.0, 0.0, 1.0) * np.clip((22.0 - pix_diff) / 10.0, 0.0, 1.0)
+                w_hf = (bg_alpha * align_gate * 0.68)[:, :, None]
+                hf_delta = (orig_f - low_orig) - (out_2k - low_out)
+                restored = np.clip(out_2k + w_hf * hf_delta, 0.0, 255.0).astype(np.uint8)
+                im_r = Image.fromarray(restored, mode="RGB")
+                if (width, height) != (1536, 2048):
+                    im_r = im_r.resize((width, height), Image.Resampling.LANCZOS)
+                return im_r
+            except Exception:
+                return out_rgb
+
         # 第一步：无论人物还是静物，统一用常驻 LaMa 先执行像素级主体预擦除垫底，彻底切断扩散模型留人/留原鞋/抠白边路径
         lama_im_comp: Image.Image | None = None
         lama_bytes = b""
         lama_valid = False
-        lama_max_ratio = float(os.environ.get("FAST_VISION_LAMA_MAX_RATIO", "0.10"))
+        lama_max_ratio = float(os.environ.get("FAST_VISION_LAMA_MAX_RATIO", "0.035"))
         if mask_ratio >= 0.002:
             img_np_base = rgb_768.astype(np.float32) / 255.0
             mk_np_base = (mask_768 > 127).astype(np.float32)
@@ -2444,12 +2604,12 @@ class Pro6000VisionEngine:
             if can_composite:
                 gen_w, gen_h = 768, 1024
             else:
-                raw_full_res = os.environ.get("FAST_VISION_ENV_FULL_RES", "960x1280").strip().lower()
+                raw_full_res = os.environ.get("FAST_VISION_ENV_FULL_RES", "1056x1408").strip().lower()
                 try:
                     fw_s, fh_s = raw_full_res.split("x", 1)
                     gen_w, gen_h = int(fw_s), int(fh_s)
                 except Exception:
-                    gen_w, gen_h = 960, 1280
+                    gen_w, gen_h = 1056, 1408
                 gen_w = max(256, int(round(gen_w / 16)) * 16)
                 gen_h = max(256, int(round(gen_h / 16)) * 16)
         else:
@@ -2542,9 +2702,20 @@ class Pro6000VisionEngine:
         cur_env_prompt = base_env_prompt
         last_im: Image.Image | None = None
         last_reason = "unknown"
+        qwen_fallback_prompt = (
+            "自然修复图1中修补区域的原有墙面、地面、栏杆、桌面或环境肌理，保持与周围原有材质、透视直线及自然光影完全连续一致，"
+            "绝不改变原有材质与色调，画面空旷无人物、无商品、无投影残影、无文字水印、无白边。"
+        )
         for attempt in range(2):
             gen = torch.Generator().manual_seed(int(seed) + attempt)
-            if use_flux2_scene:
+            # 当同时常驻 Qwen2.1 与 FLUX2（如 >=48GB 卡）时，重试阶段或超大遮挡自动借力 Qwen2.1 精修复杂透视，避免 phase-swap 抖动
+            use_qwen_rescue = (
+                use_flux2_scene
+                and self.scene_co_resident
+                and self.backend == "qwen_image_21"
+                and (attempt >= 1 or mask_ratio > 0.45)
+            )
+            if use_flux2_scene and not use_qwen_rescue:
                 f2_steps = self.flux2_steps if attempt == 0 else self.flux2_retry_steps
                 out_h3 = self._run_scene_flux2_stream(
                     prompt_txt=cur_env_prompt,
@@ -2562,9 +2733,14 @@ class Pro6000VisionEngine:
                         if attempt == 0
                         else self.qwen_retry_steps
                     )
+                run_prompt = (
+                    f"{qwen_fallback_prompt} 关键修正({last_reason})：彻底消除残留前景人物/商品轮廓、涂抹斑块与透视断裂。"
+                    if use_qwen_rescue
+                    else cur_env_prompt
+                )
                 out_h3 = self._run_h3_stream(
                     flatten_white=False,
-                    prompt=cur_env_prompt,
+                    prompt=run_prompt,
                     image=ref_in,
                     width=gen_w,
                     height=gen_h,
@@ -2590,7 +2766,7 @@ class Pro6000VisionEngine:
                     else:
                         reason = comp_reason
             if cand_im is None:
-                cand_im = out_h3.convert("RGB")
+                cand_im = _restore_unmasked_highfreq(out_h3.convert("RGB"), mask_768)
                 if cand_im.size != (width, height):
                     cand_im = cand_im.resize((width, height), Image.Resampling.LANCZOS)
                 ok, reason = check_env_sheet_purity(cand_im, expect_indoor=expect_indoor, lighting_tag=lighting_tag)
@@ -2781,8 +2957,115 @@ def health() -> dict[str, Any]:
     }
 
 
+MIN_EDIT_DIM = 64
+MAX_EDIT_DIM = 4096
+MAX_UPLOAD_IMAGE_BYTES = max(1024 * 1024, int(os.environ.get("VISION_MAX_UPLOAD_BYTES", str(25 * 1024 * 1024))))
+MAX_VLM_SINGLE_IMAGES = max(1, int(os.environ.get("VISION_MAX_VLM_IMAGES", "16")))
+MAX_VLM_BATCH_ITEMS = max(1, int(os.environ.get("VISION_MAX_VLM_BATCH", "64")))
+
+
+def _verify_vision_api_token(authorization: Optional[str]) -> None:
+    expected = os.environ.get("VISION_API_TOKEN", "").strip()
+    if not expected:
+        return
+    raw = str(authorization or "").strip()
+    scheme, _, token = raw.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip() or not hmac.compare_digest(token.strip(), expected):
+        raise HTTPException(status_code=401, detail="Unauthorized: invalid or missing Bearer token.")
+
+
+def _allowed_local_image_dirs() -> list[Path]:
+    raw_env = os.environ.get("ALLOWED_LOCAL_IMAGE_DIRS", "").strip()
+    raw_entries: list[Path] = []
+    if raw_env:
+        sep_pattern = r"[,:]" if os.pathsep == ":" else r"[,;]"
+        for item in re.split(sep_pattern, raw_env):
+            s = item.strip()
+            if s:
+                raw_entries.append(Path(s).expanduser())
+    else:
+        raw_entries.extend([
+            Path.cwd(),
+            WORK_DIR,
+            Path(_DEFAULT_ROOT),
+            Path(tempfile.gettempdir()),
+        ])
+        beike_data = os.environ.get("BEIKE_DATA_DIR", "").strip()
+        if beike_data:
+            raw_entries.append(Path(beike_data).expanduser())
+    out: list[Path] = []
+    seen: set[Path] = set()
+    for p in raw_entries:
+        try:
+            resolved = p.resolve(strict=False)
+        except Exception:
+            continue
+        if resolved not in seen:
+            seen.add(resolved)
+            out.append(resolved)
+    return out
+
+
+def _validate_local_image_path(raw_path: str) -> Path:
+    cleaned = str(raw_path or "").strip()
+    if not cleaned or "\x00" in cleaned:
+        raise HTTPException(status_code=400, detail="Invalid local_image_path.")
+    if ".." in Path(cleaned).parts:
+        raise HTTPException(status_code=403, detail="Path traversal is not allowed in local_image_path.")
+    cand = Path(cleaned).expanduser().resolve(strict=False)
+    allowed_dirs = _allowed_local_image_dirs()
+    if not any(cand.is_relative_to(base) for base in allowed_dirs):
+        raise HTTPException(status_code=403, detail="local_image_path is outside allowed directories.")
+    if cand.is_file():
+        try:
+            if cand.stat().st_size > MAX_UPLOAD_IMAGE_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Local image exceeds {MAX_UPLOAD_IMAGE_BYTES} byte limit.",
+                )
+        except OSError:
+            pass
+    return cand
+
+
+async def _read_upload_bounded(up: UploadFile, max_bytes: int = MAX_UPLOAD_IMAGE_BYTES) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    chunk_size = 1024 * 1024
+    try:
+        while True:
+            part = await up.read(chunk_size)
+            if not part:
+                break
+            total += len(part)
+            if total > max_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Uploaded image exceeds {max_bytes} byte limit.",
+                )
+            chunks.append(part)
+        return b"".join(chunks)
+    except TypeError:
+        raw = await up.read()
+        if len(raw) > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Uploaded image exceeds {max_bytes} byte limit.",
+            )
+        return raw
+
+
+def _close_pil_images(imgs: list[Image.Image]) -> None:
+    for im in imgs:
+        try:
+            im.close()
+        except Exception:
+            pass
+
+
 @app.get("/tasks/status")
-def tasks_status() -> dict[str, Any]:
+def tasks_status(authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    _verify_vision_api_token(authorization)
     with engine.stats_lock:
         evs = list(engine.events)
         done_cnt = engine.completed_total
@@ -2851,7 +3134,14 @@ async def edit(
     stilllife_mode: Optional[str] = Form(default=""),
     skip_vlm: Optional[str] = Form(default="0"),
     allow_large_fg: Optional[str] = Form(default="0"),
+    authorization: Optional[str] = Header(default=None),
 ):
+    _verify_vision_api_token(authorization)
+    if not (MIN_EDIT_DIM <= int(width) <= MAX_EDIT_DIM) or not (MIN_EDIT_DIM <= int(height) <= MAX_EDIT_DIM):
+        raise HTTPException(
+            status_code=400,
+            detail=f"width and height must be within [{MIN_EDIT_DIM}, {MAX_EDIT_DIM}].",
+        )
     t0 = time.time()
     uploads: List[UploadFile] = []
     if image is not None:
@@ -2860,13 +3150,13 @@ async def edit(
         uploads.extend([u for u in images if u is not None])
     pil_rgb: Image.Image | None = None
     if uploads:
-        raw_bytes = await uploads[0].read()
+        raw_bytes = await _read_upload_bounded(uploads[0])
         if not raw_bytes:
             raise HTTPException(status_code=400, detail="Uploaded image file is empty.")
         with Image.open(io.BytesIO(raw_bytes)) as im_in:
             pil_rgb = im_in.convert("RGB")
     elif local_image_path:
-        lp = Path(str(local_image_path).strip())
+        lp = _validate_local_image_path(local_image_path)
         if not lp.is_file():
             raise HTTPException(status_code=400, detail=f"local_image_path not found: {lp}")
         with Image.open(lp) as im_in:
@@ -2944,6 +3234,11 @@ async def edit(
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}") from exc
     finally:
+        if pil_rgb is not None:
+            try:
+                pil_rgb.close()
+            except Exception:
+                pass
         with engine.stats_lock:
             engine.inflight = max(0, engine.inflight - 1)
 
@@ -2956,47 +3251,62 @@ async def vlm(
     local_image_path: Optional[str] = Form(default=None),
     local_image_paths: Optional[str] = Form(default=None),
     max_tokens: int = Form(default=256),
+    authorization: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
+    _verify_vision_api_token(authorization)
     uploads: List[UploadFile] = []
     if image is not None:
         uploads.append(image)
     if images:
         uploads.extend([u for u in images if u is not None])
+    if len(uploads) > MAX_VLM_SINGLE_IMAGES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Too many images for /vlm (max {MAX_VLM_SINGLE_IMAGES}).",
+        )
     pil_imgs: list[Image.Image] = []
-    for u in uploads:
-        b = await u.read()
-        if b:
-            with Image.open(io.BytesIO(b)) as im:
-                pil_imgs.append(im.convert("RGB"))
-    if not pil_imgs:
-        path_cands: list[str] = []
-        if local_image_path:
-            path_cands.append(str(local_image_path).strip())
-        if local_image_paths:
-            try:
-                arr_p = json.loads(local_image_paths)
-                if isinstance(arr_p, list):
-                    path_cands.extend(str(x).strip() for x in arr_p if str(x).strip())
-            except Exception:
-                pass
-        for ps in path_cands:
-            lp = Path(ps)
-            if lp.is_file():
-                with Image.open(lp) as im:
-                    pil_imgs.append(im.convert("RGB"))
-    if not pil_imgs:
-        raise HTTPException(status_code=400, detail="Missing image.")
-    eff_tok = max(16, min(2048, int(max_tokens or 256)))
-    t0 = time.time()
-    with engine.stats_lock:
-        engine.inflight += 1
     try:
-        txt = await asyncio.to_thread(engine.run_vlm_chat, prompt, pil_imgs, eff_tok)
-        engine.record_event("vlm", f"items={len(pil_imgs)} tok={eff_tok}", time.time() - t0)
-        return {"text": txt}
-    finally:
+        for u in uploads:
+            b = await _read_upload_bounded(u)
+            if b:
+                with Image.open(io.BytesIO(b)) as im:
+                    pil_imgs.append(im.convert("RGB"))
+        if not pil_imgs:
+            path_cands: list[str] = []
+            if local_image_path:
+                path_cands.append(str(local_image_path).strip())
+            if local_image_paths:
+                try:
+                    arr_p = json.loads(local_image_paths)
+                    if isinstance(arr_p, list):
+                        path_cands.extend(str(x).strip() for x in arr_p if str(x).strip())
+                except Exception:
+                    pass
+            if len(path_cands) > MAX_VLM_SINGLE_IMAGES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Too many local_image_paths for /vlm (max {MAX_VLM_SINGLE_IMAGES}).",
+                )
+            for ps in path_cands:
+                lp = _validate_local_image_path(ps)
+                if lp.is_file():
+                    with Image.open(lp) as im:
+                        pil_imgs.append(im.convert("RGB"))
+        if not pil_imgs:
+            raise HTTPException(status_code=400, detail="Missing image.")
+        eff_tok = max(16, min(2048, int(max_tokens or 256)))
+        t0 = time.time()
         with engine.stats_lock:
-            engine.inflight = max(0, engine.inflight - 1)
+            engine.inflight += 1
+        try:
+            txt = await asyncio.to_thread(engine.run_vlm_chat, prompt, pil_imgs, eff_tok)
+            engine.record_event("vlm", f"items={len(pil_imgs)} tok={eff_tok}", time.time() - t0)
+            return {"text": txt}
+        finally:
+            with engine.stats_lock:
+                engine.inflight = max(0, engine.inflight - 1)
+    finally:
+        _close_pil_images(pil_imgs)
 
 
 @app.post("/vlm_batch")
@@ -3006,7 +3316,9 @@ async def vlm_batch(
     images: Optional[List[UploadFile]] = File(default=None),
     local_image_paths: Optional[str] = Form(default=None),
     max_tokens: int = Form(default=256),
+    authorization: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
+    _verify_vision_api_token(authorization)
     p_text = (prompts or prompt or "").strip()
     local_paths: list[str] = []
     if local_image_paths:
@@ -3019,6 +3331,11 @@ async def vlm_batch(
     total_items = len(images or []) or len(local_paths)
     if not p_text or total_items == 0:
         raise HTTPException(status_code=400, detail="Missing prompt or images.")
+    if total_items > MAX_VLM_BATCH_ITEMS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Batch size {total_items} exceeds limit ({MAX_VLM_BATCH_ITEMS}).",
+        )
     per_image_prompts: list[str] | None = None
     if p_text.startswith("["):
         try:
@@ -3030,44 +3347,47 @@ async def vlm_batch(
 
     parsed_items: list[tuple[int, str, Image.Image]] = []
     texts: list[str] = [""] * total_items
-    if images:
-        for idx, u in enumerate(images):
-            b = await u.read()
-            if not b:
-                continue
-            cur_prompt = (
-                per_image_prompts[idx]
-                if (per_image_prompts is not None and idx < len(per_image_prompts))
-                else (per_image_prompts[-1] if per_image_prompts else p_text)
-            )
-            with Image.open(io.BytesIO(b)) as im:
-                parsed_items.append((idx, cur_prompt, im.convert("RGB")))
-    else:
-        for idx, ps in enumerate(local_paths):
-            lp = Path(ps)
-            if not lp.is_file():
-                continue
-            cur_prompt = (
-                per_image_prompts[idx]
-                if (per_image_prompts is not None and idx < len(per_image_prompts))
-                else (per_image_prompts[-1] if per_image_prompts else p_text)
-            )
-            with Image.open(lp) as im:
-                parsed_items.append((idx, cur_prompt, im.convert("RGB")))
-    if parsed_items:
-        eff_tok = max(16, min(2048, int(max_tokens or 256)))
-        t0 = time.time()
-        inflight_inc = len(parsed_items)
-        with engine.stats_lock:
-            engine.inflight += inflight_inc
-        try:
-            results = await asyncio.gather(
-                *(asyncio.to_thread(engine.run_vlm_chat, cur_p, [im_rgb], eff_tok) for _, cur_p, im_rgb in parsed_items)
-            )
-            for (idx, _, _), txt in zip(parsed_items, results):
-                texts[idx] = txt
-            engine.record_event("vlm", f"batch={len(parsed_items)} tok={eff_tok}", time.time() - t0)
-        finally:
+    try:
+        if images:
+            for idx, u in enumerate(images):
+                b = await _read_upload_bounded(u)
+                if not b:
+                    continue
+                cur_prompt = (
+                    per_image_prompts[idx]
+                    if (per_image_prompts is not None and idx < len(per_image_prompts))
+                    else (per_image_prompts[-1] if per_image_prompts else p_text)
+                )
+                with Image.open(io.BytesIO(b)) as im:
+                    parsed_items.append((idx, cur_prompt, im.convert("RGB")))
+        else:
+            for idx, ps in enumerate(local_paths):
+                lp = _validate_local_image_path(ps)
+                if not lp.is_file():
+                    continue
+                cur_prompt = (
+                    per_image_prompts[idx]
+                    if (per_image_prompts is not None and idx < len(per_image_prompts))
+                    else (per_image_prompts[-1] if per_image_prompts else p_text)
+                )
+                with Image.open(lp) as im:
+                    parsed_items.append((idx, cur_prompt, im.convert("RGB")))
+        if parsed_items:
+            eff_tok = max(16, min(2048, int(max_tokens or 256)))
+            t0 = time.time()
+            inflight_inc = len(parsed_items)
             with engine.stats_lock:
-                engine.inflight = max(0, engine.inflight - inflight_inc)
-    return {"texts": texts}
+                engine.inflight += inflight_inc
+            try:
+                results = await asyncio.gather(
+                    *(asyncio.to_thread(engine.run_vlm_chat, cur_p, [im_rgb], eff_tok) for _, cur_p, im_rgb in parsed_items)
+                )
+                for (idx, _, _), txt in zip(parsed_items, results):
+                    texts[idx] = txt
+                engine.record_event("vlm", f"batch={len(parsed_items)} tok={eff_tok}", time.time() - t0)
+            finally:
+                with engine.stats_lock:
+                    engine.inflight = max(0, engine.inflight - inflight_inc)
+        return {"texts": texts}
+    finally:
+        _close_pil_images([im_rgb for _, _, im_rgb in parsed_items])

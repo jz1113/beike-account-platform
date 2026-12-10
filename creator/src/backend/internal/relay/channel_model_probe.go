@@ -17,13 +17,53 @@ type inconclusiveBindingProbe string
 func (reason inconclusiveBindingProbe) Error() string { return string(reason) }
 
 type bindingCatalog struct {
-	models []upstreamRawModel
-	err    error
+	models         []upstreamRawModel
+	qianwenBalance *gateway.QianwenCreateBalance
+	err            error
 }
 
 func verifyCatalogBinding(ctx context.Context, client *http.Client, base, key, protocol string, binding ChannelModelBinding, cache map[string]bindingCatalog) error {
 	if !channelEndpointAllowed(base, binding.EndpointOverride) {
 		return errChannelEndpoint
+	}
+	if binding.EndpointOverride != "" {
+		return inconclusiveBindingProbe("该绑定使用自定义生成端点，无法从默认目录验证该端点；可在独立确认后设置免校验")
+	}
+	if gateway.IsQianwenCreateBase(base) {
+		cacheKey := "qianwen_create|" + gateway.DashScopeRoot(base)
+		entry, ok := cache[cacheKey]
+		if !ok {
+			bal, status, err := gateway.ProbeQianwenCreateCredential(ctx, client, base, key)
+			if err != nil {
+				if status == http.StatusUnauthorized || status == http.StatusForbidden {
+					entry = bindingCatalog{err: fmt.Errorf("渠道密钥鉴权失败（HTTP %d）", status)}
+				} else if status > 0 {
+					entry = bindingCatalog{err: inconclusiveBindingProbe(fmt.Sprintf("无法访问千问创作余额接口（HTTP %d），请核对地址与权限", status))}
+				} else {
+					entry = bindingCatalog{err: channelProbeTransportError(err)}
+				}
+			} else {
+				specs := gateway.QianwenCreateModels()
+				models := make([]upstreamRawModel, 0, len(specs))
+				for _, item := range specs {
+					models = append(models, upstreamRawModel{ID: item.ID, DisplayName: item.DisplayName, OwnedBy: "alibaba", Endpoints: []string{item.Modality}})
+				}
+				balCopy := bal
+				entry = bindingCatalog{models: models, qianwenBalance: &balCopy}
+			}
+			if cache != nil {
+				cache[cacheKey] = entry
+			}
+		}
+		if entry.err != nil {
+			return entry.err
+		}
+		for _, model := range entry.models {
+			if strings.EqualFold(model.ID, binding.UpstreamModelID) {
+				return nil
+			}
+		}
+		return inconclusiveBindingProbe("千问创作开放平台官方仅支持 qwen-image-3.0、qwen-image-3.0-pro、wan3.0-video、wan3.0-video-prime")
 	}
 	root := gateway.NormalizeGatewayBaseURL(base)
 	target := gateway.ModelsURL(base)
@@ -37,14 +77,11 @@ func verifyCatalogBinding(ctx context.Context, client *http.Client, base, key, p
 	} else if protocol == "ark" {
 		target = strings.TrimSuffix(root, "/api/v3") + "/api/v3/models"
 	}
-	if binding.EndpointOverride != "" {
-		return inconclusiveBindingProbe("该绑定使用自定义生成端点，无法从默认目录验证该端点；可在独立确认后设置免校验")
-	}
 	cacheKey := protocol + "|" + target
 	entry, ok := cache[cacheKey]
 	if !ok {
 		models, err := readBindingCatalog(ctx, client, protocol, base, target, key)
-		entry = bindingCatalog{models, err}
+		entry = bindingCatalog{models: models, err: err}
 		if cache != nil {
 			cache[cacheKey] = entry
 		}

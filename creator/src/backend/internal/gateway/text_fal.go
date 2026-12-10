@@ -53,7 +53,7 @@ func requestFalVision(ctx context.Context, req TextRequest, payload map[string]a
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Key "+req.APIKey)
-	response, err := AuthenticatedModelClient(req.Client).Do(request)
+	response, err := textHTTPClient(ctx, req.Client).Do(request)
 	if err != nil {
 		return 0, nil, &textRequestError{message: "Fal Vision request failed: " + textSafeError(err, req.APIKey), cause: err}
 	}

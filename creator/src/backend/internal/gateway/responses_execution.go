@@ -34,7 +34,7 @@ func CompleteResponses(ctx context.Context, req TextRequest) (int, map[string]an
 	if err != nil {
 		return 0, nil, textPreparationError{err}
 	}
-	response, err := AuthenticatedModelClient(req.Client).Do(request)
+	response, err := textHTTPClient(ctx, req.Client).Do(request)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -76,7 +76,7 @@ func StreamResponses(ctx context.Context, req TextRequest, emit func(kind, text 
 	if err != nil {
 		return 0, nil, err
 	}
-	response, err := AuthenticatedModelClient(req.Client).Do(request)
+	response, err := textHTTPClient(ctx, req.Client).Do(request)
 	if err != nil {
 		return 0, nil, err
 	}

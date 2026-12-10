@@ -29,13 +29,28 @@ func (c *pooledConnector) Driver() driver.Driver {
 }
 
 type pooledConn struct {
-	pool     *dbPool
-	raw      *rawPooledConn
-	stat     os.FileInfo
-	inTx     bool
-	manualTx bool
-	dirty    bool
-	closed   atomic.Bool
+	pool      *dbPool
+	raw       *rawPooledConn
+	stat      os.FileInfo
+	inTx      bool
+	manualTx  bool
+	writeHeld atomic.Bool
+	dirty     bool
+	closed    atomic.Bool
+}
+
+func (c *pooledConn) acquireWriteLock(ctx context.Context) error {
+	if err := c.pool.acquireWrite(ctx); err != nil {
+		return err
+	}
+	c.writeHeld.Store(true)
+	return nil
+}
+
+func (c *pooledConn) releaseWriteLock() {
+	if c.writeHeld.CompareAndSwap(true, false) {
+		c.pool.releaseWrite()
+	}
 }
 
 func (c *pooledConn) Prepare(query string) (driver.Stmt, error) {
@@ -59,8 +74,8 @@ func (c *pooledConn) Close() error {
 		}
 		c.inTx = false
 		c.manualTx = false
-		c.pool.releaseWrite()
 	}
+	c.releaseWriteLock()
 	if c.dirty {
 		return c.raw.conn.Close()
 	}
@@ -78,11 +93,11 @@ func (c *pooledConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver
 	}
 	writeHeld := !c.pool.key.readOnly && !opts.ReadOnly
 	if writeHeld {
-		if err := c.pool.acquireWrite(ctx); err != nil {
+		if err := c.acquireWriteLock(ctx); err != nil {
 			return nil, err
 		}
 		if _, err := c.rawExec(ctx, `BEGIN IMMEDIATE`, nil); err != nil {
-			c.pool.releaseWrite()
+			c.releaseWriteLock()
 			if errors.Is(err, driver.ErrBadConn) {
 				c.dirty = true
 			}
@@ -110,16 +125,55 @@ func (c *pooledConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver
 	return &pooledTx{conn: c, inner: tx}, nil
 }
 
+type writeLockRows struct {
+	driver.Rows
+	conn     *pooledConn
+	released atomic.Bool
+}
+
+func (r *writeLockRows) Close() error {
+	err := r.Rows.Close()
+	if r.released.CompareAndSwap(false, true) {
+		r.conn.releaseWriteLock()
+	}
+	return err
+}
+
+func isReadOnlySQLKeyword(kw string) bool {
+	switch kw {
+	case "", "SELECT", "PRAGMA", "EXPLAIN", "VALUES":
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *pooledConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	qc, ok := c.raw.conn.(driver.QueryerContext)
 	if !ok {
 		return nil, driver.ErrSkip
 	}
-	rows, err := qc.QueryContext(ctx, query, args)
-	if err != nil && errors.Is(err, driver.ErrBadConn) {
-		c.dirty = true
+	locked := false
+	if !c.inTx && !c.manualTx && !c.pool.key.readOnly && !isReadOnlySQLKeyword(leadingSQLKeyword(query)) {
+		if err := c.acquireWriteLock(ctx); err != nil {
+			return nil, err
+		}
+		locked = true
 	}
-	return rows, err
+	rows, err := qc.QueryContext(ctx, query, args)
+	if err != nil {
+		if locked {
+			c.releaseWriteLock()
+		}
+		if errors.Is(err, driver.ErrBadConn) {
+			c.dirty = true
+		}
+		return nil, err
+	}
+	if locked {
+		return &writeLockRows{Rows: rows, conn: c}, nil
+	}
+	return rows, nil
 }
 
 func (c *pooledConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
@@ -130,17 +184,22 @@ func (c *pooledConn) ExecContext(ctx context.Context, query string, args []drive
 		case "COMMIT", "END":
 			if err == nil {
 				c.manualTx = false
-				c.pool.releaseWrite()
+				c.releaseWriteLock()
+			} else {
+				c.dirty = true
 			}
 		case "ROLLBACK":
 			c.manualTx = false
-			c.pool.releaseWrite()
+			if err != nil {
+				c.dirty = true
+			}
+			c.releaseWriteLock()
 		}
 		return res, err
 	}
 	if kw == "BEGIN" {
 		if !c.pool.key.readOnly {
-			if err := c.pool.acquireWrite(ctx); err != nil {
+			if err := c.acquireWriteLock(ctx); err != nil {
 				return nil, err
 			}
 			actual := query
@@ -149,7 +208,7 @@ func (c *pooledConn) ExecContext(ctx context.Context, query string, args []drive
 			}
 			res, err := c.rawExec(ctx, actual, args)
 			if err != nil {
-				c.pool.releaseWrite()
+				c.releaseWriteLock()
 				return nil, err
 			}
 			c.manualTx = true
@@ -164,11 +223,11 @@ func (c *pooledConn) ExecContext(ctx context.Context, query string, args []drive
 	if c.inTx {
 		return c.rawExec(ctx, query, args)
 	}
-	if !c.pool.key.readOnly && kw != "PRAGMA" && kw != "SELECT" {
-		if err := c.pool.acquireWrite(ctx); err != nil {
+	if !c.pool.key.readOnly && !isReadOnlySQLKeyword(kw) {
+		if err := c.acquireWriteLock(ctx); err != nil {
 			return nil, err
 		}
-		defer c.pool.releaseWrite()
+		defer c.releaseWriteLock()
 	}
 	return c.rawExec(ctx, query, args)
 }
@@ -187,18 +246,20 @@ func (c *pooledConn) rawExec(ctx context.Context, query string, args []driver.Na
 
 func (c *pooledConn) ResetSession(ctx context.Context) error {
 	if c.dirty {
+		c.releaseWriteLock()
 		return driver.ErrBadConn
 	}
 	if c.inTx || c.manualTx {
 		_, err := c.rawExec(context.Background(), `ROLLBACK`, nil)
 		c.inTx = false
 		c.manualTx = false
-		c.pool.releaseWrite()
+		c.releaseWriteLock()
 		if err != nil {
 			c.dirty = true
 			return driver.ErrBadConn
 		}
 	}
+	c.releaseWriteLock()
 	if sr, ok := c.raw.conn.(driver.SessionResetter); ok {
 		if err := sr.ResetSession(ctx); err != nil {
 			c.dirty = true
@@ -239,10 +300,13 @@ func (t *pooledTx) Commit() error {
 			_, _ = t.conn.rawExec(context.Background(), `ROLLBACK`, nil)
 		}
 	}
+	if err != nil {
+		t.conn.dirty = true
+	}
 	t.conn.inTx = false
 	if t.writeHeld {
 		t.writeHeld = false
-		t.conn.pool.releaseWrite()
+		t.conn.releaseWriteLock()
 	}
 	return err
 }
@@ -258,10 +322,13 @@ func (t *pooledTx) Rollback() error {
 	} else {
 		_, err = t.conn.rawExec(context.Background(), `ROLLBACK`, nil)
 	}
+	if err != nil {
+		t.conn.dirty = true
+	}
 	t.conn.inTx = false
 	if t.writeHeld {
 		t.writeHeld = false
-		t.conn.pool.releaseWrite()
+		t.conn.releaseWriteLock()
 	}
 	return err
 }

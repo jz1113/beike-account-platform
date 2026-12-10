@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"beike.local/cloud/src/backend/internal/platform/network"
 )
@@ -46,7 +47,7 @@ func allowSelfHostLocalTunnel() bool {
 func shouldProbeSelfHostTunnelForURL(rawURL string) bool {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err == nil {
-		host := strings.Trim(strings.ToLower(strings.TrimSpace(parsed.Hostname())), "[]")
+		host := strings.TrimRight(strings.Trim(strings.ToLower(strings.TrimSpace(parsed.Hostname())), "[]"), ".")
 		if host == "localhost" || host == "127.0.0.1" || host == "::1" {
 			return true
 		}
@@ -62,7 +63,7 @@ func normalizedURLOrigin(u *url.URL) (string, string, string) {
 		return "", "", ""
 	}
 	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
-	host := strings.Trim(strings.ToLower(strings.TrimSpace(u.Hostname())), "[]")
+	host := strings.TrimRight(strings.Trim(strings.ToLower(strings.TrimSpace(u.Hostname())), "[]"), ".")
 	port := strings.TrimSpace(u.Port())
 	if port == "" {
 		switch scheme {
@@ -93,7 +94,7 @@ func validateSelfHostExternalImageURL(raw string) (*url.URL, error) {
 	if u.User != nil {
 		return nil, errors.New("自建外部图片地址禁止包含认证信息")
 	}
-	host := strings.Trim(strings.ToLower(strings.TrimSpace(u.Hostname())), "[]")
+	host := strings.TrimRight(strings.Trim(strings.ToLower(strings.TrimSpace(u.Hostname())), "[]"), ".")
 	if host == "" {
 		return nil, errors.New("自建外部图片地址缺少主机名")
 	}
@@ -170,6 +171,8 @@ func fetchSelfHostResultImage(ctx context.Context, root, imgURL, apiKey string) 
 		// 仅向同源上游发送鉴权凭据，外链结果图必须剥离 apiKey
 		keyToSend = ""
 	}
-	safeCtx := WithModelHTTP(ctx, buildSelfHostImageClient(ctx, rootURL, sameOrigin))
+	dlCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	safeCtx := WithModelHTTP(dlCtx, buildSelfHostImageClient(dlCtx, rootURL, sameOrigin))
 	return doSelfHostHTTP(safeCtx, http.MethodGet, imgURL, "", keyToSend, nil, 48<<20)
 }

@@ -295,3 +295,28 @@ func mustTemplate(t *testing.T, raw []byte) imageTemplateSpec {
 	}
 	return spec
 }
+
+func TestTemplateURLAndVideoPollEscapePathTaskIDAndRejectTrailingDotLoopback(t *testing.T) {
+	urlOut, _, _, err := renderTemplateCall(
+		templateCall{Method: http.MethodGet, URL: "https://example.com/v1/tasks/{{taskId}}?id={{taskId}}"},
+		templateVars(ImageRequest{Model: "demo"}, nil, "../secret/a b"),
+		"key",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(urlOut, "/v1/tasks/..%2Fsecret%2Fa%20b?id=..%2Fsecret%2Fa+b") {
+		t.Fatalf("expected path/query escaping in template URL, got %s", urlOut)
+	}
+	pollURLs := VideoPollURLsForRoute("https://relay.example", "../evil/id", "doubao-seedance-2.0", "openai", "https://relay.example/v1/tasks/{taskId}")
+	for _, u := range pollURLs {
+		if strings.Contains(u, "../evil") {
+			t.Fatalf("unescaped taskId in video poll URL: %s", u)
+		}
+	}
+	for _, bad := range []string{"http://localhost./a.png", "http://metadata.google.internal./x.png"} {
+		if _, err := validateSelfHostExternalImageURL(bad); err == nil {
+			t.Fatalf("expected trailing-dot host %s to be rejected", bad)
+		}
+	}
+}

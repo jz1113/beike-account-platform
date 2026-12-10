@@ -18,6 +18,7 @@ RELEASE_TAR_RE = re.compile(r"^beike-aigc-[a-z0-9]+-[a-z0-9]+-\d{8}-\d{6}\.tar\.
 TMP_ARTIFACT_RE = re.compile(
     r"^beike-aigc-[a-z0-9]+-[a-z0-9]+-\d{8}-\d{6}\.tar\.gz(\.sha256)?$"
 )
+TMP_STALE_DIR_RE = re.compile(r"^\.(beike-deploy|beike-unit-backup)-.+")
 
 
 def verify_ready(url: str, timeout: float = 5.0) -> None:
@@ -42,24 +43,30 @@ def verify_ready(url: str, timeout: float = 5.0) -> None:
 
 
 def clean_tmp_artifacts(tmp_dir: pathlib.Path, min_age_seconds: float = 0.0) -> list[str]:
-    """清理临时目录中残留的发布压缩包与校验文件，支持按文件修改时间排除近期上传包。"""
+    """清理临时目录中残留的发布压缩包、校验文件以及过期发版暂存/unit备份目录。"""
     if not tmp_dir.is_dir():
         return []
     now = time.time()
     removed: list[str] = []
     for entry in sorted(tmp_dir.iterdir()):
-        if entry.is_symlink() or not entry.is_file():
+        if entry.is_symlink():
             continue
-        if TMP_ARTIFACT_RE.fullmatch(entry.name):
-            if min_age_seconds > 0:
-                try:
-                    age = now - entry.stat().st_mtime
-                    if age < min_age_seconds:
-                        continue
-                except OSError:
+        is_target_file = entry.is_file() and bool(TMP_ARTIFACT_RE.fullmatch(entry.name))
+        is_target_dir = entry.is_dir() and bool(TMP_STALE_DIR_RE.fullmatch(entry.name))
+        if not (is_target_file or is_target_dir):
+            continue
+        if min_age_seconds > 0:
+            try:
+                age = now - entry.stat().st_mtime
+                if age < min_age_seconds:
                     continue
+            except OSError:
+                continue
+        if is_target_file:
             entry.unlink()
-            removed.append(entry.name)
+        else:
+            shutil.rmtree(entry)
+        removed.append(entry.name)
     return removed
 
 

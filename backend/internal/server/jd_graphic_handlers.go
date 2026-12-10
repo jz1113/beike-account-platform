@@ -28,6 +28,7 @@ import (
 	"github.com/xuri/excelize/v2"
 	"golang.org/x/net/http/httpproxy"
 
+	"meituan-novel-backend/internal/aigateway"
 	"meituan-novel-backend/internal/model"
 	"meituan-novel-backend/internal/store"
 )
@@ -1874,7 +1875,7 @@ func newJdHTTPTransport() *http.Transport {
 		KeepAlive: 30 * time.Second,
 	}
 	tr.Proxy = jdProxyFunc
-	tr.DialContext = dialer.DialContext
+	tr.DialContext = aigateway.NewSafeDialContext(dialer, false)
 	// 强制纯 HTTP/1.1 多连接并发，避免单域名 30 张图挤在单条 HTTP/2 连接上队头阻塞超时
 	tr.ForceAttemptHTTP2 = false
 	tr.TLSNextProto = make(map[string]func(authority string, c *tls.Conn) http.RoundTripper)
@@ -1891,27 +1892,34 @@ func newJdHTTPTransport() *http.Transport {
 	tr.MaxIdleConnsPerHost = 64
 	tr.IdleConnTimeout = 90 * time.Second
 	tr.TLSHandshakeTimeout = 10 * time.Second
-	tr.ResponseHeaderTimeout = 18 * time.Second
+	tr.ResponseHeaderTimeout = 22 * time.Second
 	return tr
+}
+
+func jdSafeImageCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return errors.New("图片请求重定向次数过多")
+	}
+	if req == nil || req.URL == nil {
+		return errors.New("重定向目标地址无效")
+	}
+	if err := ValidateSafeExternalEndpoint(req.URL.String(), false); err != nil {
+		return fmt.Errorf("图片重定向目标未通过安全校验: %w", err)
+	}
+	if len(via) > 0 && via[0] != nil && via[0].URL != nil &&
+		(!strings.EqualFold(via[0].URL.Scheme, req.URL.Scheme) || !strings.EqualFold(via[0].URL.Host, req.URL.Host)) {
+		req.Header.Del("Authorization")
+		req.Header.Del("Cookie")
+	}
+	return nil
 }
 
 var jdDefaultImageHTTPTransport = newJdHTTPTransport()
 
 var jdImageHTTPClient = &http.Client{
-	Timeout:   30 * time.Second,
-	Transport: jdDefaultImageHTTPTransport,
-	CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 5 {
-			return errors.New("图片请求重定向次数过多")
-		}
-		if req == nil || req.URL == nil {
-			return errors.New("重定向目标地址无效")
-		}
-		if err := ValidateSafeExternalEndpoint(req.URL.String(), false); err != nil {
-			return fmt.Errorf("图片重定向目标未通过安全校验: %w", err)
-		}
-		return nil
-	},
+	Timeout:       30 * time.Second,
+	Transport:     jdDefaultImageHTTPTransport,
+	CheckRedirect: jdSafeImageCheckRedirect,
 }
 
 func newJdGeneratedImageHTTPTransport() *http.Transport {
@@ -1926,7 +1934,7 @@ func newJdGeneratedImageHTTPTransport() *http.Transport {
 		KeepAlive: 30 * time.Second,
 	}
 	tr.Proxy = jdProxyFunc
-	tr.DialContext = dialer.DialContext
+	tr.DialContext = aigateway.NewSafeDialContext(dialer, false)
 	tr.ForceAttemptHTTP2 = false
 	tr.TLSNextProto = make(map[string]func(authority string, c *tls.Conn) http.RoundTripper)
 	if tr.TLSClientConfig != nil {
@@ -2130,7 +2138,7 @@ var (
 )
 
 func doFetchRemoteJdImageOnce(ctx context.Context, host, targetURL string) (body []byte, ct string, statusCode int, errMsg string, retryable bool) {
-	reqCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	req, rErr := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
 	if rErr != nil {
@@ -2374,7 +2382,7 @@ func loadJdProxyImageCachedOrFetch(ctx context.Context, rawURL string, preferThu
 			baseCtx = context.Background()
 		}
 		// 单飞拉取使用独立可控超时上下文，避免首个请求断连影响同批其余等待者
-		fetchCtx, fetchCancel := context.WithTimeout(baseCtx, 30*time.Second)
+		fetchCtx, fetchCancel := context.WithTimeout(context.WithoutCancel(baseCtx), 40*time.Second)
 		defer fetchCancel()
 		b, mime, sc, msg := fetchRemoteJdImageWithRetry(fetchCtx, parsed, rawURL, preferThumb)
 		call.body = b

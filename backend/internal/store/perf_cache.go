@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"maps"
 	"slices"
 	"sync"
@@ -120,13 +121,17 @@ func cacheLoadWithSeq[T any](s *Store, key string, ttl time.Duration, trackLog b
 		if fl, inFlight := c.flights[key]; inFlight {
 			c.mu.Unlock()
 			<-fl.done
+			if fl.err != nil {
+				var zero T
+				return zero, fl.err
+			}
 			// 若并发合并执行期间没有发生新的相关写入，直接复用合并结果
 			nowD := s.db.DataSeq()
 			nowL := uint64(0)
 			if trackLog {
 				nowL = s.db.LogSeq()
 			}
-			if fl.err == nil && fl.seqD == nowD && (!trackLog || fl.seqL == nowL) {
+			if fl.seqD == nowD && (!trackLog || fl.seqL == nowL) {
 				if typed, ok2 := fl.val.(T); ok2 {
 					return typed, nil
 				}
@@ -138,36 +143,50 @@ func cacheLoadWithSeq[T any](s *Store, key string, ttl time.Duration, trackLog b
 		c.flights[key] = fl
 		c.mu.Unlock()
 
-		startD := s.db.DataSeq()
-		startL := uint64(0)
+		var (
+			val    T
+			err    error
+			startD uint64
+			startL uint64
+			endD   uint64
+			endL   uint64
+			loaded bool
+		)
+		defer func() {
+			c.mu.Lock()
+			delete(c.flights, key)
+			if !loaded {
+				fl.err = errors.New("perf cache loader panicked")
+			} else {
+				fl.val = val
+				fl.err = err
+				fl.seqD = startD
+				fl.seqL = startL
+				// 仅当查询成功且查询期间未发生并发写入时才写入缓存，严防脏数据入库缓存
+				if err == nil && startD == endD && (!trackLog || startL == endL) {
+					c.evictIfNeededLocked()
+					c.items[key] = perfCacheEntry{
+						val:       val,
+						dataSeq:   endD,
+						logSeq:    endL,
+						expiresAt: time.Now().Add(ttl),
+					}
+				}
+			}
+			c.mu.Unlock()
+			close(fl.done)
+		}()
+
+		startD = s.db.DataSeq()
 		if trackLog {
 			startL = s.db.LogSeq()
 		}
-		val, err := loader()
-		endD := s.db.DataSeq()
-		endL := uint64(0)
+		val, err = loader()
+		endD = s.db.DataSeq()
 		if trackLog {
 			endL = s.db.LogSeq()
 		}
-
-		c.mu.Lock()
-		delete(c.flights, key)
-		fl.val = val
-		fl.err = err
-		fl.seqD = startD
-		fl.seqL = startL
-		// 仅当查询成功且查询期间未发生并发写入时才写入缓存，严防脏数据入库缓存
-		if err == nil && startD == endD && (!trackLog || startL == endL) {
-			c.evictIfNeededLocked()
-			c.items[key] = perfCacheEntry{
-				val:       val,
-				dataSeq:   endD,
-				logSeq:    endL,
-				expiresAt: time.Now().Add(ttl),
-			}
-		}
-		c.mu.Unlock()
-		close(fl.done)
+		loaded = true
 		return val, err
 	}
 }

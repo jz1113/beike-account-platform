@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"beike.local/cloud/src/backend/internal/config"
 	"beike.local/cloud/src/backend/internal/platform/database"
@@ -222,5 +224,60 @@ func TestRetiredChannelCleanupAndVaultOnlyWrites(t *testing.T) {
 	}
 	if _, err := db.Exec(`UPDATE RelayChannel SET systemTokenEncrypted=?`, "plaintext"); err == nil {
 		t.Fatal("update accepted an inline token")
+	}
+}
+
+func TestPruneChannelCredentialsRespectsGracePeriodAndConcurrentStores(t *testing.T) {
+	t.Setenv("AZHUO_DATA_DIR", t.TempDir())
+	t.Setenv("AZHUO_CACHE_DIR", "")
+	cfg := config.Config{RelaySecretKey: "synthetic-prune-master"}
+
+	freshRef, err := StoreChannelCredential(cfg, "ch-1", "https://example.test", ChannelKeyPool, "fresh-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 默认宽限期内，尚未提交引用的新文件不会被 Prune 误删。
+	removed, err := PruneChannelCredentials(cfg, map[string]struct{}{})
+	if err != nil || removed != 0 {
+		t.Fatalf("expected fresh vault file within grace period to be kept, got removed=%d err=%v", removed, err)
+	}
+	if got, err := LoadChannelCredential(cfg, "ch-1", "https://example.test", ChannelKeyPool, freshRef); err != nil || got != "fresh-secret" {
+		t.Fatalf("fresh credential should remain readable: got=%q err=%v", got, err)
+	}
+
+	// 将 mtime 调整到宽限期外后，未引用文件应被物理擦除。
+	stalePath := filepath.Join(cfg.DataDir(), "channel-secrets", strings.TrimPrefix(freshRef, channelRefPrefix))
+	expired := time.Now().Add(-DefaultChannelVaultPruneGrace - time.Minute)
+	if err := os.Chtimes(stalePath, expired, expired); err != nil {
+		t.Fatal(err)
+	}
+	removed, err = PruneChannelCredentials(cfg, map[string]struct{}{})
+	if err != nil || removed != 1 {
+		t.Fatalf("expected expired unreferenced file to be pruned, got removed=%d err=%v", removed, err)
+	}
+
+	// 并发写入与清理不应相互竞争或误删新写入的凭据。
+	var wg sync.WaitGroup
+	refs := make(chan string, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			ref, sErr := StoreChannelCredential(cfg, "ch-race", "https://example.test", ChannelKeyPool, "race-secret")
+			if sErr == nil {
+				refs <- ref
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			_, _ = PruneChannelCredentials(cfg, map[string]struct{}{})
+		}()
+	}
+	wg.Wait()
+	close(refs)
+	for ref := range refs {
+		if got, err := LoadChannelCredential(cfg, "ch-race", "https://example.test", ChannelKeyPool, ref); err != nil || got != "race-secret" {
+			t.Fatalf("concurrent prune deleted freshly stored credential %s: err=%v", ref, err)
+		}
 	}
 }

@@ -124,14 +124,36 @@ type adminRechargeInput struct {
 	AmountYuan float64 `json:"amountYuan"`
 }
 
+const maxChannelRechargeAmount = 1e12
+
+func validateChannelRecharge(body adminRechargeInput) (int64, error) {
+	if math.IsNaN(body.AmountRaw) || math.IsInf(body.AmountRaw, 0) || math.IsNaN(body.AmountYuan) || math.IsInf(body.AmountYuan, 0) {
+		return 0, errors.New("充值金额无效")
+	}
+	if body.AmountRaw < 0 || body.AmountYuan < 0 || (body.AmountRaw == 0 && body.AmountYuan == 0) {
+		return 0, errors.New("充值金额必须大于 0")
+	}
+	if body.AmountRaw > maxChannelRechargeAmount || body.AmountYuan > maxChannelRechargeAmount {
+		return 0, errors.New("充值金额超出允许上限")
+	}
+	cents := int64(math.Round(body.AmountYuan * 100))
+	if body.AmountYuan > 0 && cents <= 0 {
+		return 0, errors.New("充值金额过小，无法计入分值")
+	}
+	return cents, nil
+}
+
 func (s adminService) rechargeChannel(ctx context.Context, id string, body adminRechargeInput) adminResult {
+	cents, valErr := validateChannelRecharge(body)
+	if valErr != nil {
+		return adminResult{code: apperrors.InvalidInput, body: map[string]any{"success": false, "error": valErr.Error()}}
+	}
 	db, err := s.open()
 	if err != nil {
 		return adminResult{code: apperrors.Internal, body: map[string]any{"success": false, "error": "读取数据库失败"}}
 	}
 	defer db.Close()
 
-	cents := int64(math.Round(body.AmountYuan * 100))
 	res, err := db.ExecContext(ctx, `
 		UPDATE "RelayChannel"
 		SET "balanceRaw" = "balanceRaw" + ?, "balanceCnyCents" = "balanceCnyCents" + ?, "updatedAt" = ?

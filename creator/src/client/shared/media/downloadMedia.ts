@@ -3,11 +3,40 @@ import { apiFetch, proxyMediaUrl } from '@client/shared/api/apiClient';
 import { saveToDownloadDir } from '@client/shared/media/saveDownload';
 import { getDerived, putDerived } from '@client/shared/media/idbMediaCache';
 
-/** 在新标签页打开外链 */
+const SAFE_RASTER_DATA_URI = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+
+/** 仅允许 http(s):、blob: 与站内相对路径，拦截 javascript:/data:/vbscript:/file: 及协议相对跳转。 */
+export function sanitizeExternalUrl(raw: string): string | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || /[\u0000-\u001F\u007F]/.test(trimmed)) return null;
+  if ((trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) || trimmed.startsWith('./') || trimmed.startsWith('../')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'blob:') {
+      return trimmed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/** 仅允许安全外链/相对路径或安全光栅图片 Base64 Data URI 作为 img src（拒绝 SVG/HTML/脚本协议）。 */
+export function sanitizeMediaImageSrc(raw: string): string | null {
+  const safeExternal = sanitizeExternalUrl(raw);
+  if (safeExternal) return safeExternal;
+  const trimmed = (raw || '').trim();
+  return SAFE_RASTER_DATA_URI.test(trimmed) ? trimmed : null;
+}
+
+/** 在新标签页安全打开外链 */
 export async function openExternalUrl(url: string): Promise<void> {
-  if (!url) return;
+  const safeUrl = sanitizeExternalUrl(url);
+  if (!safeUrl) return;
   if (typeof window !== 'undefined') {
-    window.open(url, '_blank', 'noopener,noreferrer');
+    window.open(safeUrl, '_blank', 'noopener,noreferrer');
   }
 }
 

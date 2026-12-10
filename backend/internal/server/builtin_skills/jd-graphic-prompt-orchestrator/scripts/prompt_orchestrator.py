@@ -34,6 +34,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import urllib.parse
 import urllib.request
 import zlib
 from collections import deque
@@ -66,7 +67,7 @@ except ImportError:
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ASSETS_PATH = SKILL_ROOT / "resources" / "default_assets.json"
-VERSION = "4.2.0"
+VERSION = "4.2.1"
 TARGET_W, TARGET_H = 1440, 1920
 
 VALID_BODY_ZONES = ("headwear", "handwear", "upper_body", "lower_body", "footwear", "bag", "object")
@@ -89,7 +90,8 @@ OBJECT_KEYWORDS = (
     "面霜", "眼霜", "精华液", "洗面奶", "洁面乳", "防晒霜", "保湿喷雾", "爽肤水", "护肤套装", "面膜",
     "口红", "唇釉", "唇膏", "粉底液", "气垫BB", "散粉", "蜜粉", "香水",
     "洗发水", "沐浴露", "身体乳", "牙膏", "电动牙刷", "剃须刀", "吹风机",
-    "黄金戒指", "黄金手链", "黄金项链", "黄金吊坠", "手镯", "戒指", "腕表",
+    "黄金戒指", "黄金手链", "黄金项链", "黄金吊坠", "手镯", "戒指", "项链", "手链", "耳环", "耳钉", "吊坠", "腕表",
+    "太阳伞", "晴雨伞", "折叠伞", "雨伞",
     "餐具", "茶具", "炒锅", "煎锅", "电饭煲", "空气炸锅", "破壁机", "咖啡机", "微波炉", "烤箱",
     "婴幼儿奶粉", "奶粉", "奶瓶", "纸尿裤", "饼干", "坚果", "巧克力", "纯牛奶", "茗茶", "茶叶", "咖啡豆",
     "白酒", "葡萄酒", "啤酒", "洋酒", "盲盒", "潮玩", "手办", "毛绒玩偶", "积木", "童书", "绘本", "教辅",
@@ -101,6 +103,7 @@ OBJECT_KEYWORDS = (
 HEADWEAR_KEYWORDS = (
     "冷帽", "针织帽", "毛线帽", "渔夫帽", "棒球帽", "鸭舌帽", "雷锋帽", "遮阳帽", "防晒帽",
     "空顶帽", "贝雷帽", "盆帽", "瓜皮帽", "护耳帽", "面罩", "防晒面罩", "护耳", "头巾", "围脖",
+    "围巾", "丝巾", "披肩", "墨镜", "太阳镜", "骑行眼镜", "防风镜",
     "帽子", "帽",
 )
 
@@ -1297,32 +1300,8 @@ def resolve_body_zone_shot_specs(
             used_final.add(sc_f)
     return resolved
 
-DEFAULT_ZONE_COLOR_OVERRIDES: dict[str, dict[str, dict[str, str]]] = {
+_FALLBACK_ZONE_COLOR_OVERRIDES: dict[str, dict[str, dict[str, str]]] = {
     "dark_tone": {
-        "headwear": {
-            "outerwear_hex": "#DEDAD2",
-            "outerwear_desc": "浅燕麦/暖灰哑光无标休闲外套，干净留出帽檐轮廓不混色",
-            "inner_layer_hex": "#F7F6F2",
-            "inner_layer_desc": "纯白高支圆领打底提亮面颊与下颌光影",
-            "secondary_garment_hex": "#8D9196",
-            "secondary_garment_desc": "低饱和中灰直筒休闲长裤",
-            "footwear_hex": "#D8D6D1",
-            "footwear_desc": "灰白极简无标鞋款",
-            "background_hex": "#D6D5D0",
-            "background_desc": "干净浅灰建筑墙面与柔和漫射天光，突出深色帽型纹理",
-        },
-        "handwear": {
-            "outerwear_hex": "#D5D7D4",
-            "outerwear_desc": "浅水泥灰/浅卡其无标冲锋衣或休闲外套（袖口利落露出手套腕口）",
-            "inner_layer_hex": "#F5F5F3",
-            "inner_layer_desc": "洁白基础打底",
-            "secondary_garment_hex": "#6E7378",
-            "secondary_garment_desc": "炭灰无标休闲长裤",
-            "footwear_hex": "#C8C6C0",
-            "footwear_desc": "低饱和灰白休闲鞋",
-            "background_hex": "#CFCFC9",
-            "background_desc": "户外浅石板/低饱和水泥背景，清晰凸显深色手套指节与掌心防滑纹",
-        },
         "upper_body": {
             "outerwear_hex": "#2A2C30",
             "outerwear_desc": "主品本身为上装外套，严禁额外叠穿其他外套覆盖主品",
@@ -1334,42 +1313,6 @@ DEFAULT_ZONE_COLOR_OVERRIDES: dict[str, dict[str, dict[str, str]]] = {
             "footwear_desc": "灰白无标基础休闲鞋",
             "background_hex": "#D4D3CE",
             "background_desc": "浅灰水刷石墙面与明亮自然天光，保证暗部剪裁清晰不糊",
-        },
-        "lower_body": {
-            "outerwear_hex": "#E4E1DA",
-            "outerwear_desc": "低饱和素色无标日常上装（不遮盖裤腰，严禁奇装异服）",
-            "inner_layer_hex": "#F7F7F5",
-            "inner_layer_desc": "极简素净内搭",
-            "secondary_garment_hex": "#E4E1DA",
-            "secondary_garment_desc": "浅中性色日常上装配搭深色主品长裤",
-            "footwear_hex": "#D8D6D1",
-            "footwear_desc": "低饱和素色日常鞋履",
-            "background_hex": "#D2D1CC",
-            "background_desc": "日常街景地面与自然光，凸显深色裤腿垂坠线条",
-        },
-        "bag": {
-            "outerwear_hex": "#E4E1DA",
-            "outerwear_desc": "低饱和纯素无标日常上衣（严禁印染主品配色或Logo）",
-            "inner_layer_hex": "#F7F7F5",
-            "inner_layer_desc": "纯素日常打底",
-            "secondary_garment_hex": "#6E7378",
-            "secondary_garment_desc": "素净无标日常下装",
-            "footwear_hex": "#D8D6D1",
-            "footwear_desc": "素净日常鞋履",
-            "background_hex": "#D2D1CC",
-            "background_desc": "日常街景/室内自然光背景，突出包体造型与质感",
-        },
-        "footwear": {
-            "outerwear_hex": "#DCDAD4",
-            "outerwear_desc": "低饱和纯素日常上装，整体简洁不抢鞋履视线",
-            "inner_layer_hex": "#F5F5F3",
-            "inner_layer_desc": "素净基础内搭",
-            "secondary_garment_hex": "#C7C3BA",
-            "secondary_garment_desc": "素净日常下装（裤脚或裙摆自然露出完整鞋面）",
-            "footwear_hex": "#F2F2EE",
-            "footwear_desc": "协调素净鞋袜衬托深色主品鞋履",
-            "background_hex": "#CECCC6",
-            "background_desc": "干净日常路面与自然光，与深色鞋面形成清晰轮廓",
         },
         "object": {
             "outerwear_hex": "#D4D3CE",
@@ -1383,305 +1326,28 @@ DEFAULT_ZONE_COLOR_OVERRIDES: dict[str, dict[str, dict[str, str]]] = {
             "background_hex": "#C8C6C0",
             "background_desc": "清透自然漫射光下的浅石材/浅木纹真实场景背景，严禁死黑背景",
         },
-    },
-    "light_white": {
-        "headwear": {
-            "outerwear_hex": "#424952",
-            "outerwear_desc": "深炭灰或深藏青哑光无标外套，稳重衬托浅白/米白帽饰轮廓",
-            "inner_layer_hex": "#33383E",
-            "inner_layer_desc": "深灰基础打底避免浅色帽饰与上衣融成一片",
-            "secondary_garment_hex": "#3B4958",
-            "secondary_garment_desc": "深丹宁蓝无标直筒长裤",
-            "footwear_hex": "#2A2C2E",
-            "footwear_desc": "深色极简鞋履",
-            "background_hex": "#7D7F7C",
-            "background_desc": "中深灰树影步道或绿植暗调背景，保证浅色帽檐边缘锐利不发白",
-        },
-        "handwear": {
-            "outerwear_hex": "#3E464E",
-            "outerwear_desc": "深石板灰/深军绿哑光无标外套（凸显浅色手套廓形）",
-            "inner_layer_hex": "#34393E",
-            "inner_layer_desc": "深炭灰打底",
-            "secondary_garment_hex": "#2F353B",
-            "secondary_garment_desc": "深灰无标休闲长裤",
-            "footwear_hex": "#2A2C2E",
-            "footwear_desc": "深色鞋履",
-            "background_hex": "#7A7E7B",
-            "background_desc": "中灰岩石步道或深绿林间背景，衬托浅色手部面料肌理",
-        },
-        "upper_body": {
-            "outerwear_hex": "#E8E6E0",
-            "outerwear_desc": "主品本身为浅色上装，严禁额外叠穿其他外套覆盖主品",
-            "inner_layer_hex": "#3B4248",
-            "inner_layer_desc": "深炭灰打底做层次过渡",
-            "secondary_garment_hex": "#3B4958",
-            "secondary_garment_desc": "复古深丹宁蓝或深咖灰无标垂坠长裤压重",
-            "footwear_hex": "#2A2C2E",
-            "footwear_desc": "深色稳重鞋履锚定地面",
-            "background_hex": "#7D7F7C",
-            "background_desc": "树影斑驳的中灰砖步道与深绿植背景，衬托浅色轮廓不发白过曝",
-        },
-        "lower_body": {
-            "outerwear_hex": "#3B4248",
-            "outerwear_desc": "深炭灰或深藏青哑光无标夹克/卫衣，上深下浅拉长比例",
-            "inner_layer_hex": "#2D3238",
-            "inner_layer_desc": "深色极简内搭",
-            "secondary_garment_hex": "#3B4248",
-            "secondary_garment_desc": "深色上装衬托浅色主品长裤",
-            "footwear_hex": "#2A2C2E",
-            "footwear_desc": "深炭灰稳重休闲鞋压住浅色裤脚",
-            "background_hex": "#7D7F7C",
-            "background_desc": "中深灰石板地面与树影，清晰展现浅色裤管褶皱层次",
-        },
-        "footwear": {
-            "outerwear_hex": "#454A50",
-            "outerwear_desc": "深炭灰无标休闲上装平衡视觉重心",
-            "inner_layer_hex": "#383D42",
-            "inner_layer_desc": "深灰基础打底",
-            "secondary_garment_hex": "#3B4958",
-            "secondary_garment_desc": "深丹宁蓝或深炭灰无标九分裤（利落露踝，衬托浅色鞋面）",
-            "footwear_hex": "#3B4248",
-            "footwear_desc": "中深灰极简无标袜口衬托浅白主品鞋款",
-            "background_hex": "#7A7C78",
-            "background_desc": "中深灰柏油/深石板路面，反衬浅色鞋身与白色大底不融色",
-        },
-        "object": {
-            "outerwear_hex": "#7D7F7C",
-            "outerwear_desc": "无",
-            "inner_layer_hex": "#7D7F7C",
-            "inner_layer_desc": "无",
-            "secondary_garment_hex": "#5C5852",
-            "secondary_garment_desc": "深胡桃木或中深灰花岗岩桌面衬托浅白色器物",
-            "footwear_hex": "#7D7F7C",
-            "footwear_desc": "无",
-            "background_hex": "#767975",
-            "background_desc": "中灰自然光环境背景，避免浅色器物高光过曝",
-        },
-    },
-    "vivid_accent": {
-        "headwear": {
-            "outerwear_hex": "#2E3136",
-            "outerwear_desc": "纯黑或炭灰无彩色哑光外套（零撞色印花），锁定亮色帽饰为唯一C位焦点",
-            "inner_layer_hex": "#F5F5F3",
-            "inner_layer_desc": "无彩色纯白基础打底",
-            "secondary_garment_hex": "#4A4D52",
-            "secondary_garment_desc": "无彩色中灰直筒裤",
-            "footwear_hex": "#E8E8E4",
-            "footwear_desc": "黑白灰基础休闲鞋",
-            "background_hex": "#CFCFC9",
-            "background_desc": "低饱和极简水泥灰墙面，严禁杂乱霓虹或同色背景",
-        },
-        "handwear": {
-            "outerwear_hex": "#2F3237",
-            "outerwear_desc": "炭灰/纯黑无标冲锋衣或运动夹克（无彩色衬托亮色手套）",
-            "inner_layer_hex": "#FFFFFF",
-            "inner_layer_desc": "纯白基础打底",
-            "secondary_garment_hex": "#3B3E42",
-            "secondary_garment_desc": "深灰无标运动长裤",
-            "footwear_hex": "#E8E8E4",
-            "footwear_desc": "极简黑白灰鞋款",
-            "background_hex": "#C8C9C5",
-            "background_desc": "中性冷灰户外石面背景，高保真还原亮色手套饱和度",
-        },
-        "upper_body": {
-            "outerwear_hex": "#C84B31",
-            "outerwear_desc": "主品本身为亮色/拼色上装，严禁额外叠穿其他外套覆盖主品",
-            "inner_layer_hex": "#FFFFFF",
-            "inner_layer_desc": "无彩色纯白基础内搭（饱和度<8%）",
-            "secondary_garment_hex": "#2B2D30",
-            "secondary_garment_desc": "无彩色纯黑/炭灰/浅灰基础无标下装，锁死唯一视觉焦点",
-            "footwear_hex": "#F0EFEA",
-            "footwear_desc": "极简黑白灰鞋款不抢主品风头",
-            "background_hex": "#CFCFC9",
-            "background_desc": "低饱和极简水泥灰街景墙面",
-        },
-        "lower_body": {
-            "outerwear_hex": "#2E3136",
-            "outerwear_desc": "无彩色纯黑/炭灰极简上装，压住亮色裤装",
-            "inner_layer_hex": "#FFFFFF",
-            "inner_layer_desc": "纯白微露下摆提亮腰线",
-            "secondary_garment_hex": "#2E3136",
-            "secondary_garment_desc": "无彩色上装衬托亮色主品裤装",
-            "footwear_hex": "#F0EFEA",
-            "footwear_desc": "纯白/浅灰极简运动鞋收尾",
-            "background_hex": "#CFCFC9",
-            "background_desc": "低饱和极简灰白地面与墙面",
-        },
-        "footwear": {
-            "outerwear_hex": "#3B3E42",
-            "outerwear_desc": "炭灰无彩色极简上装",
-            "inner_layer_hex": "#FFFFFF",
-            "inner_layer_desc": "纯白圆领打底",
-            "secondary_garment_hex": "#2B2D30",
-            "secondary_garment_desc": "无彩色纯黑/深灰利落无标长裤，零抢戏凸显亮色主品鞋履",
-            "footwear_hex": "#F5F5F3",
-            "footwear_desc": "纯白极简无标棉袜隔离裤脚与亮色鞋口",
-            "background_hex": "#C8C8C3",
-            "background_desc": "浅灰中性水泥路面，真实还原鞋面亮色与拼色细节",
-        },
-        "object": {
-            "outerwear_hex": "#CFCFC9",
-            "outerwear_desc": "无",
-            "inner_layer_hex": "#CFCFC9",
-            "inner_layer_desc": "无",
-            "secondary_garment_hex": "#B4B4AE",
-            "secondary_garment_desc": "极简无彩色水泥灰或哑光浅石桌面",
-            "footwear_hex": "#CFCFC9",
-            "footwear_desc": "无",
-            "background_hex": "#C5C6C1",
-            "background_desc": "低饱和中性灰背景，绝不偏色",
-        },
-    },
-    "earth_neutral": {
-        "headwear": {
-            "outerwear_hex": "#3B4045",
-            "outerwear_desc": "深炭灰或深海蓝无标外套，与卡其/军绿帽饰拉出清晰色温对比",
-            "inner_layer_hex": "#F7F5EE",
-            "inner_layer_desc": "暖米白基础打底柔化面部肤色",
-            "secondary_garment_hex": "#454A4F",
-            "secondary_garment_desc": "深水洗丹宁或炭黑无标长裤",
-            "footwear_hex": "#D5CEC2",
-            "footwear_desc": "米灰极简鞋履",
-            "background_hex": "#C8C6BE",
-            "background_desc": "干净户外浅石阶或街角建筑墙面，不与大地色帽饰混色",
-        },
-        "handwear": {
-            "outerwear_hex": "#3A3F44",
-            "outerwear_desc": "深炭灰/深海蓝无标冲锋衣，突出大地色手套质感",
-            "inner_layer_hex": "#F7F5EE",
-            "inner_layer_desc": "暖米白基础打底",
-            "secondary_garment_hex": "#2D3136",
-            "secondary_garment_desc": "黑色无标户外裤",
-            "footwear_hex": "#D5CEC2",
-            "footwear_desc": "米灰休闲鞋",
-            "background_hex": "#C4C2BA",
-            "background_desc": "浅灰石阶或青苔岩壁外景，清晰衬托卡其/军绿手部织物",
-        },
-        "upper_body": {
-            "outerwear_hex": "#8B7B65",
-            "outerwear_desc": "主品本身为大地色上装，严禁额外叠穿其他外套覆盖主品",
-            "inner_layer_hex": "#F7F5EE",
-            "inner_layer_desc": "暖米白纯色基础打底",
-            "secondary_garment_hex": "#454A4F",
-            "secondary_garment_desc": "炭黑或深水洗丹宁无标阔腿裤",
-            "footwear_hex": "#D5CEC2",
-            "footwear_desc": "米灰复古休闲鞋呼应色温",
-            "background_hex": "#C8C6BE",
-            "background_desc": "干净户外浅石阶、暖阳街角或郊野砂石步道",
-        },
-        "lower_body": {
-            "outerwear_hex": "#F2EFE7",
-            "outerwear_desc": "暖米白或深炭灰哑光无标短款外套，不遮挡卡其/军绿裤腰",
-            "inner_layer_hex": "#FFFFFF",
-            "inner_layer_desc": "洁白圆领打底",
-            "secondary_garment_hex": "#3B4045",
-            "secondary_garment_desc": "中性无标上装衬托大地色主品长裤",
-            "footwear_hex": "#D5CEC2",
-            "footwear_desc": "米灰或复古白休闲鞋呼应",
-            "background_hex": "#C2C3C0",
-            "background_desc": "冷灰城市石板地面，与暖调裤装分离不顺色",
-        },
-        "footwear": {
-            "outerwear_hex": "#454A4F",
-            "outerwear_desc": "深炭灰/米白拼搭极简上装",
-            "inner_layer_hex": "#F7F5EE",
-            "inner_layer_desc": "暖米白打底",
-            "secondary_garment_hex": "#3B4958",
-            "secondary_garment_desc": "深水洗丹宁或炭黑利落长裤，与卡其/军绿鞋面拉开对比",
-            "footwear_hex": "#E8E3D9",
-            "footwear_desc": "米白无标中筒袜过渡脚踝",
-            "background_hex": "#BFC1BE",
-            "background_desc": "微冷浅灰铺装路面，防止卡其鞋与黄土路面融成一片",
-        },
-        "object": {
-            "outerwear_hex": "#C8C6BE",
-            "outerwear_desc": "无",
-            "inner_layer_hex": "#C8C6BE",
-            "inner_layer_desc": "无",
-            "secondary_garment_hex": "#8B8D8B",
-            "secondary_garment_desc": "浅灰岩面或浅橡木干净桌面",
-            "footwear_hex": "#C8C6BE",
-            "footwear_desc": "无",
-            "background_hex": "#B8BBB8",
-            "background_desc": "自然林间灰石与晴天透光背景",
-        },
-    },
-    "cool_outdoor": {
-        "headwear": {
-            "outerwear_hex": "#E6E8EB",
-            "outerwear_desc": "浅冷灰或纯黑哑光无标外套，突出雾霾蓝/鼠尾草绿帽饰清冷高级感",
-            "inner_layer_hex": "#F5F7FA",
-            "inner_layer_desc": "冷白圆领打底提亮肤色",
-            "secondary_garment_hex": "#2F353B",
-            "secondary_garment_desc": "深冷灰无标直筒裤",
-            "footwear_hex": "#BFC4CA",
-            "footwear_desc": "冷灰休闲鞋",
-            "background_hex": "#B7BCC0",
-            "background_desc": "冷调浅灰建筑墙面与微阴自然光",
-        },
-        "handwear": {
-            "outerwear_hex": "#2F353B",
-            "outerwear_desc": "深冷灰或冷白哑光无标外壳外套，突出冷调手套轮廓",
-            "inner_layer_hex": "#F2F4F7",
-            "inner_layer_desc": "冷白基础打底",
-            "secondary_garment_hex": "#3A4046",
-            "secondary_garment_desc": "炭灰机能长裤",
-            "footwear_hex": "#BFC4CA",
-            "footwear_desc": "冷银灰跑鞋",
-            "background_hex": "#B7BCC0",
-            "background_desc": "冷调岩石步道或天桥栏杆背景",
-        },
-        "upper_body": {
-            "outerwear_hex": "#5B7888",
-            "outerwear_desc": "主品本身为冷调户外上装，严禁额外叠穿其他外套覆盖主品",
-            "inner_layer_hex": "#F2F4F7",
-            "inner_layer_desc": "冷白极简圆领打底",
-            "secondary_garment_hex": "#2F353B",
-            "secondary_garment_desc": "深冷灰无标机能裤或黑色直筒裤",
-            "footwear_hex": "#BFC4CA",
-            "footwear_desc": "冷银灰无标休闲鞋",
-            "background_hex": "#B7BCC0",
-            "background_desc": "冷调水泥城市天桥、微阴天滨江步道或山野岩石背景",
-        },
-        "lower_body": {
-            "outerwear_hex": "#E8EAED",
-            "outerwear_desc": "冷白或深冷灰短款极简无标外套，清晰呈现冷调裤装立体剪裁",
-            "inner_layer_hex": "#F5F7FA",
-            "inner_layer_desc": "冷白打底",
-            "secondary_garment_hex": "#E8EAED",
-            "secondary_garment_desc": "冷调浅灰上装配搭冷调主品裤装",
-            "footwear_hex": "#BFC4CA",
-            "footwear_desc": "冷银灰无标运动鞋",
-            "background_hex": "#B7BCC0",
-            "background_desc": "清透冷灰水泥步道",
-        },
-        "footwear": {
-            "outerwear_hex": "#2F353B",
-            "outerwear_desc": "深冷灰极简户外上装",
-            "inner_layer_hex": "#F2F4F7",
-            "inner_layer_desc": "冷白基础打底",
-            "secondary_garment_hex": "#2C3035",
-            "secondary_garment_desc": "炭黑/深冷灰无标收口或直筒长裤，完全露出鞋面与后跟",
-            "footwear_hex": "#F2F4F7",
-            "footwear_desc": "冷白无标中筒袜干净收口",
-            "background_hex": "#B8BDC2",
-            "background_desc": "浅冷灰方砖地面，清晰勾勒冷调鞋履廓形",
-        },
-        "object": {
-            "outerwear_hex": "#B7BCC0",
-            "outerwear_desc": "无",
-            "inner_layer_hex": "#B7BCC0",
-            "inner_layer_desc": "无",
-            "secondary_garment_hex": "#4B4F54",
-            "secondary_garment_desc": "深灰花岗岩或原木露营桌面",
-            "footwear_hex": "#B7BCC0",
-            "footwear_desc": "无",
-            "background_hex": "#AEB4B9",
-            "background_desc": "清晨或傍晚清透冷调户外环境",
-        },
-    },
+    }
 }
 
+
+def _load_default_zone_color_overrides() -> dict[str, dict[str, dict[str, str]]]:
+    """以 resources/default_assets.json 为色卡单一真源动态加载 5 色系 × 7 部位默认配对，避免脚本双份硬编码漂移。"""
+    try:
+        raw = json.loads(DEFAULT_ASSETS_PATH.read_text(encoding="utf-8"))
+        matrix = raw.get("color_harmony_matrix") if isinstance(raw, dict) else None
+        if isinstance(matrix, dict):
+            loaded: dict[str, dict[str, dict[str, str]]] = {}
+            for bucket, entry in matrix.items():
+                if isinstance(entry, dict) and isinstance(entry.get("zone_overrides"), dict):
+                    loaded[str(bucket)] = entry["zone_overrides"]
+            if "dark_tone" in loaded:
+                return loaded
+    except Exception:
+        pass
+    return _FALLBACK_ZONE_COLOR_OVERRIDES
+
+
+DEFAULT_ZONE_COLOR_OVERRIDES: dict[str, dict[str, dict[str, str]]] = _load_default_zone_color_overrides()
 
 def save_atomic_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -4717,6 +4383,9 @@ def _invoke_optional_vlm_reintegration(
     url = str(vlm_url or "").strip()
     if not url:
         return {"applied": False, "error": "", "response": None}
+    parsed_url = urllib.parse.urlparse(url)
+    if parsed_url.scheme.lower() not in ("http", "https") or not parsed_url.netloc:
+        return {"applied": False, "error": f"unsupported url scheme: {parsed_url.scheme!r}", "response": None}
     try:
         body = json.dumps({
             "task": "jd_graphic_prompt_v32_reintegrate",
@@ -4767,13 +4436,32 @@ def _collect_homogeneous_group_views(
     if not siblings:
         return [anchor_env]
 
+    l_style = str(lighting_style or "jd_daylight").strip().lower()
     same_bucket = [e for e in siblings if str(e.get("env_time_bucket") or "daylight") == target_bucket]
-    if same_bucket:
+    # 室内背窗视角易被亮度启发标为 blue_hour；在室内非暗夜（或日光模式同桶不足 3 张）时保留同组内全部非暗夜视角，
+    # 仅严格隔离真正的 night / is_pitch_dark_bg，避免把 3~4 视角室内组误劈为 2 张
+    if anchor_indoor and target_bucket != "night" and (not bool(anchor_env.get("is_pitch_dark_bg"))) and l_style != "night_flash":
+        non_night = [
+            e for e in siblings
+            if (not bool(e.get("is_pitch_dark_bg"))) and str(e.get("env_time_bucket") or "daylight") != "night"
+        ]
+        if len(non_night) > len(same_bucket):
+            siblings = non_night
+        elif same_bucket:
+            siblings = same_bucket
+    elif len(same_bucket) >= 3:
         siblings = same_bucket
-    elif str(lighting_style or "jd_daylight").strip().lower() == "jd_daylight":
-        non_dark = [e for e in siblings if not e.get("is_pitch_dark_bg")]
-        if non_dark:
-            siblings = non_dark
+    elif l_style == "jd_daylight" and target_bucket != "night" and not bool(anchor_env.get("is_pitch_dark_bg")):
+        non_night = [
+            e for e in siblings
+            if (not bool(e.get("is_pitch_dark_bg"))) and str(e.get("env_time_bucket") or "daylight") != "night"
+        ]
+        if len(non_night) > len(same_bucket):
+            siblings = non_night
+        elif same_bucket:
+            siblings = same_bucket
+    elif same_bucket:
+        siblings = same_bucket
 
     siblings.sort(key=lambda e: (int(e.get("view_index") or 1), str(e.get("asset_uid") or "")))
     distinct_views: list[dict[str, Any]] = []
@@ -4986,7 +4674,7 @@ def _assign_env_views_to_shots(
 
     has_scale_or_pitch = any(_extract_source_scale(v) or _extract_camera_pitch(v) for v in unique_views)
     has_wearable_full = any(str(sc).upper() in ("FULL_BODY", "SEATED_FULL", "LOW_ANGLE_SHOE") for sc in shot_scales)
-    has_real_env_files = HAS_PIL and HAS_NUMPY and len(unique_views) >= 3 and all(
+    has_real_env_files = HAS_PIL and HAS_NUMPY and len(unique_views) >= 2 and all(
         Path(str(v.get("file_path") or "")).is_file() and Path(str(v.get("file_path") or "")).stat().st_size > 2048
         for v in unique_views
     )
@@ -5021,6 +4709,35 @@ def _assign_env_views_to_shots(
             # 将 FULL_BODY（最远景）的那张空镜复分配给 MACRO_DETAIL（3x 最近景微距），保证 0 相近景别撞景
             assigned_3[macro_idx] = dict(assigned_3[wide_idx]) if assigned_3[wide_idx] is not None else dict(unique_views[0])
             return assigned_3
+
+    # 2 视角穿戴空镜组凑 4 格防撞兜底：将图A分给远景+极近微距(FULL_BODY+MACRO_DETAIL)，图B分给其余两格，绝不让 FULL_BODY 与 THREE_QUARTER 撞同张图（保留 object [V1,V2,V1,V2] 交替）
+    if len(shot_scales) == 4 and len(unique_views) == 2 and not any(str(sc).upper().startswith("OBJ_") for sc in shot_scales):
+        scales_u = [str(sc).upper() for sc in shot_scales]
+        macro_idx = next((i for i, sc in enumerate(scales_u) if sc in ("MACRO_DETAIL", "HAND_DETAIL")), -1)
+        wide_idx = next((i for i, sc in enumerate(scales_u) if sc == "FULL_BODY" and i != macro_idx), -1)
+        if wide_idx < 0:
+            wide_idx = next((i for i, sc in enumerate(scales_u) if sc in ("SEATED_FULL", "THREE_QUARTER") and i != macro_idx), 0)
+        if macro_idx < 0 or macro_idx == wide_idx:
+            for preferred_scale in ("HEAD_CLOSEUP", "CHEST_HALF"):
+                macro_idx = next(
+                    (i for i in range(3, -1, -1) if i != wide_idx and scales_u[i] == preferred_scale),
+                    -1,
+                )
+                if macro_idx >= 0:
+                    break
+        if macro_idx < 0 or macro_idx == wide_idx:
+            macro_idx = next(
+                (i for i in range(3, -1, -1) if i != wide_idx and scales_u[i] not in ("THREE_QUARTER", "SEATED_FULL", "FULL_BODY")),
+                -1,
+            )
+        if macro_idx < 0 or macro_idx == wide_idx:
+            macro_idx = next((i for i in range(3, -1, -1) if i != wide_idx), 3)
+        v_wide = max(unique_views, key=lambda v: _view_score_for(v, scales_u[wide_idx], pitches[wide_idx]))
+        v_other = next((v for v in unique_views if v is not v_wide), unique_views[1])
+        assigned_2: list[Optional[dict[str, Any]]] = [None] * 4
+        for i in range(4):
+            assigned_2[i] = dict(v_wide) if i in (wide_idx, macro_idx) else dict(v_other)
+        return assigned_2
 
     if (not has_scale_or_pitch) and (not (has_wearable_full and has_real_env_files)):
         return [views_list[i % len(views_list)] for i in range(len(shot_scales))]
@@ -7549,18 +7266,6 @@ def _resolve_logo_fidelity_lock(has_visible_logo: Optional[bool], logo_desc: str
     return ("", "")
 
 
-def _compact_sku_name_for_prompt(sku_name: str, max_len: int = 24) -> str:
-    """精简线上超长商品名（剔除尺码/货号/年份冗余词），在 Prompt 内稳定收敛至 <=24 字。"""
-    s = str(sku_name or "").strip()
-    if not s:
-        return "核心商品"
-    s = re.sub(r"[（(][^）)]*(?:尺码|均码|大码|码数|选码|款号|货号|S[-~/]?\d*XL|M/L)[^）)]*[）)]", "", s, flags=re.IGNORECASE)
-    s = re.sub(r"\b(?:[XSML]{1,2}[-~/]?){2,}\d*XL\b", "", s, flags=re.IGNORECASE)
-    s = re.sub(r"\b(?:20\d{2}新款|春夏新款|秋冬新款|户外新款|正品|官方旗舰)\b", "", s)
-    s = re.sub(r"\s+", " ", s).strip(" ·•-—|/")
-    return _compact_cn(s or sku_name, max_len)
-
-
 def _compact_cn(text: str, max_len: int) -> str:
     """按中文标点自然收敛超长描述，避免生硬截断或残留孤立连接符。"""
     s = re.sub(r"\s+", " ", str(text or "").strip()).strip(" ，；;。·•-—|/")
@@ -8204,8 +7909,20 @@ def _maybe_render_photographer_shot_assets(
             continue
         has_pose_file = bool(use_pose_flag and pose_raw_str and pose_fp.is_file())
         try:
-            e_im = Image.open(env_fp).convert("RGB")
-            p_im = Image.open(pose_fp).convert("RGB") if has_pose_file else None
+            with Image.open(env_fp) as _e_raw:
+                e_im = _e_raw.convert("RGB")
+            if has_pose_file:
+                with Image.open(pose_fp) as _p_raw:
+                    # 兼容 RGBA/LA/透明 P 通道线稿：先贴纯白底再转 RGB，杜绝透明区域变纯黑报废
+                    if _p_raw.mode in ("RGBA", "LA") or (_p_raw.mode == "P" and "transparency" in _p_raw.info):
+                        _p_rgba = _p_raw.convert("RGBA")
+                        _p_bg = Image.new("RGB", _p_rgba.size, (255, 255, 255))
+                        _p_bg.paste(_p_rgba, mask=_p_rgba.getchannel("A"))
+                        p_im = _p_bg
+                    else:
+                        p_im = _p_raw.convert("RGB")
+            else:
+                p_im = None
         except Exception as exc:
             warnings.append(f"shot_{shot_idx:02d} 打开原图失败: {exc}")
             continue
@@ -9386,7 +9103,7 @@ def compile_prompts(
     locked_pose_slots: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """
-    编译多图参考 Prompt（v4.0.0：支持 single 单图四镜头编排、Stage A/B 实景定妆锚定链双版本输出、iPhone 原片光学与色溢融合、De-Slop 物理微质感、pure_cn_prompts 纯中文直出与 grid 兼容模式）。
+    编译多图参考 Prompt（v4.2.1：支持 single 单图四镜头编排、Stage A/B 实景定妆锚定链双版本输出、iPhone 原片光学与色溢融合、De-Slop 物理微质感、pure_cn_prompts 纯中文直出与 grid 兼容模式）。
     严格保证 Prompt 中的 <Picture N> 与实际送图数组一一对应，绝不引用不存在的图片编号。
     """
     mv_meta = multiview_meta or {"verified_views": ["front"], "has_back": False, "has_side": True, "clean_anchor": False}

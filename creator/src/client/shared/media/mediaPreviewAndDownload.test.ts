@@ -75,4 +75,37 @@ describe('media preview reuse and lightweight download verification', () => {
     expect(fullArrayBufferSpy).not.toHaveBeenCalled();
     expect(sliceSpy).toHaveBeenCalledWith(0, 1);
   });
+
+  it('enforces safe URL protocol whitelist for external links and assistant media', async () => {
+    const openSpy = vi.fn();
+    vi.stubGlobal('window', { open: openSpy });
+    const { openExternalUrl, sanitizeExternalUrl, sanitizeMediaImageSrc } = await import('./downloadMedia');
+
+    expect(sanitizeExternalUrl('https://cdn.example.com/a.png')).toBe('https://cdn.example.com/a.png');
+    expect(sanitizeExternalUrl('http://cdn.example.com/a.png')).toBe('http://cdn.example.com/a.png');
+    expect(sanitizeExternalUrl('blob:https://app.example.com/1234')).toBe('blob:https://app.example.com/1234');
+    expect(sanitizeExternalUrl('/storage/local/a.png')).toBe('/storage/local/a.png');
+    expect(sanitizeExternalUrl('./local.png')).toBe('./local.png');
+
+    for (const bad of [
+      'javascript:alert(1)',
+      'JAVASCRIPT:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+      'vbscript:msgbox(1)',
+      'file:///etc/passwd',
+      '//evil.example.com/phish',
+    ]) {
+      expect(sanitizeExternalUrl(bad)).toBeNull();
+      await openExternalUrl(bad);
+    }
+    expect(openSpy).not.toHaveBeenCalled();
+
+    expect(sanitizeMediaImageSrc('data:image/png;base64,iVBORw0KGgo=')).toBe('data:image/png;base64,iVBORw0KGgo=');
+    expect(sanitizeMediaImageSrc('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')).toBeNull();
+    expect(sanitizeMediaImageSrc('javascript:alert(1)')).toBeNull();
+
+    await openExternalUrl('https://cdn.example.com/ok.png');
+    expect(openSpy).toHaveBeenCalledWith('https://cdn.example.com/ok.png', '_blank', 'noopener,noreferrer');
+  });
 });

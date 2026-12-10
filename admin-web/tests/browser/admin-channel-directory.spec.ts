@@ -14,7 +14,23 @@ async function emptyChannelWorkspace(page: Page) {
       return route.fulfill({ json: { total: 0, logs: [] } });
     if (path === '/api/admin/keys')
       return route.fulfill({ json: { keys: [], total: 0 } });
-    if (path === '/api/tech/ai/sites')
+    if (path === '/api/admin/redeem-batches')
+      return route.fulfill({ json: { batches: [] } });
+    if (path === '/api/admin/pricing')
+      return route.fulfill({
+        json: {
+          setting: {
+            pointsPerYuan: 100,
+            usdToCnyRate: 7.2,
+            minMarginBp: 1500,
+            strategy: 'cost_first',
+            costAveragingMode: 'weighted',
+            lowBalanceCents: 5000,
+          },
+          models: [],
+        },
+      });
+    if (path === '/api/tech/ai/sites' || path === '/api/tech/ai/models')
       return route.fulfill({ json: { success: true, data: [] } });
     if (path === '/api/tech/ai/cloud-gpu/overview')
       return route.fulfill({
@@ -33,7 +49,7 @@ async function emptyChannelWorkspace(page: Page) {
   });
 }
 
-test('四个渠道分栏共用一个工作区标签，刷新及前进后退恢复当前内容', async ({
+test('六个渠道与定价分栏共用一个工作区标签，刷新及前进后退恢复当前内容', async ({
   page,
 }) => {
   await emptyChannelWorkspace(page);
@@ -43,6 +59,16 @@ test('四个渠道分栏共用一个工作区标签，刷新及前进后退恢�
       label: '渠道列表',
       view: null,
       content: page.getByRole('textbox', { name: '搜索渠道' }),
+    },
+    {
+      label: '模型规格目录',
+      view: 'models',
+      content: page.getByPlaceholder('搜索模型 ID / 名称 / 别名'),
+    },
+    {
+      label: '算力积分定价',
+      view: 'pricing',
+      content: page.getByRole('button', { name: '修改汇率与倍率' }),
     },
     {
       label: '云端存储',
@@ -60,7 +86,7 @@ test('四个渠道分栏共用一个工作区标签，刷新及前进后退恢�
       content: page.getByRole('button', { name: '签发专属 Key' }),
     },
   ];
-  const group = page.getByRole('radiogroup', { name: '渠道与密钥功能' });
+  const group = page.getByRole('radiogroup', { name: '渠道与定价功能' });
   const strip = page.getByRole('navigation', { name: '已打开页面标签' });
   const checkPanel = async (panel: (typeof panels)[number]) => {
     await expect(page).toHaveURL(
@@ -74,7 +100,7 @@ test('四个渠道分栏共用一个工作区标签，刷新及前进后退恢�
     await expect(panel.content).toBeVisible();
     await expect(strip.locator('[data-workspace-tab-id]')).toHaveCount(1);
     await expect(
-      strip.getByRole('button', { name: '渠道与密钥', exact: true }),
+      strip.getByRole('button', { name: '渠道与定价', exact: true }),
     ).toHaveAttribute('aria-current', 'page');
   };
   const controls = group.getByRole('radio');
@@ -87,11 +113,11 @@ test('四个渠道分栏共用一个工作区标签，刷新及前进后退恢�
     await checkPanel(panel);
   }
   await page.goBack();
-  await checkPanel(panels[2]);
+  await checkPanel(panels[panels.length - 2]);
   await page.reload();
-  await checkPanel(panels[2]);
+  await checkPanel(panels[panels.length - 2]);
   await page.goForward();
-  await checkPanel(panels[3]);
+  await checkPanel(panels[panels.length - 1]);
 });
 
 test('旧账单和卡密书签定位到统一页对应分栏，并保留查询和锚点', async ({
@@ -273,6 +299,7 @@ test('渠道列表去重并区分已配置和可接入，千问通过原生接�
     },
   ];
   let created = 0;
+  let verified = 0;
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/currentUser') return route.fallback();
@@ -284,7 +311,7 @@ test('渠道列表去重并区分已配置和可接入，千问通过原生接�
       const body = route.request().postDataJSON();
       expect(body).toMatchObject({
         protocol: 'dashscope',
-        baseUrl: 'https://maas.qianwenaiapi.com',
+        baseUrl: 'https://open-api-create.qianwen.com',
         apiKeys: ['fixture'],
       });
       const ch: Channel = {
@@ -311,11 +338,21 @@ test('渠道列表去重并区分已配置和可接入，千问通过原生接�
       channels[1].bindings.push(binding);
       return route.fulfill({ json: { binding } });
     }
+    if (path === '/api/admin/channels/qwen/sync-balance') {
+      return route.fulfill({ json: { channel: channels[1] } });
+    }
     if (path === '/api/admin/channels/qwen/verify-all') {
+      verified++;
       channels[1].bindings.forEach((binding) => {
         binding.verifiedStatus = 'passed';
       });
-      return route.fulfill({ json: { checked: 2, passed: 2 } });
+      return route.fulfill({
+        json: {
+          checked: channels[1].bindings.length,
+          passed: channels[1].bindings.length,
+          results: channels[1].bindings,
+        },
+      });
     }
     return route.fulfill({ json: { success: true, data: [] } });
   });
@@ -351,17 +388,19 @@ test('渠道列表去重并区分已配置和可接入，千问通过原生接�
     .getByRole('button', { name: /接\s*入/ })
     .click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByLabel('API 密钥').fill('fixture');
-  await dialog.getByRole('button', { name: '保存绑定' }).click();
-  await expect(dialog.getByText('已绑定模型', { exact: true })).toBeVisible();
-  await dialog.getByRole('button', { name: '校验已绑定模型' }).click();
+  await expect(dialog.getByLabel('接口地址 (Base URL)')).toHaveValue(
+    'https://open-api-create.qianwen.com',
+  );
+  await dialog.locator('#relay-keys').fill('fixture');
+  await dialog.getByRole('button', { name: /^确\s*定$/ }).click();
   await expect(dialog).toBeHidden();
   await expect(row('千问创作')).toContainText('已启用');
   await expect(
     row('千问创作').getByText('官方网关', { exact: true }),
   ).toBeVisible();
   expect(created).toBe(1);
-  expect(channels[1].bindings).toHaveLength(2);
+  expect(verified).toBe(1);
+  expect(channels[1].bindings).toHaveLength(4);
 });
 
 test('Fal 直连保存后保留待验状态，只有明确确认的绑定才启用', async ({
@@ -410,19 +449,17 @@ test('Fal 直连保存后保留待验状态，只有明确确认的绑定才启�
   await filterByType(page, '模型网关');
   await expect(row.getByText('模型网关', { exact: true })).toBeVisible();
   await expect(row).toContainText('待验模型');
-  await row.getByRole('button', { name: '模型绑定' }).click();
+  await row.getByRole('button', { name: /^编\s*辑$/ }).click();
   const dialog = page.getByRole('dialog');
   await expect(
-    dialog.getByRole('button', { name: '校验已绑定模型' }),
+    dialog.getByRole('button', { name: /立即探测校验|校验已绑定模型/ }),
   ).toHaveCount(0);
   await dialog.getByRole('button', { name: '手动启用' }).click();
   expect(writes).toBe(0);
   await page.getByRole('button', { name: '确认启用' }).click();
   await expect(dialog.getByText(/minimax-h3-image · 免校验/)).toBeVisible();
-  await dialog
-    .getByRole('button', { name: /关\s*闭/ })
-    .last()
-    .click();
+  await dialog.getByRole('button', { name: /^取\s*消$/ }).click();
+  await expect(dialog).toBeHidden();
   await expect(row).toContainText('已启用');
   expect(writes).toBe(1);
 });

@@ -16,6 +16,33 @@ const DEFAULT_THREE_D_LIGHTS: ThreeDViewerLights = {
   background: '#000000',
 };
 
+type DisposableResource = { dispose?: () => void };
+type DisposableMaterial = DisposableResource & Record<string, unknown>;
+
+function disposeThreeMaterial(material: DisposableMaterial) {
+  for (const value of Object.values(material)) {
+    if (value && typeof value === 'object' && 'isTexture' in value && typeof (value as DisposableResource).dispose === 'function') {
+      (value as DisposableResource).dispose?.();
+    }
+  }
+  material.dispose?.();
+}
+
+function disposeThreeObject(root: { traverse: (cb: (child: unknown) => void) => void }) {
+  root.traverse((child) => {
+    const meshLike = child as {
+      geometry?: DisposableResource;
+      material?: DisposableMaterial | DisposableMaterial[];
+    };
+    meshLike.geometry?.dispose?.();
+    if (Array.isArray(meshLike.material)) {
+      for (const item of meshLike.material) disposeThreeMaterial(item);
+    } else if (meshLike.material) {
+      disposeThreeMaterial(meshLike.material);
+    }
+  });
+}
+
 export function CanvasThreeDViewerModal({
   node,
   onClose,
@@ -67,7 +94,42 @@ export function CanvasThreeDViewerModal({
 
     const controller = new AbortController();
     const { signal } = controller;
-    let cleanup: (() => void) | undefined;
+    let gltfScene: { traverse: (cb: (child: unknown) => void) => void } | null = null;
+    let scene: { clear: () => void } | null = null;
+    let renderer: { dispose: () => void; forceContextLoss: () => void; domElement: HTMLCanvasElement } | null = null;
+    let controls: { removeEventListener: (type: 'change', listener: () => void) => void; dispose: () => void } | null = null;
+    let observer: ResizeObserver | null = null;
+    let drawFn: (() => void) | null = null;
+
+    const disposeResources = () => {
+      if (observer) {
+        observer.disconnect();
+        observer = null;
+      }
+      if (controls) {
+        if (drawFn) controls.removeEventListener('change', drawFn);
+        controls.dispose();
+        controls = null;
+      }
+      if (gltfScene) {
+        disposeThreeObject(gltfScene);
+        gltfScene = null;
+      }
+      if (scene) {
+        scene.clear();
+        scene = null;
+      }
+      if (renderer) {
+        renderer.dispose();
+        renderer.forceContextLoss();
+        renderer.domElement.remove();
+        renderer = null;
+      }
+      webglCanvasRef.current = null;
+      lightsHandlerRef.current = null;
+      resetCameraRef.current = null;
+      drawFn = null;
+    };
 
     const setup = async () => {
       const [three, { GLTFLoader }, { OrbitControls }] = await Promise.all([
@@ -82,6 +144,7 @@ export function CanvasThreeDViewerModal({
       signal.throwIfAborted();
 
       const gltf = await new GLTFLoader().parseAsync(buffer, '');
+      gltfScene = gltf.scene;
       signal.throwIfAborted();
 
       const bounds = new three.Box3().setFromObject(gltf.scene);
@@ -89,117 +152,84 @@ export function CanvasThreeDViewerModal({
       const scale = sizeVec.length();
       if (!Number.isFinite(scale) || scale <= 0) throw new Error('GLB 无有效网格');
 
-      const renderer = new three.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, alpha: false });
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-      renderer.toneMapping = three.ACESFilmicToneMapping;
-      renderer.domElement.className = 'block h-full w-full touch-none';
-      webglCanvasRef.current = renderer.domElement;
+      const nextRenderer = new three.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, alpha: false });
+      renderer = nextRenderer;
+      nextRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      nextRenderer.toneMapping = three.ACESFilmicToneMapping;
+      nextRenderer.domElement.className = 'block h-full w-full touch-none';
+      webglCanvasRef.current = nextRenderer.domElement;
 
       const initialLights = lightsRef.current;
-      const scene = new three.Scene();
+      const nextScene = new three.Scene();
+      scene = nextScene;
       const ambientLight = new three.HemisphereLight(0xffffff, 0x5c5b66, initialLights.ambient);
       const keyLight = new three.DirectionalLight(0xffffff, initialLights.key);
       keyLight.position.set(3.5, 5, 4);
       const fillLight = new three.DirectionalLight(0xdbeafe, initialLights.fill);
       fillLight.position.set(-3.5, 2, -3);
-      scene.add(gltf.scene, ambientLight, keyLight, fillLight);
+      nextScene.add(gltf.scene, ambientLight, keyLight, fillLight);
 
       const center = bounds.getCenter(new three.Vector3());
       const camera = new three.PerspectiveCamera(36, 1, scale / 100, scale * 100);
       const defaultPos = center.clone().add(new three.Vector3(scale * 0.95, scale * 0.45, scale * 1.55));
       camera.position.copy(defaultPos);
 
-      const controls = new OrbitControls(camera, renderer.domElement);
-      controls.target.copy(center);
-      controls.enableDamping = true;
-      controls.dampingFactor = 0.08;
-      controls.update();
+      const nextControls = new OrbitControls(camera, nextRenderer.domElement);
+      controls = nextControls;
+      nextControls.target.copy(center);
+      nextControls.enableDamping = true;
+      nextControls.dampingFactor = 0.08;
+      nextControls.update();
 
-      const draw = () => renderer.render(scene, camera);
+      const draw = () => nextRenderer.render(nextScene, camera);
+      drawFn = draw;
 
       lightsHandlerRef.current = (nextLights) => {
         ambientLight.intensity = nextLights.ambient;
         keyLight.intensity = nextLights.key;
         fillLight.intensity = nextLights.fill;
-        renderer.toneMappingExposure = nextLights.exposure;
-        renderer.setClearColor(nextLights.background || '#000000');
+        nextRenderer.toneMappingExposure = nextLights.exposure;
+        nextRenderer.setClearColor(nextLights.background || '#000000');
         draw();
       };
       lightsHandlerRef.current(initialLights);
 
       resetCameraRef.current = () => {
         camera.position.copy(defaultPos);
-        controls.target.copy(center);
-        controls.update();
+        nextControls.target.copy(center);
+        nextControls.update();
         draw();
       };
 
       const resize = () => {
         const w = Math.max(1, host.clientWidth);
         const h = Math.max(1, host.clientHeight);
-        renderer.setSize(w, h, false);
+        nextRenderer.setSize(w, h, false);
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
         draw();
       };
 
+      signal.throwIfAborted();
       host.innerHTML = '';
-      host.appendChild(renderer.domElement);
-      controls.addEventListener('change', draw);
-      const observer = new ResizeObserver(resize);
+      host.appendChild(nextRenderer.domElement);
+      nextControls.addEventListener('change', draw);
+      observer = new ResizeObserver(resize);
       observer.observe(host);
       resize();
       setWebglReady(true);
-
-      type DisposableResource = { dispose?: () => void };
-      type DisposableMaterial = DisposableResource & Record<string, unknown>;
-      const disposeMaterial = (material: DisposableMaterial) => {
-        for (const value of Object.values(material)) {
-          if (value && typeof value === 'object' && 'isTexture' in value && typeof (value as DisposableResource).dispose === 'function') {
-            (value as DisposableResource).dispose?.();
-          }
-        }
-        material.dispose?.();
-      };
-
-      const disposeObject3D = (root: typeof gltf.scene) => {
-        root.traverse((child) => {
-          const meshLike = child as {
-            geometry?: DisposableResource;
-            material?: DisposableMaterial | DisposableMaterial[];
-          };
-          meshLike.geometry?.dispose?.();
-          if (Array.isArray(meshLike.material)) {
-            for (const item of meshLike.material) disposeMaterial(item);
-          } else if (meshLike.material) {
-            disposeMaterial(meshLike.material);
-          }
-        });
-      };
-
-      cleanup = () => {
-        observer.disconnect();
-        controls.removeEventListener('change', draw);
-        controls.dispose();
-        disposeObject3D(gltf.scene);
-        scene.clear();
-        renderer.dispose();
-        renderer.forceContextLoss();
-        renderer.domElement.remove();
-        webglCanvasRef.current = null;
-        lightsHandlerRef.current = null;
-        resetCameraRef.current = null;
-      };
     };
 
     void setup().catch(() => {
-      cleanup?.();
-      setWebglReady(false);
+      disposeResources();
+      if (!signal.aborted) {
+        setWebglReady(false);
+      }
     });
 
     return () => {
       controller.abort();
-      cleanup?.();
+      disposeResources();
     };
   }, [node.modelUrl]);
 
@@ -254,6 +284,8 @@ export function CanvasThreeDViewerModal({
         const dataUrl = outCanvas.toDataURL('image/png');
         onCaptureToCanvas(dataUrl, outW, outH, ratio);
         onClose();
+      } catch (err) {
+        console.warn('[CanvasThreeDViewerModal] 截屏失败:', err);
       } finally {
         setCapturing(false);
       }

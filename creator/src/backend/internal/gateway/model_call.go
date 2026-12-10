@@ -30,7 +30,7 @@ func PostModel(ctx context.Context, method, endpoint, apiKey string, payload any
 }
 
 func PostModelHeaders(ctx context.Context, method, endpoint, apiKey string, payload any, timeout time.Duration, headers map[string]string) (int, []byte, error) {
-	return postModelHeaders(ctx, ModelHTTP(ctx), method, endpoint, apiKey, payload, timeout, headers)
+	return postModelHeaders(ctx, AuthenticatedModelClient(ModelHTTP(ctx)), method, endpoint, apiKey, payload, timeout, headers)
 }
 
 // CallModelQueue pins authenticated submits and polls to the selected queue endpoint.
@@ -103,6 +103,9 @@ func IsDashScopeGateway(raw string) bool {
 	host := strings.ToLower(parsed.Hostname())
 	if host == "" {
 		return false
+	}
+	if host == "open-api-create.qianwen.com" || strings.HasSuffix(host, ".open-api-create.qianwen.com") {
+		return true
 	}
 	if host == "qianwenaiapi.com" || strings.HasSuffix(host, ".qianwenaiapi.com") || strings.HasSuffix(host, ".maas.aliyuncs.com") {
 		return true

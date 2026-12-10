@@ -241,6 +241,9 @@ def main() -> int:
         sync_existing_pid("backend")
         print("✔ 后端服务 (:8080) 已在运行，跳过重复启动")
     else:
+        if not stop_target("backend", "统一后端"):
+            print("❌ 无法安全终止残留的后端进程 (:8080)")
+            return 1
         go_bin = shutil.which("go", path=env["PATH"])
         if go_bin:
             print("⏳ 正在编译双域融合 Go 后端二进制...")
@@ -300,6 +303,9 @@ def main() -> int:
     else:
         if not npx_bin:
             print("❌ 未找到 npx，无法启动 AI 创作工作台前端。")
+            return 1
+        if not stop_target("creator", "创作门户"):
+            print(f"❌ 无法安全终止残留的 AI 创作工作台前端进程 (:{CREATOR_PORT})")
             return 1
         yt_env = env.copy()
         yt_env.update({"BEIKE_DEV_API_PORT": "8080"})

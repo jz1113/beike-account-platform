@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"beike.local/cloud/src/backend/internal/gateway"
 	"beike.local/cloud/src/backend/internal/platform/network"
 )
 
@@ -130,7 +131,8 @@ func listMCPToolsWithContext(ctx context.Context, client *http.Client, servers [
 		}
 		state.setSessionID(sessionID)
 		cursor := ""
-		for len(bindings) < mcpToolLimit {
+		seenCursors := map[string]struct{}{}
+		for page := 0; page < 20 && len(bindings) < mcpToolLimit; page++ {
 			if ctx != nil && ctx.Err() != nil {
 				break
 			}
@@ -183,6 +185,10 @@ func listMCPToolsWithContext(ctx context.Context, client *http.Client, servers [
 			if next == "" || next == cursor {
 				break
 			}
+			if _, seen := seenCursors[next]; seen {
+				break
+			}
+			seenCursors[next] = struct{}{}
 			cursor = next
 		}
 	}
@@ -337,7 +343,7 @@ func mcpRPCContext(parentCtx context.Context, client *http.Client, rawURL, metho
 	ctx, cancel := context.WithTimeout(parentCtx, 30*time.Second)
 	defer cancel()
 	req = req.WithContext(ctx)
-	response, err := client.Do(req)
+	response, err := gateway.AuthenticatedModelClient(client).Do(req)
 	if err != nil {
 		return map[string]any{"error": map[string]any{"message": "MCP 服务暂时不可用"}}, ""
 	}

@@ -277,6 +277,11 @@ func (s *Server) handleImportJdVisualAssetsBundle(w http.ResponseWriter, r *http
 		ra := strings.ToLower(strings.TrimSpace(r.FormValue("replaceAll")))
 		replaceAll = ra == "true" || ra == "1"
 	} else {
+		claims := getClaims(r)
+		if claims == nil || claims.Role != "admin" {
+			writeErr(w, http.StatusForbidden, "仅平台超级管理员允许通过 localDir 本地目录导入视觉资产，请改用 .zip 上传")
+			return
+		}
 		var req struct {
 			LocalDir    string `json:"localDir"`
 			SourceBatch string `json:"sourceBatch"`

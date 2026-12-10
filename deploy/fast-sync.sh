@@ -42,6 +42,7 @@ DO_ADMIN=0
 DO_CREATOR=0
 DO_DEPLOY_SCRIPTS=0
 EXPLICIT_MODULES=0
+SYNC_ALL=0
 DRY_RUN=0
 SKIP_BUILD=0
 NO_RESTART=0
@@ -100,6 +101,7 @@ while [[ $# -gt 0 ]]; do
       DO_ADMIN=1
       DO_CREATOR=1
       EXPLICIT_MODULES=1
+      SYNC_ALL=1
       shift
       ;;
     --skip-build)
@@ -140,27 +142,36 @@ fi
 
 # 1. 自动识别改动模块
 detect_changed_modules() {
-  local changed_files=""
+  local -a changed_paths=()
   local last_rev=""
   if [[ -f "${STATE_FILE}" ]]; then
     last_rev="$(tr -d '[:space:]' < "${STATE_FILE}" || true)"
   fi
 
   if git -C "${ROOT_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    # 工作区未提交改动（含未跟踪文件）
-    local wt_files=""
-    wt_files="$(git -C "${ROOT_DIR}" status --porcelain | awk '{print $NF}')"
+    # 工作区未提交改动（含未跟踪文件，禁用八进制转义并用 NUL 分隔正确处理中文/空格路径）
+    local entry="" xy="" item_path="" orig_path=""
+    while IFS= read -r -d '' entry; do
+      [[ -z "${entry}" ]] && continue
+      xy="${entry:0:2}"
+      item_path="${entry:3}"
+      [[ -n "${item_path}" ]] && changed_paths+=("${item_path}")
+      if [[ "${xy:0:1}" == "R" || "${xy:0:1}" == "C" || "${xy:1:1}" == "R" || "${xy:1:1}" == "C" ]]; then
+        if IFS= read -r -d '' orig_path; then
+          [[ -n "${orig_path}" ]] && changed_paths+=("${orig_path}")
+        fi
+      fi
+    done < <(git -C "${ROOT_DIR}" -c core.quotepath=false status --porcelain -z)
 
     # 自上次同步以来的已提交改动
-    local commit_files=""
     if [[ -n "${last_rev}" ]] && git -C "${ROOT_DIR}" cat-file -e "${last_rev}^{commit}" 2>/dev/null; then
-      commit_files="$(git -C "${ROOT_DIR}" diff --name-only "${last_rev}..HEAD")"
+      while IFS= read -r -d '' item_path; do
+        [[ -n "${item_path}" ]] && changed_paths+=("${item_path}")
+      done < <(git -C "${ROOT_DIR}" -c core.quotepath=false diff --name-only -z "${last_rev}..HEAD")
     fi
-
-    changed_files="$(printf '%s\n%s\n' "${wt_files}" "${commit_files}" | sed '/^$/d' | sort -u)"
   fi
 
-  if [[ -z "${changed_files}" ]]; then
+  if [[ "${#changed_paths[@]}" -eq 0 ]]; then
     echo "[提示] 未检测到相对上次同步的 Git 改动（或首次使用尚无基线）。"
     echo "       请显式指定模块，例如："
     echo "         ./deploy/fast-sync.sh -b       # 仅同步后端"
@@ -170,7 +181,8 @@ detect_changed_modules() {
     exit 0
   fi
 
-  while IFS= read -r path; do
+  local path=""
+  for path in "${changed_paths[@]}"; do
     case "${path}" in
       backend/*|creator/src/backend/*|creator/go.mod|creator/go.sum)
         DO_BACKEND=1
@@ -185,7 +197,7 @@ detect_changed_modules() {
         DO_DEPLOY_SCRIPTS=1
         ;;
     esac
-  done <<< "${changed_files}"
+  done
 
   if [[ "${DO_BACKEND}" -eq 0 && "${DO_ADMIN}" -eq 0 && "${DO_CREATOR}" -eq 0 && "${DO_DEPLOY_SCRIPTS}" -eq 0 ]]; then
     echo "[提示] 检测到文件改动，但均不属于 backend / admin-web / creator / deploy，无需同步生产服务。"
@@ -227,6 +239,8 @@ START_TS="$(date +%s)"
 
 # 2. 建立 SSH ControlMaster 复用连接，全程共享单条 TCP 通道
 SSH_CTL_PATH="/tmp/beike-fast-sync-$$.sock"
+REMOTE_STAGE_DIR="${SERVER_ROOT}/.fast-sync-stage-$$"
+STAGE_CREATED=0
 SSH_OPTS=(
   -o BatchMode=yes
   -o ConnectTimeout=10
@@ -236,6 +250,9 @@ SSH_OPTS=(
 )
 
 cleanup() {
+  if [[ "${STAGE_CREATED}" -eq 1 && -S "${SSH_CTL_PATH}" ]]; then
+    run_ssh "rm -rf $(printf '%q' "${REMOTE_STAGE_DIR}")" >/dev/null 2>&1 || true
+  fi
   ssh -o "ControlPath=${SSH_CTL_PATH}" -O exit "${DEPLOY_TARGET}" >/dev/null 2>&1 || true
   rm -f "${SSH_CTL_PATH}"
 }
@@ -247,6 +264,10 @@ run_ssh() {
 
 run_rsync() {
   rsync -az -e "ssh ${SSH_OPTS[*]}" "$@"
+}
+
+quote_remote_path() {
+  printf '%q' "$1"
 }
 
 # 辅助：执行本机 Go 命令（自动复用项目内 scripts/backend-go.mjs 的工具链查找逻辑）
@@ -364,16 +385,23 @@ if [[ "${DO_CREATOR}" -eq 1 && "${SKIP_BUILD}" -eq 0 ]]; then
   npx --yes pnpm@10.13.1 --dir "${ROOT_DIR}/creator" run build:ui
 fi
 
-# 4. 增量 rsync 上传
-echo "==> [3/4] 执行增量 rsync 同步"
+# 4. 增量 rsync 上传至远端 staging 暂存区（不无锁直写线上运行目录）
+echo "==> [3/4] 执行增量 rsync 同步（先入 staging，再在排他锁内原子切换）"
+
+if [[ "${DO_ADMIN}" -eq 1 || "${DO_CREATOR}" -eq 1 || "${DO_DEPLOY_SCRIPTS}" -eq 1 || ( "${DO_BACKEND}" -eq 1 && "${BACKEND_MODE}" == "local-bin" ) ]]; then
+  run_ssh "mkdir -p $(quote_remote_path "${REMOTE_STAGE_DIR}")"
+  STAGE_CREATED=1
+fi
 
 if [[ "${DO_ADMIN}" -eq 1 ]]; then
   if [[ ! -d "${ROOT_DIR}/admin-web/dist" ]]; then
     echo "[错误] 缺少 ${ROOT_DIR}/admin-web/dist，请先去掉 --skip-build 进行构建。" >&2
     exit 1
   fi
-  echo "    --> 同步 admin-web/dist/ -> ${SERVER_ROOT}/current/dist/ (零停机)"
-  run_rsync --delete "${ROOT_DIR}/admin-web/dist/" "${DEPLOY_TARGET}:${SERVER_ROOT}/current/dist/"
+  echo "    --> 增量传输 admin-web/dist/ -> staging (零停机切换)"
+  run_ssh "mkdir -p $(quote_remote_path "${REMOTE_STAGE_DIR}/dist")"
+  run_rsync --delete --link-dest="${SERVER_ROOT}/current/dist" \
+    "${ROOT_DIR}/admin-web/dist/" "${DEPLOY_TARGET}:$(quote_remote_path "${REMOTE_STAGE_DIR}/dist/")"
 fi
 
 if [[ "${DO_CREATOR}" -eq 1 ]]; then
@@ -381,53 +409,64 @@ if [[ "${DO_CREATOR}" -eq 1 ]]; then
     echo "[错误] 缺少 ${ROOT_DIR}/creator/tools/build/ui，请先去掉 --skip-build 进行构建。" >&2
     exit 1
   fi
-  echo "    --> 同步 creator 前端与静态资源 -> ${SERVER_ROOT}/current/creator/ (零停机)"
-  run_ssh "mkdir -p '${SERVER_ROOT}/current/creator/tools/build/ui' '${SERVER_ROOT}/current/creator/tools/scripts/depth' '${SERVER_ROOT}/current/creator/models/builtin' '${SERVER_ROOT}/current/creator/src/shared/data'"
-  run_rsync --delete "${ROOT_DIR}/creator/tools/build/ui/" "${DEPLOY_TARGET}:${SERVER_ROOT}/current/creator/tools/build/ui/"
+  echo "    --> 增量传输 creator 前端与静态资源 -> staging (零停机切换)"
+  run_ssh "mkdir -p $(quote_remote_path "${REMOTE_STAGE_DIR}/creator/tools/build/ui") $(quote_remote_path "${REMOTE_STAGE_DIR}/creator/tools/scripts/depth") $(quote_remote_path "${REMOTE_STAGE_DIR}/creator/models/builtin") $(quote_remote_path "${REMOTE_STAGE_DIR}/creator/src/shared/data")"
+  run_rsync --delete --link-dest="${SERVER_ROOT}/current/creator/tools/build/ui" \
+    "${ROOT_DIR}/creator/tools/build/ui/" "${DEPLOY_TARGET}:$(quote_remote_path "${REMOTE_STAGE_DIR}/creator/tools/build/ui/")"
   run_rsync "${ROOT_DIR}"/creator/tools/scripts/depth/*.py "${ROOT_DIR}/creator/tools/scripts/depth/requirements.txt" \
-    "${DEPLOY_TARGET}:${SERVER_ROOT}/current/creator/tools/scripts/depth/"
-  run_rsync --delete "${ROOT_DIR}/creator/models/builtin/" "${DEPLOY_TARGET}:${SERVER_ROOT}/current/creator/models/builtin/"
+    "${DEPLOY_TARGET}:$(quote_remote_path "${REMOTE_STAGE_DIR}/creator/tools/scripts/depth/")"
+  run_rsync --delete --link-dest="${SERVER_ROOT}/current/creator/models/builtin" \
+    "${ROOT_DIR}/creator/models/builtin/" "${DEPLOY_TARGET}:$(quote_remote_path "${REMOTE_STAGE_DIR}/creator/models/builtin/")"
   run_rsync "${ROOT_DIR}"/creator/src/shared/data/{modelCatalog,officialMasterRecipes,remote-host-suffixes}.json \
-    "${DEPLOY_TARGET}:${SERVER_ROOT}/current/creator/src/shared/data/"
+    "${DEPLOY_TARGET}:$(quote_remote_path "${REMOTE_STAGE_DIR}/creator/src/shared/data/")"
 fi
 
 if [[ "${DO_DEPLOY_SCRIPTS}" -eq 1 ]]; then
-  echo "    --> 同步 deploy/ 脚本 -> ${SERVER_ROOT}/current/deploy/"
-  run_rsync --exclude='tests/' "${ROOT_DIR}/deploy/" "${DEPLOY_TARGET}:${SERVER_ROOT}/current/deploy/"
+  echo "    --> 同步 deploy/ 脚本 -> staging"
+  run_ssh "mkdir -p $(quote_remote_path "${REMOTE_STAGE_DIR}/deploy")"
+  run_rsync --exclude='tests/' --exclude='env.production' --exclude='.env*' \
+    "${ROOT_DIR}/deploy/" "${DEPLOY_TARGET}:$(quote_remote_path "${REMOTE_STAGE_DIR}/deploy/")"
 fi
 
 if [[ "${DO_BACKEND}" -eq 1 ]]; then
   if [[ "${BACKEND_MODE}" == "local-bin" ]]; then
-    echo "    --> 增量传输 novel-server 二进制 -> ${SERVER_ROOT}/current/backend/.novel-server.new"
-    run_rsync "${LOCAL_BIN_PATH}" "${DEPLOY_TARGET}:${SERVER_ROOT}/current/backend/.novel-server.new"
+    echo "    --> 增量传输 novel-server 二进制 -> staging"
+    run_rsync "${LOCAL_BIN_PATH}" "${DEPLOY_TARGET}:$(quote_remote_path "${REMOTE_STAGE_DIR}/.novel-server.new")"
   else
     echo "    --> 增量同步 Go 源码 -> ${REMOTE_SRC_CACHE}/"
-    run_ssh "mkdir -p '${REMOTE_SRC_CACHE}/backend' '${REMOTE_SRC_CACHE}/creator/src/backend'"
+    run_ssh "mkdir -p $(quote_remote_path "${REMOTE_SRC_CACHE}/backend") $(quote_remote_path "${REMOTE_SRC_CACHE}/creator/src/backend")"
     run_rsync --delete \
       --exclude='bin/' \
       --exclude='data/' \
       --exclude='*_test.go' \
       --exclude='testdata/' \
+      --exclude='novel-server' \
+      --exclude='run_jd_posts' \
+      --exclude='setup_jd_graphic_sop' \
+      --exclude='*.exe' \
+      --exclude='.jwt_secret' \
+      --exclude='admin-init-password.txt' \
       --exclude='.env' \
       --exclude='.env.*' \
       --exclude='*.db*' \
-      "${ROOT_DIR}/backend/" "${DEPLOY_TARGET}:${REMOTE_SRC_CACHE}/backend/"
-    run_rsync "${ROOT_DIR}/creator/go.mod" "${ROOT_DIR}/creator/go.sum" "${DEPLOY_TARGET}:${REMOTE_SRC_CACHE}/creator/"
+      "${ROOT_DIR}/backend/" "${DEPLOY_TARGET}:$(quote_remote_path "${REMOTE_SRC_CACHE}/backend/")"
+    run_rsync "${ROOT_DIR}/creator/go.mod" "${ROOT_DIR}/creator/go.sum" "${DEPLOY_TARGET}:$(quote_remote_path "${REMOTE_SRC_CACHE}/creator/")"
     run_rsync --delete \
       --exclude='*_test.go' \
       --exclude='testdata/' \
-      "${ROOT_DIR}/creator/src/backend/" "${DEPLOY_TARGET}:${REMOTE_SRC_CACHE}/creator/src/backend/"
+      "${ROOT_DIR}/creator/src/backend/" "${DEPLOY_TARGET}:$(quote_remote_path "${REMOTE_SRC_CACHE}/creator/src/backend/")"
   fi
 fi
 
-# 5. 远端权限修正、后端原子替换、重启与探活（失败自动回滚）
-echo "==> [4/4] 远端原子生效与探活校验"
+# 5. 远端排他锁内原子切换、权限修正、后端热替换与探活（失败自动回滚）
+echo "==> [4/4] 远端排他锁内原子生效与探活校验"
 run_ssh \
-  "SERVER_ROOT=$(printf '%q' "${SERVER_ROOT}") REMOTE_SRC_CACHE=$(printf '%q' "${REMOTE_SRC_CACHE}") DO_BACKEND=$(printf '%q' "${DO_BACKEND}") BACKEND_MODE=$(printf '%q' "${BACKEND_MODE}") DO_ADMIN=$(printf '%q' "${DO_ADMIN}") DO_CREATOR=$(printf '%q' "${DO_CREATOR}") NO_RESTART=$(printf '%q' "${NO_RESTART}") PUBLIC_READY_URL=$(printf '%q' "${PUBLIC_READY_URL}") bash -s" <<'REMOTE'
+  "SERVER_ROOT=$(printf '%q' "${SERVER_ROOT}") REMOTE_SRC_CACHE=$(printf '%q' "${REMOTE_SRC_CACHE}") REMOTE_STAGE_DIR=$(printf '%q' "${REMOTE_STAGE_DIR}") DO_BACKEND=$(printf '%q' "${DO_BACKEND}") BACKEND_MODE=$(printf '%q' "${BACKEND_MODE}") DO_ADMIN=$(printf '%q' "${DO_ADMIN}") DO_CREATOR=$(printf '%q' "${DO_CREATOR}") DO_DEPLOY_SCRIPTS=$(printf '%q' "${DO_DEPLOY_SCRIPTS}") NO_RESTART=$(printf '%q' "${NO_RESTART}") PUBLIC_READY_URL=$(printf '%q' "${PUBLIC_READY_URL}") bash -s" <<'REMOTE'
 set -euo pipefail
 
 LOCK_FILE="${SERVER_ROOT}/.release.lock"
 CURRENT_DIR="$(readlink -f "${SERVER_ROOT}/current")"
+trap 'rm -rf "${REMOTE_STAGE_DIR}"' EXIT
 
 verify_ready_url() {
   local url="$1"
@@ -464,11 +503,23 @@ LOCAL_READY_URL="http://$(extract_server_addr)/api/ready"
 (
   flock -x 200
 
-  if [[ "${DO_ADMIN}" -eq 1 && -d "${CURRENT_DIR}/dist" ]]; then
+  if [[ "${DO_ADMIN}" -eq 1 && -d "${REMOTE_STAGE_DIR}/dist" ]]; then
+    mkdir -p "${CURRENT_DIR}/dist"
+    rsync -a --delete --delay-updates "${REMOTE_STAGE_DIR}/dist/" "${CURRENT_DIR}/dist/"
     chown -R beike-aigc:beike-aigc "${CURRENT_DIR}/dist"
   fi
-  if [[ "${DO_CREATOR}" -eq 1 && -d "${CURRENT_DIR}/creator" ]]; then
+  if [[ "${DO_CREATOR}" -eq 1 && -d "${REMOTE_STAGE_DIR}/creator" ]]; then
+    mkdir -p "${CURRENT_DIR}/creator/tools/build/ui" "${CURRENT_DIR}/creator/tools/scripts/depth" "${CURRENT_DIR}/creator/models/builtin" "${CURRENT_DIR}/creator/src/shared/data"
+    rsync -a --delete --delay-updates "${REMOTE_STAGE_DIR}/creator/tools/build/ui/" "${CURRENT_DIR}/creator/tools/build/ui/"
+    rsync -a --delay-updates "${REMOTE_STAGE_DIR}/creator/tools/scripts/depth/" "${CURRENT_DIR}/creator/tools/scripts/depth/"
+    rsync -a --delete --delay-updates "${REMOTE_STAGE_DIR}/creator/models/builtin/" "${CURRENT_DIR}/creator/models/builtin/"
+    rsync -a --delay-updates "${REMOTE_STAGE_DIR}/creator/src/shared/data/" "${CURRENT_DIR}/creator/src/shared/data/"
     chown -R beike-aigc:beike-aigc "${CURRENT_DIR}/creator"
+  fi
+  if [[ "${DO_DEPLOY_SCRIPTS}" -eq 1 && -d "${REMOTE_STAGE_DIR}/deploy" ]]; then
+    mkdir -p "${CURRENT_DIR}/deploy"
+    rsync -a --delay-updates "${REMOTE_STAGE_DIR}/deploy/" "${CURRENT_DIR}/deploy/"
+    chown -R beike-aigc:beike-aigc "${CURRENT_DIR}/deploy"
   fi
 
   if [[ "${DO_BACKEND}" -eq 1 ]]; then
@@ -482,6 +533,8 @@ LOCAL_READY_URL="http://$(extract_server_addr)/api/ready"
       export CGO_ENABLED=1
       export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}"
       go build -trimpath -ldflags="-s -w" -o "${NEW_BIN}" ./cmd/server
+    else
+      mv -f "${REMOTE_STAGE_DIR}/.novel-server.new" "${NEW_BIN}"
     fi
 
     chmod 0755 "${NEW_BIN}"
@@ -550,10 +603,19 @@ LOCAL_READY_URL="http://$(extract_server_addr)/api/ready"
   fi
 ) 200>"${LOCK_FILE}"
 REMOTE
+STAGE_CREATED=0
 
-# 6. 记录本次同步的 Git HEAD 基线，供下次自动增量识别
-if git -C "${ROOT_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+# 6. 仅在全量同步（自动识别全部改动或 --all）成功生效后推进全局 Git HEAD 基线，防止局部同步导致下次漏发其他模块
+SHOULD_UPDATE_REV=0
+if [[ "${EXPLICIT_MODULES}" -eq 0 || "${SYNC_ALL}" -eq 1 || ( "${DO_BACKEND}" -eq 1 && "${DO_ADMIN}" -eq 1 && "${DO_CREATOR}" -eq 1 && "${DO_DEPLOY_SCRIPTS}" -eq 1 ) ]]; then
+  if [[ "${DO_BACKEND}" -eq 0 || "${NO_RESTART}" -eq 0 ]]; then
+    SHOULD_UPDATE_REV=1
+  fi
+fi
+if [[ "${SHOULD_UPDATE_REV}" -eq 1 ]] && git -C "${ROOT_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   git -C "${ROOT_DIR}" rev-parse HEAD > "${STATE_FILE}"
+elif [[ "${EXPLICIT_MODULES}" -eq 1 ]]; then
+  echo "[提示] 本次为局部模块同步 (${SELECTED_LIST[*]})，保持全局基线 ${STATE_FILE} 不变，避免下次自动识别漏发其他模块。"
 fi
 
 ELAPSED="$(( $(date +%s) - START_TS ))"

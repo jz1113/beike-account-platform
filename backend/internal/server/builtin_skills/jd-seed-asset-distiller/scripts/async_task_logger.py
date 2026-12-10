@@ -84,23 +84,32 @@ def _ensure_local_daemon_once(base_url: str) -> None:
         port = int(parsed.port or 18765)
         ddir = Path(os.environ.get("BATCH_PROGRESS_DATA_DIR") or (Path.home() / ".gemini/antigravity/scratch/batch-progress-tracker")).expanduser()
         ddir.mkdir(parents=True, exist_ok=True)
-        log_fh = (ddir / f"daemon_{port}.log").open("a", encoding="utf-8")
-        subprocess.Popen(
-            [sys.executable, "-B", str(daemon_py), "--host", "127.0.0.1", "--port", str(port), "--data-dir", str(ddir)],
-            stdin=subprocess.DEVNULL,
-            stdout=log_fh,
-            stderr=log_fh,
-            start_new_session=True,
-        )
+        with (ddir / f"daemon_{port}.log").open("a", encoding="utf-8") as log_fh:
+            subprocess.Popen(
+                [sys.executable, "-B", str(daemon_py), "--host", "127.0.0.1", "--port", str(port), "--data-dir", str(ddir)],
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=log_fh,
+                start_new_session=True,
+            )
     except Exception:
         pass
 
 
+_ATOMIC_WRITE_LOCK = threading.Lock()
+
+
 def _atomic_write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    payload = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    tmp = path.parent / f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    with _ATOMIC_WRITE_LOCK:
+        try:
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, path)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
 
 
 def load_telemetry_credentials() -> tuple[str, str]:

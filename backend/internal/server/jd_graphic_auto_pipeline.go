@@ -1376,7 +1376,7 @@ func (s *Server) GenerateOneJdSkuPost(
 	}
 
 	recipeMeta := map[string]any{
-		"version":              firstNonEmptySkillText(orchResult.Version, "4.2.0"),
+		"version":              firstNonEmptySkillText(orchResult.Version, "4.2.1"),
 		"mode":                 runMode,
 		"env_mode":             orchResult.EnvMode,
 		"envMode":              orchResult.EnvMode,
@@ -1549,7 +1549,9 @@ func (s *Server) StartJdAutoProduceWorker(ctx context.Context) {
 		return
 	}
 	if ctx == nil {
-		ctx = context.Background()
+		ctx = s.baseLifecycleContext()
+	} else {
+		s.setLifecycleContextIfEmpty(ctx)
 	}
 	s.jdAutoProduceOnce.Do(func() {
 		s.jdAutoProduceMu.Lock()
@@ -1719,7 +1721,7 @@ func (s *Server) handleEnqueueJdAutoProduceByBiz(w http.ResponseWriter, r *http.
 		}
 	}
 	if !s.jdAutoProduceActive.Load() {
-		s.StartJdAutoProduceWorker(context.Background())
+		s.StartJdAutoProduceWorker(s.baseLifecycleContext())
 	}
 
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
@@ -1806,13 +1808,13 @@ func (s *Server) handleStopJdAutoProduceByBiz(w http.ResponseWriter, _ *http.Req
 		if s.jdAutoProduceVideoCancel != nil {
 			s.jdAutoProduceVideoCancel()
 		}
-		s.jdAutoProduceVideoCtx, s.jdAutoProduceVideoCancel = context.WithCancel(context.Background())
+		s.jdAutoProduceVideoCtx, s.jdAutoProduceVideoCancel = context.WithCancel(s.baseLifecycleContext())
 		ch = s.jdAutoProduceVideo
 	} else {
 		if s.jdAutoProduceGraphicCancel != nil {
 			s.jdAutoProduceGraphicCancel()
 		}
-		s.jdAutoProduceGraphicCtx, s.jdAutoProduceGraphicCancel = context.WithCancel(context.Background())
+		s.jdAutoProduceGraphicCtx, s.jdAutoProduceGraphicCancel = context.WithCancel(s.baseLifecycleContext())
 		ch = s.jdAutoProduceGraphic
 	}
 	drained := 0

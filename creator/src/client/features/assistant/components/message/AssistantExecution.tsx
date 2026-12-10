@@ -7,6 +7,7 @@ import { getShowThinkingPreference } from "../../application/assistantActivity";
 import { activityEntries, activityStage, activityStateLabel, executionFailed, executionSettledLabel, formatActivityDuration, type ActivityEntry } from "../../application/assistantActivity";
 import ThoughtLine from '@client/shared/ui/ThoughtLine';
 import { proxyMediaUrl } from '@client/shared/api/apiClient';
+import { sanitizeExternalUrl, sanitizeMediaImageSrc } from '@client/shared/media/downloadMedia';
 import { useI18n, type Translator } from '@client/shared/i18n';
 import { formatServiceError } from '@client/shared/i18n/serviceError';
 
@@ -72,17 +73,27 @@ function AssistantTaskCard({ task }: { task: AssistantTaskState }) {
       )}
       {task.references.length > 0 && (
         <div className="agent-activity-images">
-          {task.references.map((ref) => (
-            <a
-              key={ref.number}
-              href={proxyMediaUrl(ref.url)}
-              target="_blank"
-              rel="noreferrer"
-              title={`${ref.label} · @图片${ref.number}`}
-            >
-              <img src={proxyMediaUrl(ref.url)} alt={`@图片${ref.number} ${ref.label}`} />
-            </a>
-          ))}
+          {task.references.map((ref) => {
+            const proxiedUrl = proxyMediaUrl(ref.url);
+            const safeHref = sanitizeExternalUrl(proxiedUrl);
+            const safeSrc = sanitizeMediaImageSrc(proxiedUrl);
+            if (!safeSrc) return null;
+            return safeHref ? (
+              <a
+                key={ref.number}
+                href={safeHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={`${ref.label} · @图片${ref.number}`}
+              >
+                <img src={safeSrc} alt={`@图片${ref.number} ${ref.label}`} />
+              </a>
+            ) : (
+              <span key={ref.number} title={`${ref.label} · @图片${ref.number}`}>
+                <img src={safeSrc} alt={`@图片${ref.number} ${ref.label}`} />
+              </span>
+            );
+          })}
         </div>
       )}
     </details>
@@ -143,11 +154,20 @@ function ActivityRow({ entry }: { entry: ActivityEntry }) {
         {entry.summary && <p>{entry.status === 'error' ? formatServiceError(entry.summary, t, 'assistant.execution.toolFailed') : entry.summary}</p>}
         {entry.images?.length ? (
           <div className="agent-activity-images">
-            {entry.images.map((image, index) => (
-              <a href={image.url} target="_blank" rel="noreferrer" key={index}>
-                <img src={image.url} alt={image.label || t('assistant.execution.toolImage')} loading="lazy" />
-              </a>
-            ))}
+            {entry.images.map((image, index) => {
+              const safeHref = sanitizeExternalUrl(image.url);
+              const safeSrc = sanitizeMediaImageSrc(image.url);
+              if (!safeSrc) return null;
+              return safeHref ? (
+                <a href={safeHref} target="_blank" rel="noopener noreferrer" key={index}>
+                  <img src={safeSrc} alt={image.label || t('assistant.execution.toolImage')} loading="lazy" />
+                </a>
+              ) : (
+                <span key={index}>
+                  <img src={safeSrc} alt={image.label || t('assistant.execution.toolImage')} loading="lazy" />
+                </span>
+              );
+            })}
           </div>
         ) : null}
         {(entry.args || entry.action) && (

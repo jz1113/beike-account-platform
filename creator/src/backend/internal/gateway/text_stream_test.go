@@ -122,7 +122,7 @@ func TestTextStreamAcceptsBufferedJSONCompletion(t *testing.T) {
 		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}`)
 	}))
 	defer server.Close()
-	status, result, err := StreamText(context.Background(), TextRequest{BaseURL: server.URL, Payload: textTestPayload("gpt-test")}, nil)
+	status, result, err := StreamText(context.Background(), TextRequest{BaseURL: server.URL, Client: server.Client(), Payload: textTestPayload("gpt-test")}, nil)
 	if err != nil || status != 200 || textTestMessage(result)["content"] != "hello" {
 		t.Fatalf("status=%d result=%v err=%v", status, result, err)
 	}
@@ -134,7 +134,7 @@ func TestTextStreamRejectsNonJSONWhenSSEIsMissing(t *testing.T) {
 		_, _ = io.WriteString(w, "<html>timeout</html>")
 	}))
 	defer server.Close()
-	_, _, err := StreamText(context.Background(), TextRequest{BaseURL: server.URL, Payload: textTestPayload("gpt-test")}, nil)
+	_, _, err := StreamText(context.Background(), TextRequest{BaseURL: server.URL, Client: server.Client(), Payload: textTestPayload("gpt-test")}, nil)
 	if err == nil || !strings.Contains(err.Error(), "did not return SSE") {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestTextStreamHTTPProtocolAndPath(t *testing.T) {
 				io.WriteString(w, stream)
 			}))
 			defer server.Close()
-			status, result, err := StreamText(context.Background(), TextRequest{BaseURL: server.URL + "/custom", Payload: textTestPayload(model)}, nil)
+			status, result, err := StreamText(context.Background(), TextRequest{BaseURL: server.URL + "/custom", Client: server.Client(), Payload: textTestPayload(model)}, nil)
 			if err != nil || status != 200 || result == nil {
 				t.Fatalf("%d %v %v", status, result, err)
 			}

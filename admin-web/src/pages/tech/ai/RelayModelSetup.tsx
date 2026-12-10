@@ -11,12 +11,20 @@ import {
   Space,
   Typography,
 } from 'antd';
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { requestCreatorAdminJson } from '@/services/creatorAdminApi';
 import type { RELAY_PRESETS } from './channelDirectory';
 import type { RelayChannel } from './RelayChannelEditor';
 
 type Binding = NonNullable<RelayChannel['bindings']>[number];
+type AvailableModel = { id: string; name?: string; modality: string };
+type DiscoveredModelResponse = {
+  models?: Array<{
+    modelId: string;
+    name?: string;
+    modality?: string;
+  }>;
+};
 
 type Props = {
   preset: (typeof RELAY_PRESETS)[number];
@@ -39,37 +47,119 @@ export function RelayModelSetup({ preset, channel, onClose, refresh }: Props) {
       )
       .map((model) => model.id),
   );
+  const [discoveredModels, setDiscoveredModels] = useState<AvailableModel[]>(
+    [],
+  );
+  const [discovering, setDiscovering] = useState(false);
+  const [discoveryHint, setDiscoveryHint] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const working = useRef(false);
-  const existing = new Set(
-    saved?.bindings?.map((binding) => binding.upstreamModelId),
+  const existing = useMemo(
+    () => new Set(saved?.bindings?.map((binding) => binding.upstreamModelId)),
+    [saved?.bindings],
   );
+  const availableModels = useMemo(() => {
+    const merged = new Map<string, AvailableModel>();
+    for (const model of preset.models) {
+      merged.set(model.id, { id: model.id, modality: model.modality });
+    }
+    for (const model of discoveredModels) {
+      if (!merged.has(model.id)) {
+        merged.set(model.id, model);
+      } else if (model.name) {
+        const cur = merged.get(model.id);
+        if (cur) {
+          merged.set(model.id, { ...cur, name: model.name });
+        }
+      }
+    }
+    return Array.from(merged.values());
+  }, [preset.models, discoveredModels]);
+  const availableModelMap = useMemo(
+    () => new Map(availableModels.map((model) => [model.id, model])),
+    [availableModels],
+  );
+
+  async function ensureChannelCreated(): Promise<RelayChannel> {
+    if (saved) return saved;
+    const { channel: created } = await requestCreatorAdminJson<{
+      channel: RelayChannel;
+    }>('/api/admin/channels', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: preset.name,
+        protocol: preset.protocol,
+        baseUrl: preset.baseUrl,
+        apiKeys: [key.trim()],
+        status: 'enabled',
+      }),
+    });
+    setSaved(created);
+    setKey('');
+    refresh();
+    return created;
+  }
+
+  async function discoverModels(channelId: string, silent: boolean) {
+    if (preset.key === 'fal') return;
+    setDiscovering(true);
+    if (!silent) setError('');
+    try {
+      const res = await requestCreatorAdminJson<DiscoveredModelResponse>(
+        `/api/admin/channels/${encodeURIComponent(channelId)}/models`,
+      );
+      const list = (res.models || [])
+        .filter((item) => !!item.modelId?.trim())
+        .map((item) => ({
+          id: item.modelId.trim(),
+          name: item.name?.trim() || undefined,
+          modality: item.modality?.trim() || 'image',
+        }));
+      setDiscoveredModels(list);
+      setDiscoveryHint(`已从上游拉取 ${list.length} 个可用模型`);
+      refresh();
+      if (!silent) {
+        message.success(`已拉取 ${list.length} 个可用模型`);
+      }
+    } catch (err) {
+      if (!silent) {
+        setError(err instanceof Error ? err.message : '拉取可用模型失败');
+      }
+    } finally {
+      setDiscovering(false);
+    }
+  }
+
+  useEffect(() => {
+    if (saved?.id && preset.key !== 'fal') {
+      void discoverModels(saved.id, true);
+    }
+    // 仅在弹窗打开时若已存在渠道自动拉取一次上游模型列表
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function handleDiscoverClick() {
+    if (working.current || discovering) return;
+    working.current = true;
+    setError('');
+    try {
+      const record = await ensureChannelCreated();
+      await discoverModels(record.id, false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '拉取可用模型失败');
+    } finally {
+      working.current = false;
+    }
+  }
+
   async function submit(verify: boolean) {
     if (working.current) return;
     working.current = true;
     setBusy(true);
     setError('');
     try {
-      let record = saved;
-      if (!record) {
-        const { channel: created } = await requestCreatorAdminJson<{
-          channel: RelayChannel;
-        }>('/api/admin/channels', {
-          method: 'POST',
-          body: JSON.stringify({
-            name: preset.name,
-            protocol: preset.protocol,
-            baseUrl: preset.baseUrl,
-            apiKeys: [key.trim()],
-            status: 'enabled',
-          }),
-        });
-        record = created;
-        setSaved(record);
-        setKey('');
-        refresh();
-      }
+      let record = await ensureChannelCreated();
       if (verify) {
         const res = await requestCreatorAdminJson<{
           checked: number;
@@ -107,9 +197,8 @@ export function RelayModelSetup({ preset, channel, onClose, refresh }: Props) {
         onClose();
         return;
       }
-      for (const model of preset.models.filter(
-        (item) => models.includes(item.id) && !existing.has(item.id),
-      )) {
+      for (const modelId of models.filter((id) => !existing.has(id))) {
+        const model = availableModelMap.get(modelId);
         const { binding }: { binding: Binding } =
           await requestCreatorAdminJson<{ binding: Binding }>(
             '/api/admin/channels/' +
@@ -118,17 +207,20 @@ export function RelayModelSetup({ preset, channel, onClose, refresh }: Props) {
             {
               method: 'POST',
               body: JSON.stringify({
-                canonicalModelId: model.id,
-                upstreamModelId: model.id,
-                modality: model.modality,
+                canonicalModelId: modelId,
+                upstreamModelId: modelId,
+                modality: model?.modality || 'image',
               }),
             },
           );
         record = { ...record, bindings: [...(record.bindings || []), binding] };
         setSaved(record);
-        setModels((previous) => previous.filter((id) => id !== model.id));
+        setModels((previous) => previous.filter((id) => id !== modelId));
       }
       refresh();
+      if (preset.key !== 'fal' && !discoveredModels.length) {
+        void discoverModels(record.id, true);
+      }
       message.success('模型绑定已保存');
     } catch (err) {
       refresh();
@@ -209,7 +301,16 @@ export function RelayModelSetup({ preset, channel, onClose, refresh }: Props) {
     >
       <Form layout="vertical">
         <Form.Item label="接口地址">
-          <Typography.Text code>{preset.baseUrl}</Typography.Text>
+          <Space wrap size={8}>
+            <Typography.Text code>
+              {saved?.baseUrl || preset.baseUrl}
+            </Typography.Text>
+            {saved?.balanceSyncNote && (
+              <Typography.Text style={{ fontSize: 12, color: '#1677ff' }}>
+                {saved.balanceSyncNote.replace(/^\[INFO\]\s*/i, '')}
+              </Typography.Text>
+            )}
+          </Space>
         </Form.Item>
         {!saved && (
           <Form.Item label="API 密钥" htmlFor="native-relay-key">
@@ -221,15 +322,60 @@ export function RelayModelSetup({ preset, channel, onClose, refresh }: Props) {
             />
           </Form.Item>
         )}
-        <Form.Item label="可绑定模型" htmlFor="native-relay-models">
+        <Form.Item
+          label={
+            <Flex justify="space-between" align="center" style={{ width: '100%' }}>
+              <span>可绑定模型</span>
+              {preset.key !== 'fal' && (
+                <Space size={8}>
+                  <Button
+                    size="small"
+                    type="link"
+                    style={{ padding: 0, height: 'auto' }}
+                    loading={discovering}
+                    disabled={busy || (!saved && !key.trim())}
+                    onClick={() => void handleDiscoverClick()}
+                  >
+                    拉取可用模型
+                  </Button>
+                  {availableModels.some((model) => !existing.has(model.id)) && (
+                    <Button
+                      size="small"
+                      type="link"
+                      style={{ padding: 0, height: 'auto' }}
+                      disabled={busy || discovering}
+                      onClick={() =>
+                        setModels(
+                          availableModels
+                            .filter((model) => !existing.has(model.id))
+                            .map((model) => model.id),
+                        )
+                      }
+                    >
+                      全选未绑定
+                    </Button>
+                  )}
+                </Space>
+              )}
+            </Flex>
+          }
+          htmlFor="native-relay-models"
+          extra={discoveryHint || undefined}
+        >
           <Select
             id="native-relay-models"
-            mode="multiple"
+            mode="tags"
+            showSearch
+            placeholder="选择或输入模型 ID 后回车"
+            loading={discovering}
             value={models}
             onChange={setModels}
-            options={preset.models.map((model) => ({
+            options={availableModels.map((model) => ({
               value: model.id,
-              label: model.id,
+              label:
+                model.name && model.name !== model.id
+                  ? `${model.id} (${model.name})`
+                  : model.id,
               disabled: existing.has(model.id),
             }))}
           />

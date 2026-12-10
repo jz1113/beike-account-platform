@@ -18,6 +18,7 @@ import {
   isDepthMediaType,
 } from '@shared/domain/media/drawing';
 import { isTaskVideoReference } from '@client/shared/media/mediaHelper';
+import { openExternalUrl } from '@client/shared/media/downloadMedia';
 import { proxyMediaUrl } from '@client/shared/api/apiClient';
 import { useI18n } from '@client/shared/i18n';
 import { formatAssetVideoDuration } from '@client/shared/utils/assetTaskData';
@@ -274,7 +275,7 @@ export const LightboxInfoPanel = React.memo(function LightboxInfoPanel({
               <React.Fragment key={refUrl}>
                 <button
                   type="button"
-                  onClick={() => window.open(refUrl, '_blank', 'noopener,noreferrer')}
+                  onClick={() => void openExternalUrl(refUrl)}
                   className="inline-flex items-center gap-1.5 cursor-pointer hover:opacity-80 transition-opacity"
                   title={t(referenceIsVideo ? 'mediaPreview.openReferenceVideo' : 'mediaPreview.openReferenceImage')}
                 >

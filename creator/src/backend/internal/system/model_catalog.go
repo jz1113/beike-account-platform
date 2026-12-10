@@ -2,8 +2,10 @@ package system
 
 import (
 	catalogclient "beike.local/cloud/src/backend/internal/gateway/client"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"slices"
@@ -14,6 +16,7 @@ import (
 
 	"beike.local/cloud/src/backend/internal/gateway"
 	"beike.local/cloud/src/backend/internal/httpx"
+	"beike.local/cloud/src/backend/internal/platform/network"
 )
 
 type catalogModel struct {
@@ -238,10 +241,18 @@ func pricingHandler() http.Handler {
 		}
 		pricingCache.Unlock()
 
-		client := &http.Client{Timeout: 10 * time.Second}
-		response, err := client.Get(gateway.ComflyPricingURL)
+		reqCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, gateway.ComflyPricingURL, nil)
 		if err != nil {
-			httpx.WriteJSON(w, http.StatusBadGateway, map[string]any{"success": false, "error": err.Error()})
+			httpx.WriteJSON(w, http.StatusBadGateway, map[string]any{"success": false, "error": "上游报价地址无效"})
+			return
+		}
+		client := network.SafeClient()
+		client.Timeout = 10 * time.Second
+		response, err := client.Do(req)
+		if err != nil {
+			httpx.WriteJSON(w, http.StatusBadGateway, map[string]any{"success": false, "error": "拉取上游报价失败，请稍后重试"})
 			return
 		}
 		defer response.Body.Close()
@@ -249,9 +260,14 @@ func pricingHandler() http.Handler {
 			httpx.WriteJSON(w, http.StatusBadGateway, map[string]any{"success": false, "error": fmt.Sprintf("Comfly HTTP %d", response.StatusCode)})
 			return
 		}
+		rawBytes, err := io.ReadAll(io.LimitReader(response.Body, (4<<20)+1))
+		if err != nil || len(rawBytes) > 4<<20 {
+			httpx.WriteJSON(w, http.StatusBadGateway, map[string]any{"success": false, "error": "上游报价响应无效或超过大小限制"})
+			return
+		}
 		var raw map[string]any
-		if err := json.NewDecoder(response.Body).Decode(&raw); err != nil {
-			httpx.WriteJSON(w, http.StatusBadGateway, map[string]any{"success": false, "error": err.Error()})
+		if err := json.Unmarshal(rawBytes, &raw); err != nil {
+			httpx.WriteJSON(w, http.StatusBadGateway, map[string]any{"success": false, "error": "解析上游报价响应失败"})
 			return
 		}
 		prices := parseDefaultGroupPrices(raw)

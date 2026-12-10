@@ -9,7 +9,7 @@ import {
 import type { RelayChannel } from './RelayChannelEditor';
 
 export type RelayModel = { id: string; modality: 'image' | 'video' };
-type RelayPreset = {
+export type RelayPreset = {
   key: string;
   name: string;
   baseUrl: string;
@@ -35,13 +35,19 @@ export const RELAY_PRESETS: readonly RelayPreset[] = [
   {
     key: 'qianwen',
     name: '千问创作',
-    baseUrl: 'https://maas.qianwenaiapi.com',
-    alternateHosts: ['token-plan.maas.qianwenaiapi.com'],
+    baseUrl: 'https://open-api-create.qianwen.com',
+    alternateHosts: [
+      'maas.qianwenaiapi.com',
+      'token-plan.maas.qianwenaiapi.com',
+      'dashscope.aliyuncs.com',
+    ],
     protocol: 'dashscope',
-    subtitle: '千问原生生图',
+    subtitle: '千问图像与视频生成',
     models: [
       { id: 'qwen-image-3.0-pro', modality: 'image' },
       { id: 'qwen-image-3.0', modality: 'image' },
+      { id: 'wan3.0-video', modality: 'video' },
+      { id: 'wan3.0-video-prime', modality: 'video' },
     ],
   },
   {
@@ -155,6 +161,18 @@ export type DirectoryRow = {
   item: DirectoryItem;
 };
 
+/** 接入状态展示优先级：已启用/已配置统一置顶，未配置与可接入靠后 */
+const CHANNEL_STATE_RANK: Record<string, number> = {
+  已启用: 0,
+  本机已配置: 1,
+  待验模型: 2,
+  待绑模型: 3,
+  待配密钥: 4,
+  已停用: 5,
+  本机未配置: 6,
+  可接入: 7,
+};
+
 function matchesConfiguredPreset(
   channel: AiProviderSite | RelayChannel,
   preset: {
@@ -194,6 +212,93 @@ function matchesConfiguredPreset(
   return (
     normalizedName === '英伟达自建' || normalizedName === 'minimax-h3自建推理'
   );
+}
+
+export type RelayProbeSummary = {
+  status: 'ok' | 'warn' | 'error' | null;
+  lastProbeAt: string;
+  message: string;
+  enabledCount: number;
+  passedCount: number;
+  failedCount: number;
+};
+
+/** 汇总中转渠道启用绑定的探测结果，与站点渠道上次探测状态保持一致 */
+export function relayProbeSummary(channel: RelayChannel): RelayProbeSummary {
+  const enabledBindings = (channel.bindings || []).filter((b) => b.enabled);
+  const enabledCount = enabledBindings.length;
+  if (enabledCount === 0) {
+    return {
+      status: null,
+      lastProbeAt: '',
+      message: '',
+      enabledCount: 0,
+      passedCount: 0,
+      failedCount: 0,
+    };
+  }
+  const passedCount = enabledBindings.filter((b) =>
+    ['passed', 'bypassed'].includes(b.verifiedStatus),
+  ).length;
+  const failedBindings = enabledBindings.filter(
+    (b) => b.verifiedStatus === 'failed',
+  );
+  const failedCount = failedBindings.length;
+  const unverifiedCount = enabledCount - passedCount - failedCount;
+  const lastProbeAt =
+    enabledBindings
+      .map((b) => b.lastProbeAt || '')
+      .filter(Boolean)
+      .sort()
+      .slice(-1)[0] || '';
+  const firstError = failedBindings
+    .map((b) => b.lastProbeError?.trim())
+    .filter(Boolean)[0];
+
+  if (passedCount === 0 && failedCount === 0) {
+    return {
+      status: null,
+      lastProbeAt,
+      message: '',
+      enabledCount,
+      passedCount,
+      failedCount,
+    };
+  }
+  if (passedCount === enabledCount) {
+    return {
+      status: 'ok',
+      lastProbeAt,
+      message: `已通过 ${passedCount}/${enabledCount} 个模型校验`,
+      enabledCount,
+      passedCount,
+      failedCount,
+    };
+  }
+  if (failedCount === enabledCount) {
+    return {
+      status: 'error',
+      lastProbeAt,
+      message: firstError || `${failedCount}/${enabledCount} 个模型校验失败`,
+      enabledCount,
+      passedCount,
+      failedCount,
+    };
+  }
+  const detailParts = [`通过 ${passedCount}/${enabledCount} 个模型`];
+  if (failedCount > 0) {
+    detailParts.push(firstError || `${failedCount} 个失败`);
+  } else if (unverifiedCount > 0) {
+    detailParts.push(`${unverifiedCount} 个待校验`);
+  }
+  return {
+    status: 'warn',
+    lastProbeAt,
+    message: detailParts.join(' · '),
+    enabledCount,
+    passedCount,
+    failedCount,
+  };
 }
 
 export function channelDirectory(
@@ -295,5 +400,9 @@ export function channelDirectory(
       });
     }
   }
-  return rows;
+  return rows.sort((a, b) => {
+    const rankA = CHANNEL_STATE_RANK[a.state] ?? 99;
+    const rankB = CHANNEL_STATE_RANK[b.state] ?? 99;
+    return rankA - rankB;
+  });
 }

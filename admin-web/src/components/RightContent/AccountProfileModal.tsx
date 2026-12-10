@@ -31,7 +31,11 @@ import {
   Upload,
 } from 'antd';
 import React, { useEffect, useState } from 'react';
-import { redirectToUnifiedLogin, setAuthToken } from '@/requestErrorConfig';
+import {
+  clearSensitiveLocalStorage,
+  redirectToUnifiedLogin,
+  setAuthToken,
+} from '@/requestErrorConfig';
 import { adminApi } from '@/services/manage/admin';
 import { clearUnifiedSessionSnapshot } from '@/utils/sessionSnapshot';
 import { clearWorkspaceTabsStorage } from '@/utils/workspaceTabStorage';
@@ -190,6 +194,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     message.success('登录密码已更新，请使用新密码重新登录');
     onClose();
     setAuthToken('');
+    clearSensitiveLocalStorage();
     clearUnifiedSessionSnapshot();
     Modal.destroyAll();
     clearWorkspaceTabsStorage();

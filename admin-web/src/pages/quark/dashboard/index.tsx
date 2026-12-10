@@ -71,7 +71,7 @@ function downloadCsv(
   a.href = url;
   a.download = filename;
   a.click();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 /** 表格单元格内嵌微缩数据条 */

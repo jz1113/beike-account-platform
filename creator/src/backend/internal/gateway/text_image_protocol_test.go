@@ -132,7 +132,7 @@ func TestTextOpenAIRemoteImagesKeepURLsWithoutLocalDownloads(t *testing.T) {
 	}
 	payload := map[string]any{"model": "vision-test", "messages": []any{map[string]any{"role": "user", "content": parts}}}
 	before, _ := json.Marshal(payload)
-	status, _, err := CompleteText(mediaCtx, TextRequest{BaseURL: server.URL, Protocol: "openai", Payload: payload})
+	status, _, err := CompleteText(mediaCtx, TextRequest{BaseURL: server.URL, Protocol: "openai", Client: server.Client(), Payload: payload})
 	if err != nil || status != 200 {
 		t.Fatalf("remote URLs unexpectedly fetched: status=%d err=%v", status, err)
 	}
@@ -243,7 +243,7 @@ func TestTextImageFailuresAbortEveryProtocolWithIndex(t *testing.T) {
 			map[string]any{"type": "image_url", "image_url": map[string]any{"url": textTestPNG, "index": 2}},
 			map[string]any{"type": "image_url", "image_url": map[string]any{"url": bad, "index": 7}},
 		}}}}
-		status, result, err := CompleteText(context.Background(), TextRequest{BaseURL: server.URL, Protocol: protocol, Payload: payload})
+		status, result, err := CompleteText(context.Background(), TextRequest{BaseURL: server.URL, Protocol: protocol, Client: server.Client(), Payload: payload})
 		var indexed *IndexedImageError
 		if status != 0 || result != nil || !errors.As(err, &indexed) || indexed.Index != 7 {
 			t.Fatalf("%s lost failure: status=%d err=%v", protocol, status, err)

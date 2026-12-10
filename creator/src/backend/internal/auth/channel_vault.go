@@ -9,16 +9,21 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"time"
 
 	"beike.local/cloud/src/backend/internal/config"
 	"beike.local/cloud/src/backend/internal/platform/network"
 )
 
 const (
-	ChannelKeyPool     = "key-pool"
-	ChannelSystemToken = "system-token"
-	channelRefPrefix   = "vault:v1:"
+	ChannelKeyPool                = "key-pool"
+	ChannelSystemToken            = "system-token"
+	channelRefPrefix              = "vault:v1:"
+	DefaultChannelVaultPruneGrace = 5 * time.Minute
 )
+
+var channelVaultMu sync.Mutex
 
 type credentialScope struct {
 	Channel, Origin, Purpose string
@@ -97,6 +102,8 @@ func StoreChannelCredential(cfg config.Config, channelID, baseURL, purpose, plai
 	if err != nil {
 		return "", err
 	}
+	channelVaultMu.Lock()
+	defer channelVaultMu.Unlock()
 	root, err := openChannelVault(cfg, true)
 	if err != nil {
 		return "", err
@@ -218,6 +225,8 @@ func DeleteChannelCredential(cfg config.Config, ref string) error {
 	if strings.TrimSpace(ref) == "" || !validChannelRef(ref) {
 		return nil
 	}
+	channelVaultMu.Lock()
+	defer channelVaultMu.Unlock()
 	root, err := openChannelVault(cfg, false)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "缺失") {
@@ -233,12 +242,19 @@ func DeleteChannelCredential(cfg config.Config, ref string) error {
 	return syncVaultDirectory(root.Name())
 }
 
-// PruneChannelCredentials 扫描 channel-secrets 目录并物理擦除所有未被 activeRefs 引用的历史凭据文件。
+// PruneChannelCredentials 扫描 channel-secrets 目录并物理擦除所有未被 activeRefs 引用且超过安全宽限期的历史凭据文件。
 func PruneChannelCredentials(cfg config.Config, activeRefs map[string]struct{}) (int, error) {
+	return PruneChannelCredentialsWithMinAge(cfg, activeRefs, DefaultChannelVaultPruneGrace)
+}
+
+// PruneChannelCredentialsWithMinAge 扫描并擦除未被 activeRefs 引用且 mtime 距今不小于 minAge 的历史凭据文件。
+func PruneChannelCredentialsWithMinAge(cfg config.Config, activeRefs map[string]struct{}, minAge time.Duration) (int, error) {
 	dataDir := cfg.DataDir()
 	if dataDir == "" {
 		return 0, nil
 	}
+	channelVaultMu.Lock()
+	defer channelVaultMu.Unlock()
 	dir := filepath.Join(dataDir, "channel-secrets")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -253,6 +269,7 @@ func PruneChannelCredentials(cfg config.Config, activeRefs map[string]struct{}) 
 	}
 	defer root.Close()
 
+	now := time.Now()
 	removed := 0
 	for _, entry := range entries {
 		name := entry.Name()
@@ -262,6 +279,15 @@ func PruneChannelCredentials(cfg config.Config, activeRefs map[string]struct{}) 
 		ref := channelRefPrefix + name
 		if _, ok := activeRefs[ref]; ok {
 			continue
+		}
+		if minAge > 0 {
+			info, statErr := root.Lstat(name)
+			if statErr != nil {
+				continue
+			}
+			if now.Sub(info.ModTime()) < minAge {
+				continue
+			}
 		}
 		if err := wipeAndRemoveVaultFile(root, name); err == nil {
 			removed++

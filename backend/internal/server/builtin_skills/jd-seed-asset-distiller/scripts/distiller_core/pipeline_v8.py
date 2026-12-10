@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from argparse import Namespace
 from collections import Counter
@@ -229,11 +230,11 @@ def plan_batches(
         pose_tasks = 0 if eff_skip_poses else sum(1 for p in chunk for im in p["images"] if not bool(im.get("_skip_pose")))
         scene_tasks = sum(1 for p in chunk if not bool(p.get("_skip_env")) for im in p["images"] if not bool(im.get("_skip_env_view")))
         total_tasks = pose_tasks + scene_tasks
-        # 实测 1 张 5090 (4B 6步纯生图) 约 ~24-30 张/分，5 卡约 ~85-100 张/分；每张 JPG 约 0.55 MB
-        est_min_1gpu = round(total_tasks / 26.0, 1)
-        est_min_5gpu = round(total_tasks / 90.0, 1)
+        # 实测 1 张 5090 (Qwen-Image-2.1-Turbo 6步高画质模式) 约 ~10-13 张/分，5 卡约 ~45-55 张/分；空镜 4:4:4 q=94 约 0.95 MB/张
+        est_min_1gpu = round(total_tasks / 11.5, 1)
+        est_min_5gpu = round(total_tasks / 48.0, 1)
         est_cost_rmb = round((est_min_1gpu / 60.0) * 3.0, 2)
-        est_pull_mb = round(pose_tasks * 0.06 + scene_tasks * 0.58, 1)
+        est_pull_mb = round(pose_tasks * 0.11 + scene_tasks * 0.95, 1)
 
         uids_file = waves_dir / f"wave_{w_num:03d}_uids.json"
         posts_file = waves_dir / f"wave_{w_num:03d}_posts.json"
@@ -388,7 +389,7 @@ def cloud_preflight(
             item["gpus"] = gpu_lines
             try:
                 vram_mb = int(gpu_lines[0].split(",")[1].strip())
-                item["recommended_engine"] = "FLUX.2-klein-4B_6step_1stream" if vram_mb < 45000 else "FLUX.2-klein-9B_multistream"
+                item["recommended_engine"] = "Qwen-Image-2.1-Turbo_6step_1stream" if vram_mb < 48000 else "FLUX.2-klein-9B_multistream"
             except Exception:
                 item["recommended_engine"] = "auto"
 
@@ -403,29 +404,45 @@ def cloud_preflight(
         if avail_gb is not None and avail_gb < 15.0:
             item["warnings"].append(f"远端剩余空间仅 {avail_gb} GB (< 15 GB)")
 
-        # 3) 自动热同步最新 v8.0 脚本与远端编译校验
+        # 3) 自动热同步最新 v8.0 客户端脚本 + pro6000_server 服务端脚本与远端编译校验
         if sync_scripts:
-            r_scripts = f"{remote_root}/fast_distill/scripts"
+            r_fast = f"{remote_root}/fast_distill"
+            r_scripts = f"{r_fast}/scripts"
             r_core = f"{r_scripts}/distiller_core"
+            srv_dir = scripts_dir / "pro6000_server"
             subprocess.run(_ssh_base_args(ssh_timeout) + [host, f"mkdir -p {shlex.quote(r_core)}"], capture_output=True, timeout=15)
             top_pys = sorted(str(p) for p in scripts_dir.glob("*.py") if p.is_file())
             core_pys = sorted(str(p) for p in core_dir.glob("*.py") if p.is_file())
+            srv_files = [
+                str(srv_dir / fn)
+                for fn in ("fast_vision_server.py", "start_fast_vision_6006.sh", "setup_qwen_image21_pro6000.sh")
+                if (srv_dir / fn).is_file()
+            ]
             ssh_opt = " ".join(_ssh_base_args(ssh_timeout))
             r1 = subprocess.run(["rsync", "-az", "-e", ssh_opt, *top_pys, f"{host}:{r_scripts}/"], capture_output=True, text=True, timeout=45)
             r2 = subprocess.run(["rsync", "-az", "-e", ssh_opt, *core_pys, f"{host}:{r_core}/"], capture_output=True, text=True, timeout=45)
-            if r1.returncode == 0 and r2.returncode == 0:
+            r3_ok = True
+            r3_err = ""
+            if srv_files:
+                r3 = subprocess.run(["rsync", "-az", "-e", ssh_opt, *srv_files, f"{host}:{r_fast}/"], capture_output=True, text=True, timeout=45)
+                r3_ok = r3.returncode == 0
+                r3_err = r3.stderr or ""
+            if r1.returncode == 0 and r2.returncode == 0 and r3_ok:
+                srv_compile_arg = f" {shlex.quote(r_fast)}/fast_vision_server.py" if (srv_dir / "fast_vision_server.py").is_file() else ""
                 comp = subprocess.run(
-                    _ssh_base_args(ssh_timeout) + [host, f"/root/miniconda3/bin/python3 -m py_compile {shlex.quote(r_scripts)}/*.py {shlex.quote(r_core)}/*.py"],
+                    _ssh_base_args(ssh_timeout) + [host, f"/root/miniconda3/bin/python3 -m py_compile {shlex.quote(r_scripts)}/*.py {shlex.quote(r_core)}/*.py{srv_compile_arg}"],
                     capture_output=True,
                     text=True,
                     timeout=30,
                 )
                 item["scripts_synced"] = comp.returncode == 0
+                item["server_scripts_synced"] = bool(srv_files) and comp.returncode == 0
                 if comp.returncode != 0:
                     item["errors"].append(f"远端 py_compile 失败: {(comp.stderr or comp.stdout)[:200]}")
             else:
                 item["scripts_synced"] = False
-                item["errors"].append(f"脚本 rsync 同步失败: {(r1.stderr or r2.stderr)[:180]}")
+                item["server_scripts_synced"] = False
+                item["errors"].append(f"脚本 rsync 同步失败: {(r1.stderr or r2.stderr or r3_err)[:180]}")
 
         item["status"] = "READY" if not item["errors"] else "BLOCKED"
         if item["status"] != "READY":
@@ -440,8 +457,15 @@ def cloud_preflight(
     }
 
 
+def _is_http_url(url: str) -> bool:
+    parsed = urllib.parse.urlparse(str(url or "").strip())
+    return parsed.scheme.lower() in ("http", "https") and bool(parsed.netloc)
+
+
 def _notify_tracker_pause(tracker_url: str = DEFAULT_TRACKER_URL) -> bool:
     """优雅通知本地进度秒表看板停表（看板未启动时静默返回 False）。"""
+    if not _is_http_url(tracker_url):
+        return False
     try:
         req = urllib.request.Request(
             f"{tracker_url.rstrip('/')}/api/status",
@@ -690,6 +714,8 @@ def _prune_deferred_manifest_to_existing(shard_dir: Path) -> dict[str, int]:
 
 
 def _check_http_ok(url: str, timeout: float = 2.0) -> bool:
+    if not _is_http_url(url):
+        return False
     try:
         with urllib.request.urlopen(f"{url.rstrip('/')}/health", timeout=timeout) as resp:
             return 200 <= int(getattr(resp, "status", 200)) < 300
@@ -724,6 +750,11 @@ def _maybe_start_local_vlm(vlm_url: str) -> subprocess.Popen[str] | None:
         time.sleep(1.5)
     try:
         proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
     except Exception:
         pass
     return None

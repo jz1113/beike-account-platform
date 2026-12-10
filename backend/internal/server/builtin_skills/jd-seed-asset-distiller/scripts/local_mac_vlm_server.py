@@ -13,11 +13,14 @@ import asyncio
 import collections
 import contextlib
 import gc
+import hmac
 import io
 import json
 import os
+import re
 import resource
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -25,7 +28,7 @@ from typing import Any, List, Optional
 
 import mlx.core as mx
 import uvicorn
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from mlx_vlm import generate, load
 from mlx_vlm.prompt_utils import apply_chat_template
 from mlx_vlm.utils import load_config
@@ -37,6 +40,9 @@ DEFAULT_MODEL_DIR = str(
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 18777
 DEFAULT_MAX_SIDE = 1024
+MAX_UPLOAD_IMAGE_BYTES = max(1024 * 1024, int(os.environ.get("VISION_MAX_UPLOAD_BYTES", str(25 * 1024 * 1024))))
+MAX_VLM_SINGLE_IMAGES = max(1, int(os.environ.get("VISION_MAX_VLM_IMAGES", "16")))
+MAX_VLM_BATCH_ITEMS = max(1, int(os.environ.get("VISION_MAX_VLM_BATCH", "64")))
 
 
 def _current_rss_mib() -> float:
@@ -129,25 +135,127 @@ class LocalMacVLMEngine:
         eff_tok = max(16, min(2048, int(max_new_tokens or 256)))
         eff_temp = max(0.0, float(temperature or 0.0))
 
-        with self.infer_lock:
-            formatted = apply_chat_template(
-                self.processor,
-                self.config,
-                str(prompt or ""),
-                num_images=len(prepared_imgs),
+        try:
+            with self.infer_lock:
+                formatted = apply_chat_template(
+                    self.processor,
+                    self.config,
+                    str(prompt or ""),
+                    num_images=len(prepared_imgs),
+                )
+                res = generate(
+                    self.model,
+                    self.processor,
+                    formatted,
+                    image=prepared_imgs,
+                    max_tokens=eff_tok,
+                    temperature=eff_temp,
+                    verbose=False,
+                )
+                text = str(getattr(res, "text", "") or "").strip()
+                _clear_mlx_cache()
+                return text
+        finally:
+            _close_pil_images(prepared_imgs)
+
+
+def _verify_vision_api_token(authorization: Optional[str]) -> None:
+    expected = os.environ.get("VISION_API_TOKEN", "").strip()
+    if not expected:
+        return
+    raw = str(authorization or "").strip()
+    scheme, _, token = raw.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip() or not hmac.compare_digest(token.strip(), expected):
+        raise HTTPException(status_code=401, detail="Unauthorized: invalid or missing Bearer token.")
+
+
+def _allowed_local_image_dirs() -> list[Path]:
+    raw_env = os.environ.get("ALLOWED_LOCAL_IMAGE_DIRS", "").strip()
+    raw_entries: list[Path] = []
+    if raw_env:
+        sep_pattern = r"[,:]" if os.pathsep == ":" else r"[,;]"
+        for item in re.split(sep_pattern, raw_env):
+            s = item.strip()
+            if s:
+                raw_entries.append(Path(s).expanduser())
+    else:
+        raw_entries.extend([
+            Path.cwd(),
+            Path.home() / ".cache" / "jd-seed-asset-distiller",
+            Path(tempfile.gettempdir()),
+        ])
+        for env_key in ("BEIKE_DATA_DIR", "FAST_VISION_WORK_DIR", "FAST_VISION_ROOT"):
+            val = os.environ.get(env_key, "").strip()
+            if val:
+                raw_entries.append(Path(val).expanduser())
+    out: list[Path] = []
+    seen: set[Path] = set()
+    for p in raw_entries:
+        try:
+            resolved = p.resolve(strict=False)
+        except Exception:
+            continue
+        if resolved not in seen:
+            seen.add(resolved)
+            out.append(resolved)
+    return out
+
+
+def _validate_local_image_path(raw_path: str) -> Path:
+    cleaned = str(raw_path or "").strip()
+    if not cleaned or "\x00" in cleaned:
+        raise HTTPException(status_code=400, detail="Invalid local_image_path.")
+    if ".." in Path(cleaned).parts:
+        raise HTTPException(status_code=403, detail="Path traversal is not allowed in local_image_path.")
+    cand = Path(cleaned).expanduser().resolve(strict=False)
+    allowed_dirs = _allowed_local_image_dirs()
+    if not any(cand.is_relative_to(base) for base in allowed_dirs):
+        raise HTTPException(status_code=403, detail="local_image_path is outside allowed directories.")
+    if cand.is_file():
+        try:
+            if cand.stat().st_size > MAX_UPLOAD_IMAGE_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Local image exceeds {MAX_UPLOAD_IMAGE_BYTES} byte limit.",
+                )
+        except OSError:
+            pass
+    return cand
+
+
+async def _read_upload_bounded(up: UploadFile, max_bytes: int = MAX_UPLOAD_IMAGE_BYTES) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    chunk_size = 1024 * 1024
+    try:
+        while True:
+            part = await up.read(chunk_size)
+            if not part:
+                break
+            total += len(part)
+            if total > max_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Uploaded image exceeds {max_bytes} byte limit.",
+                )
+            chunks.append(part)
+        return b"".join(chunks)
+    except TypeError:
+        raw = await up.read()
+        if len(raw) > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Uploaded image exceeds {max_bytes} byte limit.",
             )
-            res = generate(
-                self.model,
-                self.processor,
-                formatted,
-                image=prepared_imgs,
-                max_tokens=eff_tok,
-                temperature=eff_temp,
-                verbose=False,
-            )
-            text = str(getattr(res, "text", "") or "").strip()
-            _clear_mlx_cache()
-            return text
+        return raw
+
+
+def _close_pil_images(imgs: list[Image.Image]) -> None:
+    for im in imgs:
+        try:
+            im.close()
+        except Exception:
+            pass
 
 
 async def _load_images_from_request(
@@ -156,31 +264,45 @@ async def _load_images_from_request(
     local_image_paths: str | None = None,
 ) -> list[Image.Image]:
     """统一解析表单上传图片或本地路径列表，返回 RGB Image 列表。"""
+    if len(uploads) > MAX_VLM_SINGLE_IMAGES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Too many images for /vlm (max {MAX_VLM_SINGLE_IMAGES}).",
+        )
     pil_imgs: list[Image.Image] = []
-    for up in uploads:
-        raw = await up.read()
-        if raw:
-            with Image.open(io.BytesIO(raw)) as im:
-                pil_imgs.append(im.convert("RGB"))
-    if pil_imgs:
-        return pil_imgs
+    try:
+        for up in uploads:
+            raw = await _read_upload_bounded(up)
+            if raw:
+                with Image.open(io.BytesIO(raw)) as im:
+                    pil_imgs.append(im.convert("RGB"))
+        if pil_imgs:
+            return pil_imgs
 
-    path_cands: list[str] = []
-    if local_image_path and str(local_image_path).strip():
-        path_cands.append(str(local_image_path).strip())
-    if local_image_paths and str(local_image_paths).strip():
-        try:
-            arr = json.loads(local_image_paths)
-            if isinstance(arr, list):
-                path_cands.extend(str(x).strip() for x in arr if str(x).strip())
-        except Exception:
-            pass
-    for ps in path_cands:
-        lp = Path(ps)
-        if lp.is_file():
-            with Image.open(lp) as im:
-                pil_imgs.append(im.convert("RGB"))
-    return pil_imgs
+        path_cands: list[str] = []
+        if local_image_path and str(local_image_path).strip():
+            path_cands.append(str(local_image_path).strip())
+        if local_image_paths and str(local_image_paths).strip():
+            try:
+                arr = json.loads(local_image_paths)
+                if isinstance(arr, list):
+                    path_cands.extend(str(x).strip() for x in arr if str(x).strip())
+            except Exception:
+                pass
+        if len(path_cands) > MAX_VLM_SINGLE_IMAGES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Too many local_image_paths for /vlm (max {MAX_VLM_SINGLE_IMAGES}).",
+            )
+        for ps in path_cands:
+            lp = _validate_local_image_path(ps)
+            if lp.is_file():
+                with Image.open(lp) as im:
+                    pil_imgs.append(im.convert("RGB"))
+        return pil_imgs
+    except Exception:
+        _close_pil_images(pil_imgs)
+        raise
 
 
 def create_app(model_dir: str, max_side: int = DEFAULT_MAX_SIDE) -> FastAPI:
@@ -221,7 +343,8 @@ def create_app(model_dir: str, max_side: int = DEFAULT_MAX_SIDE) -> FastAPI:
         }
 
     @app.get("/tasks/status")
-    def tasks_status() -> dict[str, Any]:
+    def tasks_status(authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
+        _verify_vision_api_token(authorization)
         with engine.stats_lock:
             evs = list(engine.events)
             done_cnt = engine.completed_total
@@ -247,7 +370,9 @@ def create_app(model_dir: str, max_side: int = DEFAULT_MAX_SIDE) -> FastAPI:
         max_tokens: Optional[int] = Form(default=None),
         max_new_tokens: Optional[int] = Form(default=None),
         temperature: float = Form(default=0.0),
+        authorization: Optional[str] = Header(default=None),
     ) -> dict[str, Any]:
+        _verify_vision_api_token(authorization)
         uploads: list[UploadFile] = []
         if image is not None:
             uploads.append(image)
@@ -255,25 +380,28 @@ def create_app(model_dir: str, max_side: int = DEFAULT_MAX_SIDE) -> FastAPI:
             uploads.extend(u for u in images if u is not None)
 
         pil_imgs = await _load_images_from_request(uploads, local_image_path, local_image_paths)
-        if not pil_imgs:
-            raise HTTPException(status_code=400, detail="Missing image.")
-
-        eff_tok = max(16, min(2048, int(max_tokens or max_new_tokens or 256)))
-        t0 = time.time()
-        with engine.stats_lock:
-            engine.inflight += 1
         try:
-            txt = await asyncio.to_thread(
-                engine.run_vlm_chat, prompt, pil_imgs, eff_tok, temperature
-            )
-            elapsed = time.time() - t0
+            if not pil_imgs:
+                raise HTTPException(status_code=400, detail="Missing image.")
+
+            eff_tok = max(16, min(2048, int(max_tokens or max_new_tokens or 256)))
+            t0 = time.time()
             with engine.stats_lock:
-                engine.completed_total += 1
-            engine.record_event("vlm", f"items={len(pil_imgs)} tok={eff_tok}", elapsed)
-            return {"text": txt}
+                engine.inflight += 1
+            try:
+                txt = await asyncio.to_thread(
+                    engine.run_vlm_chat, prompt, pil_imgs, eff_tok, temperature
+                )
+                elapsed = time.time() - t0
+                with engine.stats_lock:
+                    engine.completed_total += 1
+                engine.record_event("vlm", f"items={len(pil_imgs)} tok={eff_tok}", elapsed)
+                return {"text": txt}
+            finally:
+                with engine.stats_lock:
+                    engine.inflight = max(0, engine.inflight - 1)
         finally:
-            with engine.stats_lock:
-                engine.inflight = max(0, engine.inflight - 1)
+            _close_pil_images(pil_imgs)
 
     @app.post("/vlm_batch")
     async def vlm_batch(
@@ -284,7 +412,9 @@ def create_app(model_dir: str, max_side: int = DEFAULT_MAX_SIDE) -> FastAPI:
         max_tokens: Optional[int] = Form(default=None),
         max_new_tokens: Optional[int] = Form(default=None),
         temperature: float = Form(default=0.0),
+        authorization: Optional[str] = Header(default=None),
     ) -> dict[str, Any]:
+        _verify_vision_api_token(authorization)
         p_text = (prompts or prompt or "").strip()
         local_paths: list[str] = []
         if local_image_paths:
@@ -298,6 +428,11 @@ def create_app(model_dir: str, max_side: int = DEFAULT_MAX_SIDE) -> FastAPI:
         total_items = len(images or []) or len(local_paths)
         if not p_text or total_items == 0:
             raise HTTPException(status_code=400, detail="Missing prompt or images.")
+        if total_items > MAX_VLM_BATCH_ITEMS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Batch size {total_items} exceeds limit ({MAX_VLM_BATCH_ITEMS}).",
+            )
 
         per_image_prompts: list[str] | None = None
         if p_text.startswith("["):
@@ -317,52 +452,54 @@ def create_app(model_dir: str, max_side: int = DEFAULT_MAX_SIDE) -> FastAPI:
 
         parsed_items: list[tuple[int, str, Image.Image]] = []
         texts: list[str] = [""] * total_items
+        try:
+            if images:
+                for idx, up in enumerate(images):
+                    raw = await _read_upload_bounded(up)
+                    if not raw:
+                        continue
+                    with Image.open(io.BytesIO(raw)) as im:
+                        parsed_items.append((idx, _pick_prompt(idx), im.convert("RGB")))
+            else:
+                for idx, ps in enumerate(local_paths):
+                    lp = _validate_local_image_path(ps)
+                    if not lp.is_file():
+                        continue
+                    with Image.open(lp) as im:
+                        parsed_items.append((idx, _pick_prompt(idx), im.convert("RGB")))
 
-        if images:
-            for idx, up in enumerate(images):
-                raw = await up.read()
-                if not raw:
-                    continue
-                with Image.open(io.BytesIO(raw)) as im:
-                    parsed_items.append((idx, _pick_prompt(idx), im.convert("RGB")))
-        else:
-            for idx, ps in enumerate(local_paths):
-                lp = Path(ps)
-                if not lp.is_file():
-                    continue
-                with Image.open(lp) as im:
-                    parsed_items.append((idx, _pick_prompt(idx), im.convert("RGB")))
-
-        if parsed_items:
-            eff_tok = max(16, min(2048, int(max_tokens or max_new_tokens or 256)))
-            t0 = time.time()
-            inc = len(parsed_items)
-            with engine.stats_lock:
-                engine.inflight += inc
-            try:
-                def _run_seq_batch() -> list[tuple[int, str]]:
-                    out: list[tuple[int, str]] = []
-                    for item_idx, cur_p, im_rgb in parsed_items:
-                        out.append(
-                            (
-                                item_idx,
-                                engine.run_vlm_chat(cur_p, [im_rgb], eff_tok, temperature),
+            if parsed_items:
+                eff_tok = max(16, min(2048, int(max_tokens or max_new_tokens or 256)))
+                t0 = time.time()
+                inc = len(parsed_items)
+                with engine.stats_lock:
+                    engine.inflight += inc
+                try:
+                    def _run_seq_batch() -> list[tuple[int, str]]:
+                        out: list[tuple[int, str]] = []
+                        for item_idx, cur_p, im_rgb in parsed_items:
+                            out.append(
+                                (
+                                    item_idx,
+                                    engine.run_vlm_chat(cur_p, [im_rgb], eff_tok, temperature),
+                                )
                             )
-                        )
-                    return out
+                        return out
 
-                results = await asyncio.to_thread(_run_seq_batch)
-                for item_idx, txt in results:
-                    texts[item_idx] = txt
-                elapsed = time.time() - t0
-                with engine.stats_lock:
-                    engine.completed_total += len(results)
-                engine.record_event("vlm_batch", f"batch={len(parsed_items)} tok={eff_tok}", elapsed)
-            finally:
-                with engine.stats_lock:
-                    engine.inflight = max(0, engine.inflight - inc)
+                    results = await asyncio.to_thread(_run_seq_batch)
+                    for item_idx, txt in results:
+                        texts[item_idx] = txt
+                    elapsed = time.time() - t0
+                    with engine.stats_lock:
+                        engine.completed_total += len(results)
+                    engine.record_event("vlm_batch", f"batch={len(parsed_items)} tok={eff_tok}", elapsed)
+                finally:
+                    with engine.stats_lock:
+                        engine.inflight = max(0, engine.inflight - inc)
 
-        return {"texts": texts}
+            return {"texts": texts}
+        finally:
+            _close_pil_images([im_rgb for _, _, im_rgb in parsed_items])
 
     return app
 

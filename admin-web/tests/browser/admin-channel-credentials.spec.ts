@@ -1,6 +1,8 @@
 import { expect, test } from './management-fixture';
 
-test('AI接口侧栏只显示三个入口，旧渠道书签均打开统一列表', async ({ page }) => {
+test('AI接口侧栏只显示两个入口，旧渠道与模型书签均打开统一列表', async ({
+  page,
+}) => {
   await page.route('**/api/**', (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/currentUser') return route.fallback();
@@ -9,17 +11,17 @@ test('AI接口侧栏只显示三个入口，旧渠道书签均打开统一列表
     return route.fulfill({ json: { success: true, data: [] } });
   });
   await page.goto('/manage/ai/models');
+  await expect(page).toHaveURL(/\/manage\/ai\/channels\?view=models$/);
   const sidebar = page.locator('aside:visible');
   const aiMenu = sidebar
     .getByRole('menuitem', { name: 'AI接口', exact: true })
     .locator('+ ul');
   await expect(aiMenu.getByRole('link')).toHaveText([
-    '渠道与密钥',
-    '模型与定价',
+    '渠道与定价',
     '项目AI配置',
   ]);
   const directory = aiMenu.getByRole('link', {
-    name: '渠道与密钥',
+    name: '渠道与定价',
     exact: true,
   });
   await expect(directory).toHaveCount(1);
@@ -84,6 +86,10 @@ test('editing a channel clears credential drafts and requests new credentials fo
     return route.fulfill({ json: { channel } });
   });
   await page.route(
+    '**/api/admin/channels/channel-fixture/models',
+    (route) => route.fulfill({ json: { models: [] } }),
+  );
+  await page.route(
     '**/api/admin/channels/channel-fixture/sync-balance',
     (route) => route.fulfill({ json: { channel } }),
   );
@@ -91,14 +97,15 @@ test('editing a channel clears credential drafts and requests new credentials fo
   const row = page
     .getByRole('row')
     .filter({ has: page.getByText(channel.name, { exact: true }) });
-  await expect(row).toContainText('1 把密钥');
+  await expect(row).toContainText('••••1234');
   await expect(row).toContainText('含系统令牌');
   const edit = row.getByRole('button', { name: /^编\s*辑$/ });
   await edit.click();
-  const keys = page.getByRole('textbox', { name: /上游 API Key 池/ });
-  const token = page.locator('input[type=password]');
-  const save = page.getByRole('button', { name: '保存修改' });
-  const url = page.getByPlaceholder('https://ai.comfly.org');
+  const dialog = page.getByRole('dialog');
+  const keys = dialog.locator('#relay-keys');
+  const token = dialog.getByLabel('余额查询系统令牌（可选）');
+  const save = dialog.getByRole('button', { name: /^确\s*定$/ });
+  const url = dialog.getByLabel('接口地址 (Base URL)');
   await expect(keys).toHaveValue('');
   await expect(token).toHaveValue('');
   await keys.fill('first-draft');
@@ -111,9 +118,9 @@ test('editing a channel clears credential drafts and requests new credentials fo
   await expect(save).toBeDisabled();
   await keys.fill('next-draft');
   await expect(save).toBeDisabled();
-  await page.getByLabel('保存时清除旧地址的系统令牌').check();
+  await dialog.getByLabel('保存时清除旧地址的系统令牌').check();
   await expect(save).toBeEnabled();
-  await page.getByRole('button', { name: /^取\s*消$/ }).click();
+  await dialog.getByRole('button', { name: /^取\s*消$/ }).click();
   await edit.click();
   await expect(keys).toHaveValue('');
   await expect(token).toHaveValue('');
@@ -122,7 +129,7 @@ test('editing a channel clears credential drafts and requests new credentials fo
   await keys.fill('new-channel-key');
   await token.fill('new-channel-token');
   await save.click();
-  await expect(keys).toHaveCount(0);
+  await expect(dialog).toBeHidden();
   expect(submitted).toMatchObject({
     apiKeys: ['new-channel-key'],
     systemToken: 'new-channel-token',

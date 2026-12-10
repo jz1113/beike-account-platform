@@ -67,8 +67,12 @@ export const BuiltinSkillDrawer: React.FC<BuiltinSkillDrawerProps> = ({
   const handleCopy = async () => {
     const text = activeFile?.content || '';
     if (!text) return;
-    await navigator.clipboard.writeText(text);
-    message.success(`已复制 ${activeFile.path} 全文到剪贴板`);
+    try {
+      await navigator.clipboard.writeText(text);
+      message.success(`已复制 ${activeFile.path} 全文到剪贴板`);
+    } catch {
+      message.warning('剪贴板受限，请手动选择复制');
+    }
   };
 
   const handleDownload = () => {
@@ -167,6 +171,7 @@ export const BuiltinSkillDrawer: React.FC<BuiltinSkillDrawerProps> = ({
                     `/api/datacenter/builtin-skills/${encodeURIComponent(skill.id)}/download`,
                   ),
                   '_blank',
+                  'noopener,noreferrer',
                 )
               }
             >

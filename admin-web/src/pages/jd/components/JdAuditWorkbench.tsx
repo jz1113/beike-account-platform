@@ -35,6 +35,7 @@ import { governanceApi } from '@/services/manage/governance';
 import { jdApi } from '@/services/manage/jd';
 import { buildAuthedDownloadUrl } from '@/services/manage/transport';
 import type { JdBizType, JdContentItem } from '@/services/manage/types';
+import { toSafeHttpUrl } from '@/utils/safeUrl';
 import { countJdCopyWords } from '../graphic/jdGraphicSopRules';
 import JdVideoPreviewRemuxDrawer from '../video/JdVideoPreviewRemuxDrawer';
 
@@ -822,17 +823,20 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
                     {current.channel || '-'} · {current.category || '-'}
                   </Descriptions.Item>
                   <Descriptions.Item label="商品名称" span={2}>
-                    {current.productUrl ? (
-                      <a
-                        href={current.productUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        {current.productName || current.productUrl}
-                      </a>
-                    ) : (
-                      current.productName || '-'
-                    )}
+                    {(() => {
+                      const safeProductUrl = toSafeHttpUrl(current.productUrl);
+                      return safeProductUrl ? (
+                        <a
+                          href={safeProductUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          {current.productName || safeProductUrl}
+                        </a>
+                      ) : (
+                        current.productName || '-'
+                      );
+                    })()}
                   </Descriptions.Item>
                   {isVideo && (
                     <>

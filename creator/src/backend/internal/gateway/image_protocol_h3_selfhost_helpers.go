@@ -127,20 +127,23 @@ func doSelfHostHTTP(ctx context.Context, method, endpoint, contentType, apiKey s
 		return 0, nil, nil, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return resp.StatusCode, resp.Header, nil, err
+	}
+	if limit > 0 && int64(len(raw)) > limit {
+		return resp.StatusCode, resp.Header, nil, errors.New("响应体超过允许大小上限")
 	}
 	return resp.StatusCode, resp.Header, raw, nil
 }
 
 func isSelfHostLoopback(host string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
+	h := strings.TrimRight(strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]")), ".")
 	return h == "127.0.0.1" || h == "localhost" || h == "::1"
 }
 
 func isSelfHostCloudDomain(host string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
+	h := strings.TrimRight(strings.ToLower(strings.TrimSpace(host)), ".")
 	return strings.HasSuffix(h, ".seetacloud.com") || h == "seetacloud.com" ||
 		strings.HasSuffix(h, ".autodl.com") || h == "autodl.com" ||
 		strings.HasSuffix(h, ".autodl.pro") || h == "autodl.pro"

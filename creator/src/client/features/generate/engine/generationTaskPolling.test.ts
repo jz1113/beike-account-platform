@@ -313,3 +313,22 @@ it('attaches AbortSignal.timeout to pollTasksOnce/probeFailedTasks, treats Timeo
     }
   }
 });
+
+it('cancels in-flight polls via AbortSignal without writing updates or marking failure after unmount', async () => {
+  const controller = new AbortController();
+  const update = vi.fn();
+  const inProgress = task({
+    id: 'abort-on-unmount',
+    taskId: 'upstream-abort-1',
+    mediaType: 'image',
+    status: 'IN_PROGRESS',
+  });
+  vi.mocked(apiFetch).mockImplementationOnce(async (_url, init) => {
+    controller.abort();
+    expect(init?.signal?.aborted).toBe(true);
+    return Response.json({ status: 'SUCCESS', resultUrl: '/storage/late.png' });
+  });
+
+  await pollTasksOnce([inProgress], update, {}, new Set(), { signal: controller.signal });
+  expect(update.mock.calls.some(([, patch]) => patch.status === 'SUCCESS' || patch.status === 'FAILURE')).toBe(false);
+});

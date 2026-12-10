@@ -120,5 +120,8 @@ describe('model parameter visibility', () => {
     expect(image('qwen-image-2.1-turbo')).toContain('>改写</button>');
     expect(image('qwen-image-2.1-turbo')).not.toContain('改写+思考');
     expect(image('qwen-image-2.1-pro')).toContain('改写+思考');
+    expect(imageCapabilities('qwen-image-3.0', 'dashscope', 'https://open-api-create.qianwen.com').rewrite).toBe('toggle');
+    expect(imageCapabilities('qwen-image-3.0-pro', 'dashscope', 'https://open-api-create.qianwen.com').rewrite).toBe('toggle');
+    expect(imageCapabilities('qwen-image-3.0', 'dashscope', 'https://maas.qianwenaiapi.com').rewrite).toBe('rewrite-and-thinking');
   });
 });

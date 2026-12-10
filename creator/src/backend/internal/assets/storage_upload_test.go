@@ -213,6 +213,13 @@ func TestEnterpriseUploadOnlyTrustsSuperAdminStorageConfig(t *testing.T) {
 			if w.Code != want {
 				t.Fatalf("status=%d want=%d body=%s", w.Code, want, w.Body.String())
 			}
+			// 同样验证 JSON Body 中的 customConfig 对非管理员无效
+			bodyReq := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"customConfig":{"enabled":true,"persistResults":true,"accessKeyId":"k","secretAccessKey":"s","bucketName":"b"},"dataUrl":"data:image/png;base64,aGVsbG8="}`))
+			bodyW := httptest.NewRecorder()
+			storageUploadHandler(cfg).ServeHTTP(bodyW, bodyReq)
+			if bodyW.Code != want {
+				t.Fatalf("body customConfig status=%d want=%d body=%s", bodyW.Code, want, bodyW.Body.String())
+			}
 		})
 	}
 }

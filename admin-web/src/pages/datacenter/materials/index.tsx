@@ -267,6 +267,7 @@ const AiDatabaseMaterialsPage: React.FC = () => {
                     `/api/datacenter/materials/${record.id}/download`,
                   ),
                   '_blank',
+                  'noopener,noreferrer',
                 )
               }
             >
@@ -590,10 +591,14 @@ const AiDatabaseMaterialsPage: React.FC = () => {
                   <Button
                     icon={<CopyOutlined />}
                     onClick={async () => {
-                      await navigator.clipboard.writeText(
-                        preview.content || '',
-                      );
-                      message.success('已复制资产正文全文');
+                      try {
+                        await navigator.clipboard.writeText(
+                          preview.content || '',
+                        );
+                        message.success('已复制资产正文全文');
+                      } catch {
+                        message.warning('剪贴板受限，请手动选择复制');
+                      }
                     }}
                   >
                     复制全文
@@ -609,6 +614,7 @@ const AiDatabaseMaterialsPage: React.FC = () => {
                       `/api/datacenter/materials/${preview.id}/download`,
                     ),
                     '_blank',
+                    'noopener,noreferrer',
                   )
                 }
               >

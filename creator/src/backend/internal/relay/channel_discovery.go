@@ -62,9 +62,29 @@ func discoverChannelModels(ctx context.Context, store relayStore, cfg config.Con
 		client = network.LoopbackOrSafeClient(true)
 	}
 
-	rawModels, fetchErr := fetchUpstreamChannelModels(ctx, client, proto, baseURL, apiKey)
-	if fetchErr != nil {
-		return ChannelDiscoveryResult{}, fetchErr
+	var rawModels []upstreamRawModel
+	if gateway.IsQianwenCreateBase(baseURL) {
+		bal, _, err := gateway.ProbeQianwenCreateCredential(ctx, client, baseURL, apiKey)
+		if err != nil {
+			return ChannelDiscoveryResult{}, err
+		}
+		_ = saveQianwenCreateBalance(ctx, store, channelID, bal)
+		specs := gateway.QianwenCreateModels()
+		rawModels = make([]upstreamRawModel, 0, len(specs))
+		for _, item := range specs {
+			rawModels = append(rawModels, upstreamRawModel{
+				ID:          item.ID,
+				DisplayName: item.DisplayName,
+				OwnedBy:     "alibaba",
+				Endpoints:   []string{item.Modality},
+			})
+		}
+	} else {
+		var fetchErr error
+		rawModels, fetchErr = fetchUpstreamChannelModels(ctx, client, proto, baseURL, apiKey)
+		if fetchErr != nil {
+			return ChannelDiscoveryResult{}, fetchErr
+		}
 	}
 
 	plazaState := store.discoveryPlazaState(ctx)
@@ -219,6 +239,22 @@ func fetchUpstreamChannelModels(ctx context.Context, client *http.Client, protoc
 				DisplayName: item.DisplayName,
 				OwnedBy:     item.Vendor,
 				Endpoints:   []string{"image"},
+			})
+		}
+		return out, nil
+	}
+	if gateway.IsQianwenCreateBase(baseURL) {
+		if _, _, err := gateway.ProbeQianwenCreateCredential(ctx, client, baseURL, apiKey); err != nil {
+			return nil, err
+		}
+		specs := gateway.QianwenCreateModels()
+		out := make([]upstreamRawModel, 0, len(specs))
+		for _, item := range specs {
+			out = append(out, upstreamRawModel{
+				ID:          item.ID,
+				DisplayName: item.DisplayName,
+				OwnedBy:     "alibaba",
+				Endpoints:   []string{item.Modality},
 			})
 		}
 		return out, nil

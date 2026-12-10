@@ -165,29 +165,91 @@ func (s *Server) handleClearCloudGpuLogs(w http.ResponseWriter, r *http.Request)
 	writeOK(w, map[string]any{"cleared": true, "clearJobs": clearJobs})
 }
 
+func isCloudLogTokenDelimiter(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '\r', '"', '\'', ',', ';', ')', ']', '}', '&':
+		return true
+	default:
+		return false
+	}
+}
+
 func sanitizeCloudLogText(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
 	}
-	// 脱敏可能误入日志的 Bearer Token 或 sk-/bk_gpu_ 密钥片段
-	for _, prefix := range []string{"Bearer ", "bk_gpu_", "sk-"} {
-		if idx := strings.Index(s, prefix); idx >= 0 {
-			end := idx + len(prefix)
-			for end < len(s) && s[end] != ' ' && s[end] != '\n' && s[end] != '"' && s[end] != '\'' {
+	// 全局循环脱敏可能误入日志的 Bearer Token 及 bk_gpu_/bk_live_/bk_app_/ak_gpu_/sk- 密钥片段
+	prefixes := []string{"Bearer ", "bearer ", "bk_gpu_", "bk_live_", "bk_app_", "ak_gpu_", "sk-"}
+	for _, prefix := range prefixes {
+		pos := 0
+		for pos < len(s) {
+			rel := strings.Index(s[pos:], prefix)
+			if rel < 0 {
+				break
+			}
+			idx := pos + rel
+			valStart := idx + len(prefix)
+			end := valStart
+			for end < len(s) && !isCloudLogTokenDelimiter(s[end]) {
 				end++
 			}
-			if end-idx > len(prefix)+6 {
-				s = s[:idx+len(prefix)] + "***" + s[end:]
+			tokenVal := s[valStart:end]
+			if len(tokenVal) >= 6 && tokenVal != "***" {
+				s = s[:valStart] + "***" + s[end:]
+				pos = valStart + 3
+			} else {
+				pos = end
 			}
 		}
 	}
 	return s
 }
 
+func hasCloudGpuExtraScope(extraConfig string) bool {
+	raw := strings.TrimSpace(extraConfig)
+	if raw == "" {
+		return false
+	}
+	var cfg struct {
+		Scopes []string `json:"scopes"`
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return false
+	}
+	for _, sc := range cfg.Scopes {
+		v := strings.ToLower(strings.TrimSpace(sc))
+		if v == "cloud_gpu" || v == "cloud_gpu_telemetry" {
+			return true
+		}
+	}
+	return false
+}
+
+func canCallerPushCloudGpuTelemetry(caller openAPICaller) bool {
+	if caller.admin {
+		return true
+	}
+	if caller.user != nil {
+		return false
+	}
+	// 入站 API Key：仅允许无项目限定的全局 Key，或显式包含 cloud_gpu 作用域/遥测通道的 Key
+	scopeType := strings.ToLower(strings.TrimSpace(caller.scopeType))
+	if len(caller.projectKeys) == 0 && (scopeType == "" || scopeType == "global") {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(caller.channel), "cloud_gpu_telemetry") {
+		return true
+	}
+	if openProjectContains(caller.projectKeys, "cloud_gpu") || hasCloudGpuExtraScope(caller.extraConfig) {
+		return true
+	}
+	return false
+}
+
 func (s *Server) handlePostCloudGpuTelemetry(w http.ResponseWriter, r *http.Request, caller openAPICaller) {
-	if !caller.admin && caller.user != nil {
-		writeErr(w, http.StatusForbidden, "仅平台管理员或遥测专用密钥可上报云卡日志")
+	if !canCallerPushCloudGpuTelemetry(caller) {
+		writeErr(w, http.StatusForbidden, "仅平台管理员、全局密钥或具备 cloud_gpu 作用域的遥测密钥可上报云卡日志")
 		return
 	}
 	var report model.CloudGpuTelemetryReport

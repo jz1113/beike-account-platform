@@ -168,8 +168,12 @@ export const SkillDetailDrawer: React.FC<SkillDetailDrawerProps> = ({
 
   const handleCopy = async () => {
     if (!activeFileContent) return;
-    await navigator.clipboard.writeText(activeFileContent);
-    message.success(`已复制 ${activeFilePath || 'SKILL.md'} 全文到剪贴板`);
+    try {
+      await navigator.clipboard.writeText(activeFileContent);
+      message.success(`已复制 ${activeFilePath || 'SKILL.md'} 全文到剪贴板`);
+    } catch {
+      message.warning('剪贴板受限，请手动选择复制');
+    }
   };
 
   const handleDownloadCurrent = () => {
@@ -298,6 +302,7 @@ export const SkillDetailDrawer: React.FC<SkillDetailDrawerProps> = ({
                     `/api/datacenter/skills/${skill.id}/download`,
                   ),
                   '_blank',
+                  'noopener,noreferrer',
                 )
               }
             >

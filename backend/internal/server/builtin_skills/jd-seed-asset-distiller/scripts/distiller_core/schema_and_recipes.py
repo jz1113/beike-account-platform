@@ -44,7 +44,6 @@ _SCRIPTS_DIR_HINT = Path(__file__).resolve().parents[1]
 if str(_SCRIPTS_DIR_HINT) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR_HINT))
 
-import gateway_client as mvt  # noqa: E402
 import v4_common  # noqa: E402
 from async_task_logger import AsyncTaskLogger  # noqa: E402
 

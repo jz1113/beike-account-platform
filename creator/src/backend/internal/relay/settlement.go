@@ -104,8 +104,8 @@ func sanitizeLogErrorMessage(msg string) string {
 	if strings.Contains(cleaned, "data:image") || strings.Contains(cleaned, "data:video") || strings.Contains(cleaned, "base64,") {
 		return "上游接口调用失败"
 	}
-	if len(cleaned) > 160 {
-		return cleaned[:160] + "…"
+	if runes := []rune(cleaned); len(runes) > 160 {
+		return string(runes[:160]) + "…"
 	}
 	return cleaned
 }

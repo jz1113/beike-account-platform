@@ -721,7 +721,7 @@ func TestJdSameHangerMultiColorCrossImageRejection(t *testing.T) {
 	}
 
 	promptDump, _ := capturedPrompt.Load().(string)
-	for _, mustContain := range []string{"16:9 物品多视图", "唯一同色锁", "非商品主体杂图清零"} {
+	for _, mustContain := range []string{"16:9 商品多视图", "唯一同色锁", "非纯净主体氛围海报"} {
 		if !strings.Contains(promptDump, mustContain) {
 			t.Fatalf("送审 prompt 缺少关键约束 %q", mustContain)
 		}
@@ -1280,7 +1280,7 @@ func TestJdFilterV23GatesAndFrontmatterVersion(t *testing.T) {
 
 	t.Run("parse_skill_frontmatter_version_and_strip_cli_section", func(t *testing.T) {
 		fm := parseSkillMarkdown(jdSmartImageFilterSkillMarkdown)
-		if fm.Version != "2.3.0" || fm.Name != "智能筛图" {
+		if fm.Version != "2.3.1" || fm.Name != "智能筛图" {
 			t.Fatalf("parseSkillMarkdown 未正确解析 version=2.3.0，实际=%+v", fm)
 		}
 		sysPrompt := defaultJdSmartImageFilterSkillBody()

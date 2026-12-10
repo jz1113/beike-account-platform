@@ -61,6 +61,31 @@ func isAccessoryOrFootwearSku(it model.JdSkuPoolItem) bool {
 	return false
 }
 
+func shouldExitAfterPrep(
+	importAssetsDir string,
+	purgeAssets, purgeContents, purgeNonGrid bool,
+	runAiFilter, refilterAccessories, ensureMultiview, skipPosts bool,
+	skuPoolID int64,
+	fillAllSlots bool,
+	visitedFlags map[string]bool,
+) bool {
+	if !(strings.TrimSpace(importAssetsDir) != "" || purgeAssets || purgeContents || purgeNonGrid) {
+		return false
+	}
+	if runAiFilter || refilterAccessories || ensureMultiview || skipPosts || skuPoolID != 0 {
+		return false
+	}
+	for _, name := range []string{"per-category-limit", "category-level", "cat-l3", "slot"} {
+		if visitedFlags[name] {
+			return false
+		}
+	}
+	if visitedFlags["fill-all-slots"] && fillAllSlots {
+		return false
+	}
+	return true
+}
+
 func main() {
 	sanitizeSandboxProxyEnv()
 
@@ -85,6 +110,7 @@ func main() {
 	serveDistillBridge := flag.String("serve-distill-bridge", "", "若非空（如 127.0.0.1:16008），启动本地资产提炼网关桥接")
 	importAssetsDir := flag.String("import-assets-dir", "", "若非空，从该目录读取系统视觉资产包并入库 jd_visual_assets")
 	pruneMissingEnvs := flag.Bool("prune-missing-envs", false, "与 -import-assets-dir 联用，清理数据库中已从 场景索引.json 移除的 env_sheet 及对应孤儿火山 TOS / 本地缓存对象")
+	pruneMissingPoses := flag.Bool("prune-missing-poses", false, "与 -import-assets-dir 联用，清理数据库中已从 动作索引.json 移除的 pose_single 及对应孤儿火山 TOS / 本地缓存对象")
 	purgeAssets := flag.Bool("purge-assets", false, "导入前清空旧版 jd_visual_assets 记录与磁盘托管文件")
 	purgeContents := flag.Bool("purge-contents", false, "先在线备份数据库，再清空旧版 jd_contents 图文记录与本地成片目录")
 	purgeNonGrid := flag.Bool("purge-non-grid", false, "先备份数据库，再清理非四宫格（mode!=grid）旧版图文并清理 _staging")
@@ -214,23 +240,42 @@ func main() {
 	}
 
 	// 模式 2：导入实拍视觉资产库入库 jd_visual_assets + 刷新 index_snapshot.json
-	if strings.TrimSpace(*importAssetsDir) != "" {
-		started := time.Now()
-		imp, upd, skip, stats, iErr := srv.ImportJdVisualAssetsFromLocalDir(strings.TrimSpace(*importAssetsDir), "v3.0-assets-pack")
-		if iErr != nil {
-			log.Fatalf("❌ 导入系统视觉资产失败: %v", iErr)
-		}
-		fmt.Printf("✅ 视觉资产入库完成: 新增=%d 更新=%d 跳过=%d | 库总计=%d (线稿=%d 空镜=%d 卡牌=%d) | 快照=%s | 耗时=%s\n",
-			imp, upd, skip, stats.Total, stats.PoseCount, stats.EnvCount, stats.CardCount,
-			st.JdVisualAssetsSnapshotPath(), time.Since(started).Round(time.Millisecond))
-		if *pruneMissingEnvs {
-			pStart := time.Now()
-			delDB, delCloud, delLocal, pErr := srv.PruneMissingJdEnvAssetsFromPackDir(ctx, strings.TrimSpace(*importAssetsDir))
-			if pErr != nil {
-				log.Fatalf("❌ 清理失效空镜记录与云端对象失败: %v", pErr)
+	if dir := strings.TrimSpace(*importAssetsDir); dir != "" {
+		if *dryRun {
+			fmt.Printf("▶ [DRY-RUN] 将从目录导入系统视觉资产至 jd_visual_assets: %s\n", dir)
+			if *pruneMissingPoses {
+				fmt.Printf("▶ [DRY-RUN] 将对比目录 %s 清理失效动作记录与云端 TOS / 本地缓存对象\n", dir)
 			}
-			fmt.Printf("🧹 已清理失效空镜: DB删除=%d | 云端TOS删除=%d | 本地缓存删除=%d | 耗时=%s\n",
-				delDB, delCloud, delLocal, time.Since(pStart).Round(time.Millisecond))
+			if *pruneMissingEnvs {
+				fmt.Printf("▶ [DRY-RUN] 将对比目录 %s 清理失效空镜记录与云端 TOS / 本地缓存对象\n", dir)
+			}
+		} else {
+			started := time.Now()
+			imp, upd, skip, stats, iErr := srv.ImportJdVisualAssetsFromLocalDir(dir, "v3.0-assets-pack")
+			if iErr != nil {
+				log.Fatalf("❌ 导入系统视觉资产失败: %v", iErr)
+			}
+			fmt.Printf("✅ 视觉资产入库完成: 新增=%d 更新=%d 跳过=%d | 库总计=%d (线稿=%d 空镜=%d 卡牌=%d) | 快照=%s | 耗时=%s\n",
+				imp, upd, skip, stats.Total, stats.PoseCount, stats.EnvCount, stats.CardCount,
+				st.JdVisualAssetsSnapshotPath(), time.Since(started).Round(time.Millisecond))
+			if *pruneMissingPoses {
+				pStart := time.Now()
+				delDB, delCloud, delLocal, pErr := srv.PruneMissingJdPoseAssetsFromPackDir(ctx, dir)
+				if pErr != nil {
+					log.Fatalf("❌ 清理失效动作记录与云端对象失败: %v", pErr)
+				}
+				fmt.Printf("🧹 已清理失效动作: DB删除=%d | 云端TOS删除=%d | 本地缓存删除=%d | 耗时=%s\n",
+					delDB, delCloud, delLocal, time.Since(pStart).Round(time.Millisecond))
+			}
+			if *pruneMissingEnvs {
+				pStart := time.Now()
+				delDB, delCloud, delLocal, pErr := srv.PruneMissingJdEnvAssetsFromPackDir(ctx, dir)
+				if pErr != nil {
+					log.Fatalf("❌ 清理失效空镜记录与云端对象失败: %v", pErr)
+				}
+				fmt.Printf("🧹 已清理失效空镜: DB删除=%d | 云端TOS删除=%d | 本地缓存删除=%d | 耗时=%s\n",
+					delDB, delCloud, delLocal, time.Since(pStart).Round(time.Millisecond))
+			}
 		}
 	}
 
@@ -251,18 +296,17 @@ func main() {
 	if *skipPosts && !*runAiFilter && !*refilterAccessories && !*ensureMultiview {
 		return
 	}
-	if (strings.TrimSpace(*importAssetsDir) != "" || *purgeAssets || *purgeContents || *purgeNonGrid) &&
-		!*runAiFilter && !*refilterAccessories && !*ensureMultiview && !*skipPosts && !*fillAllSlots && *skuPoolID == 0 {
-		// 若仅传了导入/清理参数（未显式传 -per-category-limit / -id / -fill-all-slots），直接结束以免误触发全量成片
-		explicitPostIntent := false
-		flag.Visit(func(f *flag.Flag) {
-			if f.Name == "per-category-limit" || f.Name == "category-level" || f.Name == "cat-l3" || f.Name == "slot" || f.Name == "fill-all-slots" {
-				explicitPostIntent = true
-			}
-		})
-		if !explicitPostIntent {
-			return
-		}
+	visitedFlags := make(map[string]bool)
+	flag.Visit(func(f *flag.Flag) {
+		visitedFlags[f.Name] = true
+	})
+	if shouldExitAfterPrep(
+		*importAssetsDir,
+		*purgeAssets, *purgeContents, *purgeNonGrid,
+		*runAiFilter, *refilterAccessories, *ensureMultiview, *skipPosts,
+		*skuPoolID, *fillAllSlots, visitedFlags,
+	) {
+		return
 	}
 
 	// 准备阶段 A & B：AI 筛图 / 小件配饰重筛 & 16:9 多视图补齐

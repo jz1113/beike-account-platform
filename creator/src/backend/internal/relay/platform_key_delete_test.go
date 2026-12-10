@@ -2,6 +2,7 @@ package relay
 
 import (
 	"errors"
+	"math"
 	"testing"
 
 	"beike.local/cloud/src/backend/internal/platform/database"
@@ -103,5 +104,58 @@ func TestDeleteRevokedPlatformKeyGuardsAndSyncBehavior(t *testing.T) {
 	_ = db.QueryRowContext(ctx, `SELECT COUNT(1) FROM "PlatformKey" WHERE "id" = 'ent_key_7'`).Scan(&keyCount)
 	if keyCount != 1 {
 		t.Fatalf("重新开通云图权限后应能重建账本卡密，实际数量=%d", keyCount)
+	}
+}
+
+func TestPlatformKeyNumericGuardsAndProportionalGrantMigration(t *testing.T) {
+	cfg := setupRelayTestDB(t)
+	ctx := t.Context()
+	db, err := database.OpenRequired(cfg.SQLiteFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	for _, bad := range []float64{0, -1, math.NaN(), math.Inf(1), math.Inf(-1), 1e-9, 1e15} {
+		if _, _, _, err := CreatePlatformKey(ctx, db, CreatePlatformKeyInput{Points: bad}); err == nil {
+			t.Fatalf("CreatePlatformKey accepted invalid points=%v", bad)
+		}
+	}
+	for _, bad := range []adminRechargeInput{
+		{AmountRaw: 0, AmountYuan: 0},
+		{AmountRaw: -1, AmountYuan: 1},
+		{AmountYuan: math.NaN()},
+		{AmountYuan: math.Inf(1)},
+		{AmountYuan: 1e15},
+		{AmountYuan: 0.0001},
+	} {
+		if _, err := validateChannelRecharge(bad); err == nil {
+			t.Fatalf("validateChannelRecharge accepted invalid input=%+v", bad)
+		}
+	}
+
+	// 验证 ReplaceAndMigrateKey 按比例同步迁移 grantMicros 与 purchasedMicros
+	created, _, _, err := CreatePlatformKey(ctx, db, CreatePlatformKeyInput{Points: 200, PaidCents: 1500})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 设为 50 赠额 + 150 实购 = 200 总积分，已消耗 100 积分 -> 剩余 100 积分应迁出 25 赠额 + 75 实购
+	if _, err := db.ExecContext(ctx, `
+		UPDATE "PlatformKey"
+		SET "grantMicros" = 50000000, "purchasedMicros" = 150000000, "microsUsed" = 100000000
+		WHERE "id" = ?
+	`, created.ID); err != nil {
+		t.Fatal(err)
+	}
+	migrated, _, migratedMicros, err := ReplaceAndMigrateKey(ctx, db, created.ID, "比例迁移测试")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if migratedMicros != 100_000_000 || migrated.GrantMicros != 25_000_000 || migrated.PurchasedMicros != 75_000_000 {
+		t.Fatalf("unexpected migrated split: micros=%d grant=%d purchased=%d", migratedMicros, migrated.GrantMicros, migrated.PurchasedMicros)
+	}
+	oldRec, err := GetPlatformKeyByID(ctx, db, created.ID)
+	if err != nil || oldRec.GrantMicros != 25_000_000 || oldRec.PurchasedMicros != 75_000_000 {
+		t.Fatalf("unexpected remaining old key split: %+v err=%v", oldRec, err)
 	}
 }

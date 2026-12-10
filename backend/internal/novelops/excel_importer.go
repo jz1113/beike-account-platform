@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -192,20 +195,92 @@ type ScrapeJobResult struct {
 	Source string // "uc" | "none"
 }
 
+func isBlockedUCScrapeIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		ip = ip4
+		if ip[0] == 100 && ip[1] >= 64 && ip[1] <= 127 {
+			return true
+		}
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()
+}
+
+var sharedUCScrapeTransport = func() *http.Transport {
+	dialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	return &http.Transport{
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     30 * time.Second,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			if ip := net.ParseIP(host); ip != nil {
+				if isBlockedUCScrapeIP(ip) {
+					return nil, fmt.Errorf("禁止抓取内网或保留 IP 地址: %s", host)
+				}
+				return dialer.DialContext(ctx, network, addr)
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil || len(ips) == 0 {
+				return nil, fmt.Errorf("域名 %s DNS 解析失败: %v", host, err)
+			}
+			allowed := make([]string, 0, len(ips))
+			for _, ipAddr := range ips {
+				if isBlockedUCScrapeIP(ipAddr.IP) {
+					return nil, fmt.Errorf("域名 %s 解析命中内网或受限 IP 地址，已阻止连接", host)
+				}
+				allowed = append(allowed, net.JoinHostPort(ipAddr.IP.String(), port))
+			}
+			var lastErr error
+			for _, target := range allowed {
+				conn, dErr := dialer.DialContext(ctx, network, target)
+				if dErr == nil {
+					return conn, nil
+				}
+				lastErr = dErr
+			}
+			return nil, lastErr
+		},
+	}
+}()
+
+var sharedUCScrapeClient = &http.Client{
+	Timeout:   16 * time.Second,
+	Transport: sharedUCScrapeTransport,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("重定向次数过多")
+		}
+		if req == nil || req.URL == nil {
+			return errors.New("无效的重定向地址")
+		}
+		scheme := strings.ToLower(req.URL.Scheme)
+		if scheme != "http" && scheme != "https" {
+			return errors.New("重定向协议不受支持")
+		}
+		if parsed, err := url.Parse(req.URL.String()); err != nil || parsed.Hostname() == "" {
+			return errors.New("重定向目标主机无效")
+		}
+		return nil
+	},
+}
+
 // BatchFetchUCStores 并发抓取书单中的 UC 链接，返回按原序号排列的结果
 func BatchFetchUCStores(ctx context.Context, rows []ExcelBookRow, workers int) []ScrapeJobResult {
 	if workers <= 0 {
 		workers = 6
 	}
 	results := make([]ScrapeJobResult, len(rows))
-	client := &http.Client{
-		Timeout: 16 * time.Second,
-		Transport: &http.Transport{
-			MaxIdleConns:        32,
-			MaxIdleConnsPerHost: 16,
-			IdleConnTimeout:     30 * time.Second,
-		},
-	}
+	client := sharedUCScrapeClient
 
 	type job struct {
 		idx int

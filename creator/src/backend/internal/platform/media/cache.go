@@ -167,15 +167,29 @@ func (c *ProxyCache) FetchWithError(ctx context.Context, key string, load func()
 	c.mu.Unlock()
 	defer func() { <-c.slots }()
 
-	body, contentType, err := load()
-	c.mu.Lock()
-	if err == nil {
-		c.store(key, ProxyCacheEntry{Body: body, ContentType: contentType})
-	}
-	flight.body, flight.contentType, flight.err = body, contentType, err
-	delete(c.flights, key)
-	close(flight.done)
-	c.mu.Unlock()
+	var (
+		body        []byte
+		contentType string
+		err         error
+		completed   bool
+	)
+	defer func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if !completed {
+			flight.err = errors.New("media fetch aborted")
+		} else {
+			if err == nil {
+				c.store(key, ProxyCacheEntry{Body: body, ContentType: contentType})
+			}
+			flight.body, flight.contentType, flight.err = body, contentType, err
+		}
+		delete(c.flights, key)
+		close(flight.done)
+	}()
+
+	body, contentType, err = load()
+	completed = true
 	return body, contentType, err
 }
 

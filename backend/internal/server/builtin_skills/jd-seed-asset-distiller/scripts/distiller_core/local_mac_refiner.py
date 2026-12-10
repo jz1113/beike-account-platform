@@ -1829,6 +1829,11 @@ POSE_AUDIT_CONTRAST_PAIRS: tuple[tuple[str, str], ...] = (
         "an almost blank empty page with tiny scattered dots, broken smudges, or unreadable scribbles",
         "a clear complete fashion pose or product line drawing",
     ),
+    # 6 (bg_no_subject): 空栏杆/街景背景无服饰主体
+    (
+        "line drawing of empty railings, fence, architecture, or background scenery with no fashion outfit and no main human subject",
+        "a clear line drawing of a fashion mannequin, person wearing clothes, hands, or pair of shoes",
+    ),
 )
 
 
@@ -1864,12 +1869,13 @@ def audit_poses_local(
     *,
     apply_quarantine: bool = True,
     batch_size: int = 64,
-    anat_threshold: float = 0.8,
+    anat_threshold: float = 1.5,
     face_threshold: float = 1.5,
-    stunt_threshold: float = 1.8,
-    kick_threshold: float = 3.2,
-    dual_threshold: float = 1.5,
+    stunt_threshold: float = 4.2,
+    kick_threshold: float = 5.5,
+    dual_threshold: float = 3.0,
     scribble_threshold: float = 2.0,
+    bg_threshold: float = 1.5,
     skip_pack_validation: bool = False,
     model_id: str = DEFAULT_LOCAL_SIGLIP_MODEL,
 ) -> dict[str, Any]:
@@ -1893,13 +1899,24 @@ def audit_poses_local(
     poses: list[dict[str, Any]] = json.loads(pose_idx_p.read_text(encoding="utf-8"))
     pose_id_map = pack_ops._build_sidecar_id_to_png_map(p_info["pose_dir"])
 
+    pack_dir_resolved = pack_dir.resolve()
     valid_items: list[tuple[int, dict[str, Any], Path, str]] = []
     for idx, rec in enumerate(poses):
         if not isinstance(rec, dict):
             continue
         fp = pack_ops._resolve_pack_item_png(pack_dir, rec, pose_id_map)
         if fp and fp.is_file() and fp.stat().st_size > 0:
-            rel_p = fp.relative_to(pack_dir).as_posix() if fp.is_relative_to(pack_dir) else str(rec.get("file_path") or fp.name)
+            fp_resolved = fp.resolve()
+            if fp_resolved.is_relative_to(pack_dir_resolved):
+                rel_p = fp_resolved.relative_to(pack_dir_resolved).as_posix()
+            else:
+                raw_rel = str(rec.get("file_path") or "").strip()
+                raw_path = Path(raw_rel) if raw_rel else None
+                if raw_path is not None and not raw_path.is_absolute():
+                    cand_resolved = (pack_dir_resolved / raw_path).resolve()
+                    rel_p = cand_resolved.relative_to(pack_dir_resolved).as_posix() if cand_resolved.is_relative_to(pack_dir_resolved) else fp.name
+                else:
+                    rel_p = fp.name
             valid_items.append((idx, rec, fp, rel_p))
 
     n_total = len(valid_items)
@@ -1934,7 +1951,15 @@ def audit_poses_local(
         except Exception:
             cached_map = {}
 
-    emb_mat = np.zeros((n_total, 1152), dtype=np.float32)
+    scorer = LocalSiglipScorer(model_id=model_id)
+    device_name = str(scorer.device)
+    flat_audit_prompts = [t for pair in POSE_AUDIT_CONTRAST_PAIRS for t in pair]
+    audit_txt = scorer.encode_texts(flat_audit_prompts).float().cpu().numpy()
+    pose_cls_prompts = [t for pair in POSE_CONTRAST_PAIRS for t in pair]
+    cls_txt = scorer.encode_texts(pose_cls_prompts).float().cpu().numpy()
+    emb_dim = int(audit_txt.shape[1])
+
+    emb_mat = np.zeros((n_total, emb_dim), dtype=np.float32)
     sizes = np.zeros((n_total,), dtype=np.int64)
     ink_r = np.zeros((n_total,), dtype=np.float32)
     top12_r = np.zeros((n_total,), dtype=np.float32)
@@ -1947,7 +1972,7 @@ def audit_poses_local(
         sz = fp.stat().st_size
         sizes[pos] = sz
         hit = cached_map.get(rel_p)
-        if hit is not None and hit[0] == sz and hit[1].shape[0] == 1152:
+        if hit is not None and hit[0] == sz and hit[1].ndim == 1 and hit[1].shape[0] == emb_dim:
             emb_mat[pos] = hit[1]
             ink_r[pos] = hit[2]
             top12_r[pos] = hit[3]
@@ -1957,8 +1982,6 @@ def audit_poses_local(
         else:
             miss_indices.append(pos)
 
-    scorer = LocalSiglipScorer(model_id=model_id)
-    device_name = str(scorer.device)
     if miss_indices:
         bs = max(1, int(batch_size or 64))
         miss_jobs = [(pos, valid_items[pos][3], valid_items[pos][2]) for pos in miss_indices]
@@ -1982,7 +2005,9 @@ def audit_poses_local(
                     norms = np.linalg.norm(feats, axis=-1, keepdims=True)
                     feats = np.divide(feats, np.maximum(norms, 1e-8))
                     if feats.shape[1] != emb_mat.shape[1]:
-                        emb_mat = np.zeros((n_total, feats.shape[1]), dtype=np.float32)
+                        raise ValueError(
+                            f"SigLIP image/text embedding dim mismatch: image={feats.shape[1]} != text={emb_mat.shape[1]}"
+                        )
                     for ri, pi in enumerate(batch_pos):
                         emb_mat[pi] = feats[ri]
                 for im_p in batch_pil:
@@ -2002,11 +2027,6 @@ def audit_poses_local(
         )
         os.replace(tmp_npz, cache_npz)
 
-    flat_audit_prompts = [t for pair in POSE_AUDIT_CONTRAST_PAIRS for t in pair]
-    audit_txt = scorer.encode_texts(flat_audit_prompts).float().cpu().numpy()
-    pose_cls_prompts = [t for pair in POSE_CONTRAST_PAIRS for t in pair]
-    cls_txt = scorer.encode_texts(pose_cls_prompts).float().cpu().numpy()
-
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
         raw_audit = (emb_mat @ audit_txt.T) * 100.0
         raw_cls = (emb_mat @ cls_txt.T) * 100.0
@@ -2022,6 +2042,7 @@ def audit_poses_local(
         kick = float(raw_audit[pos, 6] - raw_audit[pos, 7])
         dual = float(raw_audit[pos, 8] - raw_audit[pos, 9])
         scrib = float(raw_audit[pos, 10] - raw_audit[pos, 11])
+        bg_only = float(raw_audit[pos, 12] - raw_audit[pos, 13])
 
         empty_prod = float(raw_cls[pos, 0] - raw_cls[pos, 1])
         dual_cls = float(raw_cls[pos, 12] - raw_cls[pos, 13])
@@ -2034,17 +2055,21 @@ def audit_poses_local(
             reason = "empty_blank_wireframe"
         elif scrib >= float(scribble_threshold) and ir < 0.012:
             reason = "broken_scribble_smudge"
+        elif bg_only >= float(bg_threshold) and empty_prod < 3.0:
+            reason = "bg_no_subject"
         elif face >= float(face_threshold):
             reason = "upside_down_or_extreme_face"
-        elif empty_prod < 2.0 and anat >= float(anat_threshold):
+        elif empty_prod < 2.0 and (anat >= float(anat_threshold) or (anat >= 0.8 and (stunt >= 2.0 or kick >= 4.5))):
             reason = "anatomy_broken_or_mangled"
-        elif empty_prod < 2.0 and kick >= float(kick_threshold) and (anat >= -1.8 or stunt >= 0.0):
+        elif empty_prod < 2.0 and kick >= float(kick_threshold) and (anat >= -1.8 or stunt >= 1.0):
             reason = "wide_kick_distorted"
         elif empty_prod < 2.0 and stunt >= float(stunt_threshold):
             reason = "extreme_acrobatic_stunt"
-        elif dual >= float(dual_threshold) or (dual_cls >= 2.0 and empty_prod < 2.0):
+        elif dual >= float(dual_threshold) + 1.5:
+            reason = "dual_person_wireframe"
+        elif dual >= float(dual_threshold) or (dual_cls >= 2.8 and empty_prod < 2.0):
             is_d, _ = _is_dual_mannequin_wireframe(fp, empty_prod=empty_prod, dual_score=max(dual, dual_cls), no_leg_shoe=no_leg_shoe)
-            if is_d or dual >= 3.0:
+            if is_d:
                 reason = "dual_person_wireframe"
 
         if reason:
@@ -2063,6 +2088,7 @@ def audit_poses_local(
                     "kick": round(kick, 2),
                     "dual": round(dual, 2),
                     "scrib": round(scrib, 2),
+                    "bg_only": round(bg_only, 2),
                     "empty_prod": round(empty_prod, 2),
                     "ink_ratio": round(ir, 4),
                     "span_h": round(sh, 3),
@@ -2073,14 +2099,22 @@ def audit_poses_local(
     if apply_quarantine and bad_idx_set:
         q_dir = out_resolved / ".quarantine_bad_poses"
         q_dir.mkdir(parents=True, exist_ok=True)
+        q_dir_resolved = q_dir.resolve()
         for _pos, (idx, _rec, fp, rel_p) in enumerate(valid_items):
             if idx not in bad_idx_set:
                 continue
             if fp.is_file():
                 dst_q = q_dir / rel_p
+                try:
+                    dst_q_resolved = dst_q.resolve()
+                    is_safe = dst_q_resolved.is_relative_to(q_dir_resolved) and dst_q_resolved != q_dir_resolved
+                except Exception:
+                    is_safe = False
+                if not is_safe:
+                    dst_q = q_dir / fp.name
                 dst_q.parent.mkdir(parents=True, exist_ok=True)
                 if dst_q.exists():
-                    dst_q = q_dir / Path(rel_p).parent / f"{Path(rel_p).stem}_{idx}{Path(rel_p).suffix}"
+                    dst_q = dst_q.parent / f"{dst_q.stem}_{idx}{dst_q.suffix}"
                 os.replace(fp, dst_q)
                 moved_count += 1
         kept_poses = [rec for i, rec in enumerate(poses) if i not in bad_idx_set]

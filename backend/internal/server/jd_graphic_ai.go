@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"meituan-novel-backend/internal/aigateway"
+	"meituan-novel-backend/internal/auth"
 	"meituan-novel-backend/internal/model"
 	"meituan-novel-backend/internal/store"
 )
@@ -327,8 +328,9 @@ func (s *Server) resolveJdGraphicSkillPrompt(skillID int64) string {
 	return prompt
 }
 
-// resolveJdDraftImages 归一化并限制传给多模态对话的组图列表（支持 dataURL / http(s) / 站内 /api/jd/files/ 路径）
-func (s *Server) resolveJdDraftImages(rawImages []string) []string {
+// resolveJdDraftImages 归一化并限制传给多模态对话的组图列表（支持 dataURL / http(s) / 站内 /api/jd/files/ 与 /api/jd/graphic/sku-files/ 路径），
+// 对站内私有路径严格执行当前用户业务线与供应商机构 OrgID 归属校验。
+func (s *Server) resolveJdDraftImages(rawImages []string, claims *auth.Claims, orgID int64, isSupplier bool) []string {
 	out := make([]string, 0, 6)
 	jdRoot := filepath.Clean(filepath.Join(s.store.DataDir(), "jd"))
 	for _, raw := range rawImages {
@@ -347,6 +349,18 @@ func (s *Server) resolveJdDraftImages(rawImages []string) []string {
 			rel := strings.TrimPrefix(img, "/api/jd/graphic/sku-files/")
 			if qIdx := strings.IndexByte(rel, '?'); qIdx >= 0 {
 				rel = rel[:qIdx]
+			}
+			idStr, _, hasFile := strings.Cut(strings.TrimPrefix(rel, "/"), "/")
+			skuPoolID, pErr := strconv.ParseInt(idStr, 10, 64)
+			if !hasFile || pErr != nil || skuPoolID <= 0 || claims == nil {
+				continue
+			}
+			skuItem, gErr := s.store.GetJdSkuPoolItem(skuPoolID)
+			if gErr != nil || skuItem == nil || store.NormalizeJdSkuBizType(skuItem.BizType) != "graphic" {
+				continue
+			}
+			if claims.Role != "admin" && (!claims.HasProject("jd_graphic") || (isSupplier && skuItem.OrgID != orgID)) {
+				continue
 			}
 			skuPoolRoot := filepath.Clean(filepath.Join(s.store.DataDir(), "jd_sku_pool"))
 			full := filepath.Clean(filepath.Join(skuPoolRoot, filepath.FromSlash(rel)))
@@ -368,6 +382,19 @@ func (s *Server) resolveJdDraftImages(rawImages []string) []string {
 			rel := strings.TrimPrefix(img, "/api/jd/files/")
 			if qIdx := strings.IndexByte(rel, '?'); qIdx >= 0 {
 				rel = rel[:qIdx]
+			}
+			idStr, _, hasFile := strings.Cut(strings.TrimPrefix(rel, "/"), "/")
+			contentID, pErr := strconv.ParseInt(idStr, 10, 64)
+			if !hasFile || pErr != nil || contentID <= 0 || claims == nil {
+				continue
+			}
+			content, gErr := s.store.GetJdContent(contentID)
+			if gErr != nil || content == nil {
+				continue
+			}
+			expectedBizLine, ok := jdBizLineForType(content.BizType)
+			if !ok || (claims.Role != "admin" && (!claims.HasProject(expectedBizLine) || (isSupplier && content.OrgID != orgID))) {
+				continue
 			}
 			full := filepath.Clean(filepath.Join(jdRoot, filepath.FromSlash(rel)))
 			if strings.HasPrefix(full, jdRoot+string(filepath.Separator)) {
@@ -557,6 +584,10 @@ func (s *Server) handlePlanJdSkuDirections(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusNotFound, "SKU 记录不存在")
 		return
 	}
+	if store.NormalizeJdSkuBizType(sku.BizType) != "graphic" {
+		writeErr(w, http.StatusForbidden, "无权跨业务板块操作非京东图文 SKU")
+		return
+	}
 	if isSupplier && sku.OrgID != orgID {
 		writeErr(w, http.StatusForbidden, "无权操作其他机构的 SKU")
 		return
@@ -594,6 +625,10 @@ func (s *Server) handlePlanJdSkuDirections(w http.ResponseWriter, r *http.Reques
 		userPrompt += "\n运营补充策划要求：" + strings.TrimSpace(req.CustomGuidance)
 	}
 
+	var ownerSubject string
+	if uid > 0 {
+		ownerSubject = fmt.Sprintf("user:%d", uid)
+	}
 	res, err := aigateway.InvokeMultimodalChat(r.Context(), s.store, aigateway.ChatInvokeRequest{
 		Model:        modelID,
 		SystemPrompt: sysPrompt,
@@ -602,6 +637,7 @@ func (s *Server) handlePlanJdSkuDirections(w http.ResponseWriter, r *http.Reques
 		ScopeType:    "project",
 		ProjectKey:   "jd_graphic",
 		CreatedBy:    actorName,
+		OwnerSubject: ownerSubject,
 		ClientIP:     extractClientIP(r),
 	})
 	if err != nil {
@@ -665,7 +701,11 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	uid, orgID, orgName, actorName, _ := s.actorOrgScope(r)
+	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
+	var ownerSubject string
+	if uid > 0 {
+		ownerSubject = fmt.Sprintf("user:%d", uid)
+	}
 	resolved := s.resolveJdGraphicAiConfig()
 	if resolved.HasRecord && !resolved.AiEnabled {
 		writeErr(w, http.StatusForbidden, "京东图文项目尚未开启 AI 效能服务")
@@ -681,6 +721,14 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 
 	anchorText := "（未入池商品，请结合传入标题与规格人工复核）"
 	if sku != nil {
+		if store.NormalizeJdSkuBizType(sku.BizType) != "graphic" {
+			writeErr(w, http.StatusForbidden, "无权跨业务板块操作非京东图文 SKU")
+			return
+		}
+		if isSupplier && sku.OrgID != orgID {
+			writeErr(w, http.StatusForbidden, "无权操作其他机构的 SKU")
+			return
+		}
 		if store.IsJdSkuImageFilterSalvage(*sku) {
 			writeErr(w, http.StatusBadRequest, "该商品尚未匹配到当前 SKU 图片，请先在「人工回捞池」挑图确认后再生成")
 			return
@@ -723,7 +771,7 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 	if len(rawDraftImages) == 0 && sku != nil {
 		rawDraftImages = store.EffectiveJdSkuImages(sku)
 	}
-	resolvedImages := s.resolveJdDraftImages(rawDraftImages)
+	resolvedImages := s.resolveJdDraftImages(rawDraftImages, getClaims(r), orgID, isSupplier)
 
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	switch mode {
@@ -784,6 +832,7 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 				ScopeType:    "project",
 				ProjectKey:   "jd_graphic",
 				CreatedBy:    actorName,
+				OwnerSubject: ownerSubject,
 				ClientIP:     extractClientIP(r),
 			})
 			if err != nil {
@@ -846,6 +895,7 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 				ScopeType:    "project",
 				ProjectKey:   "jd_graphic",
 				CreatedBy:    actorName,
+				OwnerSubject: ownerSubject,
 				ClientIP:     extractClientIP(r),
 			})
 		}()
@@ -860,6 +910,7 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 				ScopeType:    "project",
 				ProjectKey:   "jd_graphic",
 				CreatedBy:    actorName,
+				OwnerSubject: ownerSubject,
 				ClientIP:     extractClientIP(r),
 			})
 		}()
@@ -936,6 +987,7 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 			ScopeType:    "project",
 			ProjectKey:   "jd_graphic",
 			CreatedBy:    actorName,
+			OwnerSubject: ownerSubject,
 			ClientIP:     extractClientIP(r),
 		})
 		if err != nil {
@@ -990,17 +1042,18 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 		finalPrompt := strings.TrimSpace(basePrompt + "\n" + sopConstraint)
 
 		task, err := aigateway.SubmitImageGeneration(r.Context(), s.store, aigateway.ImageInvokeRequest{
-			Model:       imgModel,
-			Prompt:      finalPrompt,
-			AspectRatio: imgRatio,
-			Resolution:  imgRes,
-			Size:        imgCustomSize,
-			Quality:     imgQual,
-			SiteID:      resolved.ImageSiteID,
-			ScopeType:   "project",
-			ProjectKey:  "jd_graphic",
-			CreatedBy:   actorName,
-			ClientIP:    extractClientIP(r),
+			Model:        imgModel,
+			Prompt:       finalPrompt,
+			AspectRatio:  imgRatio,
+			Resolution:   imgRes,
+			Size:         imgCustomSize,
+			Quality:      imgQual,
+			SiteID:       resolved.ImageSiteID,
+			ScopeType:    "project",
+			ProjectKey:   "jd_graphic",
+			CreatedBy:    actorName,
+			OwnerSubject: ownerSubject,
+			ClientIP:     extractClientIP(r),
 		})
 		if err != nil {
 			writeErr(w, aiInvokeErrorStatus(err), err.Error())
@@ -1054,6 +1107,7 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 			ScopeType:    "project",
 			ProjectKey:   "jd_graphic",
 			CreatedBy:    actorName,
+			OwnerSubject: ownerSubject,
 			ClientIP:     extractClientIP(r),
 		})
 		if err != nil {
@@ -1078,9 +1132,28 @@ func (s *Server) handleGetJdGraphicAiTask(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusNotFound, "未找到该任务 ID")
 		return
 	}
-	if task.ProjectKey != "" && task.ProjectKey != "jd_graphic" {
+	if strings.TrimSpace(task.ProjectKey) != "jd_graphic" {
 		writeErr(w, http.StatusForbidden, "无权查询其他业务项目的 AI 任务")
 		return
+	}
+	claims := getClaims(r)
+	uid, orgID, _, _, isSupplier := s.actorOrgScope(r)
+	if isSupplier && (claims == nil || claims.Role != "admin") {
+		allowed := false
+		owner := strings.TrimSpace(task.OwnerSubject)
+		if uid > 0 && owner == fmt.Sprintf("user:%d", uid) {
+			allowed = true
+		} else if orgID > 0 && strings.HasPrefix(owner, "user:") {
+			if ownerUID, pErr := strconv.ParseInt(strings.TrimPrefix(owner, "user:"), 10, 64); pErr == nil && ownerUID > 0 {
+				if ownerUser, uErr := s.store.GetUserByID(ownerUID); uErr == nil && ownerUser != nil && ownerUser.OrgID == orgID {
+					allowed = true
+				}
+			}
+		}
+		if !allowed {
+			writeErr(w, http.StatusForbidden, "无权查询他人或其他机构的 AI 任务")
+			return
+		}
 	}
 	if r.URL.Query().Get("refresh") != "0" && (task.Status == "PENDING" || task.Status == "RUNNING") {
 		if _, err := aigateway.RefreshAiTask(r.Context(), s.store, task); err != nil {

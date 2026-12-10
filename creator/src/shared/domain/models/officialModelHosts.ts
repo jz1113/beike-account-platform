@@ -19,6 +19,7 @@ export const OFFICIAL_MODEL_HOSTS: ReadonlySet<string> = new Set([
   'dashscope-us.aliyuncs.com',
   'maas.qianwenaiapi.com',
   'token-plan.maas.qianwenaiapi.com',
+  'open-api-create.qianwen.com',
   'api.elevenlabs.io',
   'api.sand.ai',
   'api.sandai.cn',

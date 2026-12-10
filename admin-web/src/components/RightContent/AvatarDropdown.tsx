@@ -4,6 +4,7 @@ import { Dropdown, Modal, Spin } from 'antd';
 import React, { startTransition, useEffect, useRef, useState } from 'react';
 import { useUnifiedTheme } from '@/hooks/useUnifiedTheme';
 import {
+  clearSensitiveLocalStorage,
   registerAuthExpiredCleaner,
   resolveUnifiedRootUrl,
   setAuthToken,
@@ -122,6 +123,7 @@ export const AvatarDropdown: React.FC<GlobalHeaderRightProps> = ({
       return;
     }
     setAuthToken('');
+    clearSensitiveLocalStorage();
     setDropdownOpen(false);
     setModalOpen(false);
     Modal.destroyAll();

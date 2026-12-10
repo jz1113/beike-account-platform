@@ -409,7 +409,7 @@ func TestEnsureBuiltinCenterSkillsV2UpgradeAndDoubleUploadsFix(t *testing.T) {
 	}
 
 	upgraded, _ := st.GetCenterSkill(legacyID)
-	if upgraded.Version != "2.3.0" {
+	if upgraded.Version != "2.3.1" {
 		t.Fatalf("期望升级到 2.3.0，实际=%s", upgraded.Version)
 	}
 	if hasDoubleUploadsPath(upgraded.StorageDir) {
@@ -492,7 +492,7 @@ func TestJdAutoGeneratePostPipelineWithMockGateway(t *testing.T) {
 			contentJSON := `{"itemName":"极简黑户外防风夹克","colors":"纯黑色","structure":"立领拉链门襟，无连帽，无后贴袋","materials":"防泼水锦纶面料","hasSide":true,"hasBack":false,"views":{"front":"正面立体净身主图","side":"右侧拉链与袖口视图","back":""},"details":[{"label":"立领拉链","desc":"顺滑门襟拉链微距"}],"textures":[{"label":"防风面料","desc":"高密防泼水织纹"}],"cleanAnchor":"极简纯黑立领防风夹克"}`
 			bodyStr := fmt.Sprint(body)
 			if strings.Contains(modelStr, "sol") || strings.Contains(bodyStr, "slot_index") || strings.Contains(bodyStr, "槽位") {
-				if strings.Contains(bodyStr, "Slot 2") || strings.Contains(bodyStr, "第 2 槽位") {
+				if strings.Contains(bodyStr, "【创作方向（Slot 2）】") || strings.Contains(bodyStr, "第 2 槽位") {
 					contentJSON = `{"title":"街角微风出门，纯黑立领夹克挺好搭","alt_titles":["周末户外轻行，黑色立领外套很省心"],"body_text":"　　周末去红砖街区走了一下午，微风吹过来时随手拉高这件纯黑立领夹克刚好挡风。\\n　　衣面挺括又利落，顺滑门襟拉链配微收松紧袖口，抬臂动作轻松不紧绷，搭条深灰长裤看着挺精神。\\n　　这段时间早晚通勤和出门散步都顺手抓它，日常耐穿度确实不错。","overlay_headline":"街区风衣实穿感","overlay_tags":["纯黑立领","利落好搭"]}`
 				} else {
 					contentJSON = `{"title":"早八通勤穿黑夹克，挡风又显利落","alt_titles":["降温山野徒步，穿黑色立领外套挺挡风"],"body_text":"　　早上出门遇到大风降温，随手披上这件纯黑立领夹克就能安心出发。衣身采用高密防泼水锦纶面料，小雨落在表面一抖就干，日常打理也很省心。\\n　　立体裁剪搭配顺滑门襟拉链与松紧收口袖型，上身干净不拖沓，黑灰配色日常通勤也很百搭省心。\\n　　175厘米68公斤选L码里面再叠穿一件卫衣刚刚好，这周出门老爱抓它穿。","overlay_headline":"通勤防风黑夹克","overlay_tags":["防风耐穿","立领利落"]}`
@@ -657,7 +657,7 @@ func TestJdAutoGeneratePostPipelineWithMockGateway(t *testing.T) {
 		t.Fatalf("GET /recipe failed: %d %s", recipeRec.Code, recipeRec.Body.String())
 	}
 	recipeBody := recipeRec.Body.String()
-	if (!strings.Contains(recipeBody, `"version":"4.2.0"`) && !strings.Contains(recipeBody, `"version":"4.1.0"`) && !strings.Contains(recipeBody, `"version":"4.0.0"`) && !strings.Contains(recipeBody, `"version":"3.9.0"`) && !strings.Contains(recipeBody, `"version":"3.8.0"`) && !strings.Contains(recipeBody, `"version":"3.7.0"`) && !strings.Contains(recipeBody, `"version":"3.6.0"`) && !strings.Contains(recipeBody, `"version":"3.5.0"`) && !strings.Contains(recipeBody, `"version":"3.4.0"`) && !strings.Contains(recipeBody, `"version":"3.3.1"`) && !strings.Contains(recipeBody, `"version":"3.2.1"`) && !strings.Contains(recipeBody, `"version":"3.2.0"`) && !strings.Contains(recipeBody, `"version":"3.1.0"`) && !strings.Contains(recipeBody, `"version":"3.0.0"`)) || !strings.Contains(recipeBody, `"mode":"grid"`) {
+	if (!strings.Contains(recipeBody, `"version":"4.2.1"`) && !strings.Contains(recipeBody, `"version":"4.2.0"`) && !strings.Contains(recipeBody, `"version":"4.1.0"`) && !strings.Contains(recipeBody, `"version":"4.0.0"`) && !strings.Contains(recipeBody, `"version":"3.9.0"`) && !strings.Contains(recipeBody, `"version":"3.8.0"`) && !strings.Contains(recipeBody, `"version":"3.7.0"`) && !strings.Contains(recipeBody, `"version":"3.6.0"`) && !strings.Contains(recipeBody, `"version":"3.5.0"`) && !strings.Contains(recipeBody, `"version":"3.4.0"`) && !strings.Contains(recipeBody, `"version":"3.3.1"`) && !strings.Contains(recipeBody, `"version":"3.2.1"`) && !strings.Contains(recipeBody, `"version":"3.2.0"`) && !strings.Contains(recipeBody, `"version":"3.1.0"`) && !strings.Contains(recipeBody, `"version":"3.0.0"`)) || !strings.Contains(recipeBody, `"mode":"grid"`) {
 		t.Fatalf("unexpected recipe payload: %s", recipeBody)
 	}
 
@@ -1222,7 +1222,7 @@ func TestJdSingleModeConcurrentShotsRetryAndSem(t *testing.T) {
 }
 
 func TestCompileJdMultiviewPromptFromTemplateAndDriftRefresh(t *testing.T) {
-	tplBytes, err := os.ReadFile(filepath.Join("..", "..", "data", "uploads", "skills", "wupin-duoshitu", "resources", "prompt_template_16x9.txt"))
+	tplBytes, err := os.ReadFile(filepath.Join("builtin_skills", "wupin-duoshitu", "resources", "prompt_template_16x9.txt"))
 	if err != nil {
 		t.Fatalf("read prompt_template_16x9.txt failed: %v", err)
 	}
@@ -1315,13 +1315,13 @@ func TestJdSeedCopySiblingDedupAndSixSkillsEmbed(t *testing.T) {
 		t.Fatalf("ListCenterSkills failed: %v", err)
 	}
 	wantCodes := map[string]string{
-		SkillCodeJdSmartImageFilter:          "2.3.0",
-		SkillCodeJdProductMultiview:          "2.5.0",
-		SkillCodeJdSeedCopywriting:           "2.8.0",
-		SkillCodeJdGraphicPromptOrchestrator: "4.2.0",
-		SkillCodeJdVideoPromptOrchestrator:   "1.1.0",
-		SkillCodeJdSeedAssetDistiller:        "7.3.0",
-		SkillCodePhotographerComposition:     "2.2.0",
+		SkillCodeJdSmartImageFilter:          "2.3.1",
+		SkillCodeJdProductMultiview:          "2.5.1",
+		SkillCodeJdSeedCopywriting:           "2.8.1",
+		SkillCodeJdGraphicPromptOrchestrator: "4.2.1",
+		SkillCodeJdVideoPromptOrchestrator:   "1.1.1",
+		SkillCodeJdSeedAssetDistiller:        "8.0.0",
+		SkillCodePhotographerComposition:     "2.2.1",
 	}
 	gotCodes := map[string]string{}
 	for _, sk := range skills {
@@ -1511,7 +1511,7 @@ func TestJdGridModeAutoPromotes2KModelTo4K(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&chatBody)
 			bodyStr := fmt.Sprint(chatBody)
 			contentJSON := `{"title":"城市街角风衣上身，早晚通勤真挡风","alt_titles":["降温街头穿这件黑壳外套很利落"],"body_text":"　　初冬早晚温差明显，出门随手抓这件纯黑防风外套遮风不沉闷，日常通勤走路带风也觉得安稳。\\n　　高领立领贴合颈部不易灌风，面料挺括有型不容易软塌，黑色外层耐脏也顺眼。\\n　　175厘米68公斤选L码里面搭厚卫衣刚刚好，日常活动舒展自在。","overlay_headline":"通勤防风黑壳","overlay_tags":["防风利落"]}`
-			if strings.Contains(bodyStr, "Slot 2") || strings.Contains(bodyStr, "第 2 槽位") {
+			if strings.Contains(bodyStr, "【创作方向（Slot 2）】") || strings.Contains(bodyStr, "第 2 槽位") {
 				contentJSON = `{"title":"周末逛街抓黑外套，耐脏好搭真顺手","alt_titles":["午后日光散步，黑立领外壳很显精神"],"body_text":"　　午后日光刚好出门逛街散步，身上这件纯黑防风夹克配浅灰裤子看着格外利落清爽。\\n　　袖口剪裁合身不邋遢，立领门襟线条干净顺畅，随手揣钥匙和手机进前袋正合用。\\n　　175厘米68公斤选L码合身舒服，最近出门基本优先挑这一件来配。","overlay_headline":"周末街拍黑夹克","overlay_tags":["利落版型","日常耐穿"]}`
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -1739,7 +1739,7 @@ func TestJdMultiviewV24AuditFixes(t *testing.T) {
 		}
 
 		fm := parseSkillMarkdown(jdProductMultiviewSkillMarkdown)
-		if fm.Version != "2.5.0" || fm.Name != "商品多视图生成" || len(fm.PipPackages) != 1 || fm.PipPackages[0] != "pillow" {
+		if fm.Version != "2.5.1" || fm.Name != "商品多视图生成" || len(fm.PipPackages) != 1 || fm.PipPackages[0] != "pillow" {
 			t.Fatalf("wupin-duoshitu SKILL.md 元数据解析异常: %+v", fm)
 		}
 

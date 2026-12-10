@@ -80,6 +80,13 @@ func reuseSeedanceCachedURI(ctx context.Context, scope seedanceAssetScope, asset
 }
 
 func resolveVideoStorageConfig(runtime config.Config, r *http.Request, payload map[string]json.RawMessage) *storage.ObjectConfig {
+	var ctx context.Context
+	if r != nil {
+		ctx = r.Context()
+	}
+	if !allowCustomStorageConfig(ctx, runtime, r) {
+		return storage.ResolveObjectConfig(runtime, nil)
+	}
 	if r != nil {
 		if cfg := storage.ResolveObjectConfig(runtime, storageConfigHeader(r)); cfg != nil {
 			return cfg

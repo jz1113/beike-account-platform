@@ -18,6 +18,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import React, { useMemo, useRef, useState } from 'react';
+import { toSafeHttpUrl } from '@/utils/safeUrl';
 
 const { Text } = Typography;
 
@@ -228,24 +229,31 @@ const JdWorkOrderModal: React.FC<JdWorkOrderModalProps> = ({
       title: 'SKU / 商品',
       key: 'sku',
       width: 200,
-      render: (_, r) => (
-        <div>
-          {r.skuId ? (
-            <Text code>{r.skuId}</Text>
-          ) : (
-            <Text type="secondary">-</Text>
-          )}
-          <div style={{ fontSize: 12 }}>
-            {r.productUrl ? (
-              <a href={r.productUrl} target="_blank" rel="noreferrer">
-                {r.productName || '商品链接'}
-              </a>
+      render: (_, r) => {
+        const safeProductUrl = toSafeHttpUrl(r.productUrl);
+        return (
+          <div>
+            {r.skuId ? (
+              <Text code>{r.skuId}</Text>
             ) : (
-              <Text type="secondary">{r.productName || '-'}</Text>
+              <Text type="secondary">-</Text>
             )}
+            <div style={{ fontSize: 12 }}>
+              {safeProductUrl ? (
+                <a
+                  href={safeProductUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {r.productName || '商品链接'}
+                </a>
+              ) : (
+                <Text type="secondary">{r.productName || '-'}</Text>
+              )}
+            </div>
           </div>
-        </div>
-      ),
+        );
+      },
     },
     {
       title: '派发对象',

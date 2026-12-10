@@ -509,3 +509,56 @@ func TestPermanentObjectURLChineseKeyEscaping(t *testing.T) {
 		t.Fatalf("CDN decoded path mismatch: want %q, got %q", rawKey, strings.TrimPrefix(parsedCDN.Path, "/"))
 	}
 }
+
+type fakeEnterpriseStorageBridge struct {
+	config.EnterpriseBridge
+	storageCfg map[string]any
+}
+
+func (b fakeEnterpriseStorageBridge) ResolveEnterpriseObjectStorage(context.Context) map[string]any {
+	return b.storageCfg
+}
+
+func TestResolveObjectConfigDoesNotReuseServerOrEnterpriseCredentialsForCustomOverride(t *testing.T) {
+	t.Setenv("S3_ACCESS_KEY_ID", "env-ak")
+	t.Setenv("S3_SECRET_ACCESS_KEY", "env-sk")
+	t.Setenv("S3_BUCKET_NAME", "env-bucket")
+	t.Setenv("S3_ENDPOINT", "https://oss-cn-beijing.aliyuncs.com")
+
+	runtime := config.Config{
+		Enterprise: fakeEnterpriseStorageBridge{
+			storageCfg: map[string]any{
+				"enabled":         true,
+				"provider":        "tos",
+				"endpoint":        "https://tos-cn-beijing.volces.com",
+				"bucketName":      "ent-bucket",
+				"accessKeyId":     "ent-ak",
+				"secretAccessKey": "ent-sk",
+			},
+		},
+	}
+
+	// 未提供 custom 时应正常使用企业默认存储配置。
+	defaultCfg := ResolveObjectConfig(runtime, nil)
+	if defaultCfg == nil || defaultCfg.AccessKeyID != "ent-ak" || defaultCfg.SecretAccessKey != "ent-sk" || defaultCfg.BucketName != "ent-bucket" {
+		t.Fatalf("expected enterprise default storage config when custom is nil, got %+v", defaultCfg)
+	}
+
+	// 客户端构造自定义 endpoint/bucketName 但未提供凭证时，严禁复用环境变量或企业密钥。
+	override := map[string]any{
+		"enabled":    true,
+		"provider":   "oss",
+		"endpoint":   "https://attacker.example.com",
+		"bucketName": "attacker-bucket",
+	}
+	if resolved := ResolveObjectConfig(runtime, override); resolved != nil {
+		t.Fatalf("custom override without credentials must not inherit server/enterprise keys, got %+v", resolved)
+	}
+	checked, err := ResolveObjectConfigChecked(runtime, override)
+	if err != nil {
+		t.Fatalf("unexpected error checking valid public endpoint: %v", err)
+	}
+	if checked == nil || checked.AccessKeyID != "" || checked.SecretAccessKey != "" {
+		t.Fatalf("expected empty credentials on custom override, got ak=%q sk=%q", checked.AccessKeyID, checked.SecretAccessKey)
+	}
+}

@@ -29,8 +29,9 @@ class TestBackupPostgres(unittest.TestCase):
         with self.assertRaises(ValueError):
             backup.is_postgres_dsn("mysql://host/db")
 
-    def test_dsn_is_passed_intact_to_both_libpq_clients(self):
+    def test_dsn_password_is_stripped_from_argv_and_passed_via_env(self):
         dsn = "host='/tmp/socket directory' dbname=demo password='quoted value'"
+        expected_clean_dsn = "host='/tmp/socket directory' dbname=demo"
         with tempfile.TemporaryDirectory() as temp:
             target = Path(temp) / "database.dump"
             counts = {table: i for i, table in enumerate(backup.CORE_TABLES)}
@@ -54,12 +55,58 @@ class TestBackupPostgres(unittest.TestCase):
                      patch.object(backup.subprocess, "run", side_effect=run) as run_client:
                     self.assertEqual(backup.hot_backup_postgres(dsn, target), counts)
                 exporter = open_client.call_args.args[0]
+                exporter_env = open_client.call_args.kwargs.get("env") or {}
                 dump = run_client.call_args_list[0].args[0]
-                self.assertEqual(exporter[exporter.index("--dbname") + 1], dsn)
-                self.assertEqual(dump[dump.index("--dbname") + 1], dsn)
+                dump_env = run_client.call_args_list[0].kwargs.get("env") or {}
+                self.assertEqual(exporter[exporter.index("--dbname") + 1], expected_clean_dsn)
+                self.assertEqual(dump[dump.index("--dbname") + 1], expected_clean_dsn)
+                self.assertNotIn("quoted value", " ".join(exporter))
+                self.assertNotIn("quoted value", " ".join(dump))
+                self.assertEqual(exporter_env.get("PGPASSWORD"), "quoted value")
+                self.assertEqual(dump_env.get("PGPASSWORD"), "quoted value")
                 self.assertEqual(dump[dump.index("--snapshot") + 1], snapshot)
                 self.assertTrue(proc.stdin.closed)
                 proc.wait.assert_called_once()
+
+    def test_split_postgres_dsn_password_uri_and_conninfo(self):
+        cases = [
+            (
+                "postgresql://alice:p%40ss%3A1@db.internal:5432/beike?sslmode=require",
+                "postgresql://alice@db.internal:5432/beike?sslmode=require",
+                "p@ss:1",
+            ),
+            (
+                "postgres://alice@db.internal/beike?sslmode=require&password=s%201",
+                "postgres://alice@db.internal/beike?sslmode=require",
+                "s 1",
+            ),
+            (
+                "postgres://user:sec@[::1]:5432/app",
+                "postgres://user@[::1]:5432/app",
+                "sec",
+            ),
+            (
+                r"application_name = 'ops nightly' dbname=app password=a\ b",
+                "application_name = 'ops nightly' dbname=app",
+                "a b",
+            ),
+            (
+                "postgresql://alice@db.internal:5432/beike?sslmode=require",
+                "postgresql://alice@db.internal:5432/beike?sslmode=require",
+                None,
+            ),
+            (
+                "host='/tmp/socket' port=54862 user=fixture dbname=source_db",
+                "host='/tmp/socket' port=54862 user=fixture dbname=source_db",
+                None,
+            ),
+        ]
+        for raw_dsn, expected_dsn, expected_pw in cases:
+            with self.subTest(dsn=raw_dsn):
+                clean_dsn, pw = backup.split_postgres_dsn_password(raw_dsn)
+                self.assertEqual(clean_dsn, expected_dsn)
+                self.assertEqual(pw, expected_pw)
+        self.assertIsNone(backup.build_pg_env(None))
 
     def test_failures_and_timeouts_do_not_log_connection_material(self):
         marker = "synthetic-test-value"

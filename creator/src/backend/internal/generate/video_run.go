@@ -29,11 +29,15 @@ func submitVideoInput(ctx context.Context, cfg config.Config, header http.Header
 	if gateway.RawBool(payload, "preserve_prompt") {
 		_ = json.Unmarshal(payload["prompt"], &prompt)
 	}
+	var storageHeader map[string]any
+	if allowCustomStorageConfig(ctx, cfg, nil) {
+		storageHeader = storageConfigForHeaders(header)
+	}
 	command := videoSubmitCommand{
 		payload: payload, model: model, prompt: prompt, key: key, workspace: httpx.WorkspaceIn(ctx),
 		routing:       rawRouteForHeaders(ctx, header, "video", model, payload),
 		identity:      videoIdentityForHeaders(header),
-		storageHeader: storageConfigForHeaders(header),
+		storageHeader: storageHeader,
 	}
 	return runVideoSubmission(ctx, cfg, command)
 }
@@ -194,9 +198,14 @@ func (f *videoSubmitFlow) prepareReferences(ctx context.Context) (*gateway.Video
 	if adapted.Family == "sandai" {
 		return nil, f.prepareSandReferences(ctx)
 	}
-	storageConfig := storage.ResolveObjectConfig(cfg, f.storageHeader)
-	if storageConfig == nil {
-		storageConfig = videoPayloadStorageConfig(cfg, payload)
+	var storageConfig *storage.ObjectConfig
+	if allowCustomStorageConfig(ctx, cfg, nil) {
+		storageConfig = storage.ResolveObjectConfig(cfg, f.storageHeader)
+		if storageConfig == nil {
+			storageConfig = videoPayloadStorageConfig(cfg, payload)
+		}
+	} else {
+		storageConfig = storage.ResolveObjectConfig(cfg, nil)
 	}
 	var form *gateway.VideoForm
 	preparedAudios, audioPreparation, prepareErr := prepareVideoAudioReferences(ctx, cfg.Root, model, gateway.RawStringList(payload["audios"]), workspace, cfg.Production(), storageConfig)
@@ -232,7 +241,7 @@ func (f *videoSubmitFlow) prepareReferences(ctx context.Context) (*gateway.Video
 			prepareErr = gateway.PrepareViduImageReferences(ctx, adapted.Payload, workspace, cfg.Production())
 		}
 	case "wan":
-		prepareErr = prepareWanMedia(ctx, cfg.Root, adapted.Payload, workspace, cfg.Production(), storageConfig)
+		prepareErr = prepareWanMediaForBase(ctx, cfg.Root, base, adapted.Payload, workspace, cfg.Production(), storageConfig)
 	case "seedance":
 		prepareErr = prepareSeedanceMedia(ctx, cfg.Root, base, apiKey, adapted.Payload, workspace, cfg.Production(), storageConfig, model)
 	case "kling":

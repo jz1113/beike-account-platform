@@ -618,9 +618,12 @@ func (s *Server) findJdPromptOrchestratorScriptPath(promptSkill *model.CenterSki
 			return ""
 		}
 	}
-	candidates := make([]string, 0, 5)
+	candidates := make([]string, 0, 6)
 	if s != nil && s.store != nil {
-		candidates = append(candidates, filepath.Join(s.store.DataDir(), "skills", SkillCodeJdGraphicPromptOrchestrator, "scripts", "prompt_orchestrator.py"))
+		candidates = append(candidates,
+			filepath.Join(s.store.DataDir(), "uploads", "skills", SkillCodeJdGraphicPromptOrchestrator, "scripts", "prompt_orchestrator.py"),
+			filepath.Join(s.store.DataDir(), "skills", SkillCodeJdGraphicPromptOrchestrator, "scripts", "prompt_orchestrator.py"),
+		)
 	}
 	if promptSkill == nil {
 		candidates = append(candidates,
@@ -634,10 +637,18 @@ func (s *Server) findJdPromptOrchestratorScriptPath(promptSkill *model.CenterSki
 			return p
 		}
 	}
-	// 若运行时尚未挂载技能文件，仅在未指定专属 Skill 时从内置 embed.FS 兜底释放到 DataDir
+	// 若运行时尚未挂载技能文件，仅在未指定专属 Skill 时从内置 embed.FS 兜底释放脚本及默认资产库到 DataDir
 	if promptSkill == nil && s != nil && s.store != nil {
 		if raw := mustReadEmbeddedSkillFile(SkillCodeJdGraphicPromptOrchestrator, "scripts/prompt_orchestrator.py"); raw != "" {
-			dst := filepath.Join(s.store.DataDir(), "skills", SkillCodeJdGraphicPromptOrchestrator, "scripts", "prompt_orchestrator.py")
+			baseDir := filepath.Join(s.store.DataDir(), "skills", SkillCodeJdGraphicPromptOrchestrator)
+			dst := filepath.Join(baseDir, "scripts", "prompt_orchestrator.py")
+			if defAssets := mustReadEmbeddedSkillFile(SkillCodeJdGraphicPromptOrchestrator, "resources/default_assets.json"); defAssets != "" {
+				defDst := filepath.Join(baseDir, "resources", "default_assets.json")
+				if _, sErr := os.Stat(defDst); sErr != nil {
+					_ = os.MkdirAll(filepath.Dir(defDst), 0o755)
+					_ = os.WriteFile(defDst, []byte(defAssets), 0o644)
+				}
+			}
 			if os.MkdirAll(filepath.Dir(dst), 0o755) == nil && os.WriteFile(dst, []byte(raw), 0o755) == nil {
 				return dst
 			}
@@ -732,7 +743,7 @@ func runJdPromptOrchestratorScript(ctx context.Context, scriptPath string, paylo
 	runCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(runCtx, "python3", scriptPath, "orchestrate", "--json-stdin")
+	cmd := exec.CommandContext(runCtx, "python3", "-B", scriptPath, "orchestrate", "--json-stdin")
 	cmd.Stdin = bytes.NewReader(rawIn)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -771,7 +782,7 @@ func runJdPromptRenderShotsScript(ctx context.Context, scriptPath string, payloa
 	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(runCtx, "python3", scriptPath, "render-shots", "--json-stdin")
+	cmd := exec.CommandContext(runCtx, "python3", "-B", scriptPath, "render-shots", "--json-stdin")
 	cmd.Stdin = bytes.NewReader(rawIn)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

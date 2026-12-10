@@ -21,7 +21,7 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { platformApi } from '@/services/manage/platform';
 import type {
   AiModelCatalogItem,
@@ -460,7 +460,7 @@ export const ProjectDedicatedTokensSummary: React.FC<{
   onProbeToken,
   onDeleteToken,
 }) => {
-  const [probingId, setProbingId] = useState<number | null>(null);
+  const [probingIds, setProbingIds] = useState<Set<number>>(() => new Set());
   const projectSites = useMemo(
     () => getProjectDedicatedSites(allSites, projectKey),
     [allSites, projectKey],
@@ -496,7 +496,7 @@ export const ProjectDedicatedTokensSummary: React.FC<{
     >
       {projectSites.length === 0 ? (
         <Text type="secondary" style={{ fontSize: 12 }}>
-          暂未配置项目专属令牌，当前各环节默认回退「渠道与密钥」中的全局渠道。点击下方模型旁的「配专属令牌」或右上角按钮即可直接添加。
+          暂未配置项目专属令牌，当前各环节默认回退「渠道与定价」中的全局渠道。点击下方模型旁的「配专属令牌」或右上角按钮即可直接添加。
         </Text>
       ) : (
         <Flex vertical gap={8}>
@@ -541,7 +541,9 @@ export const ProjectDedicatedTokensSummary: React.FC<{
                 <div>
                   <Text
                     type="secondary"
-                    ellipsis={{ tooltip: (site.supportedModels || []).join(', ') }}
+                    ellipsis={{
+                      tooltip: (site.supportedModels || []).join(', '),
+                    }}
                     style={{ fontSize: 11.5, display: 'block', maxWidth: 360 }}
                   >
                     绑定模型 ({site.supportedModels?.length || 0})：
@@ -554,14 +556,23 @@ export const ProjectDedicatedTokensSummary: React.FC<{
                   <Button
                     size="small"
                     icon={<ApiOutlined />}
-                    loading={probingId === site.id}
+                    loading={probingIds.has(site.id)}
                     disabled={disabled}
                     onClick={async () => {
-                      setProbingId(site.id);
+                      if (probingIds.has(site.id)) return;
+                      setProbingIds((prev) => {
+                        const next = new Set(prev);
+                        next.add(site.id);
+                        return next;
+                      });
                       try {
                         await onProbeToken(site);
                       } finally {
-                        setProbingId(null);
+                        setProbingIds((prev) => {
+                          const next = new Set(prev);
+                          next.delete(site.id);
+                          return next;
+                        });
                       }
                     }}
                   />
@@ -647,9 +658,20 @@ export const ProjectTokenModal: React.FC<{
 
   const isJdProject =
     target?.projectKey === 'jd_graphic' || target?.projectKey === 'jd_video';
+  const initializedTargetKeyRef = useRef<string | null>(null);
+  const targetKey = target
+    ? `${target.mode}:${target.projectKey}:${target.stageKey || ''}:${target.modelId || ''}:${target.site?.id ?? 'new'}`
+    : null;
 
   useEffect(() => {
-    if (!target) return;
+    if (!target || !targetKey) {
+      initializedTargetKeyRef.current = null;
+      return;
+    }
+    if (initializedTargetKeyRef.current === targetKey) {
+      return;
+    }
+    initializedTargetKeyRef.current = targetKey;
     if (target.mode === 'edit' && target.site) {
       const s = target.site;
       const matchedGlobal = globalSites.find(
@@ -694,7 +716,7 @@ export const ProjectTokenModal: React.FC<{
     setSelectedModels(preset.models);
     setApplySameFamilyStages(true);
     setShareAcrossJdProjects(isJdProject);
-  }, [target, globalSites, allModels, preset, isJdProject]);
+  }, [target, targetKey, globalSites, allModels, preset, isJdProject]);
 
   const modelSelectOptions = useMemo(() => {
     const map = new Map<string, string>();
@@ -747,7 +769,12 @@ export const ProjectTokenModal: React.FC<{
           new Set([...projectKeys, 'jd_graphic', 'jd_video']),
         );
       } else {
-        projectKeys = [target.projectKey];
+        const otherJdKey =
+          target.projectKey === 'jd_graphic' ? 'jd_video' : 'jd_graphic';
+        projectKeys = projectKeys.filter((k) => k !== otherJdKey);
+        if (!projectKeys.includes(target.projectKey)) {
+          projectKeys.push(target.projectKey);
+        }
       }
     }
 
@@ -788,7 +815,9 @@ export const ProjectTokenModal: React.FC<{
         family: preset.family,
       });
       message.success(
-        target.mode === 'edit' ? '专属令牌已更新并绑定' : '专属令牌已创建并绑定',
+        target.mode === 'edit'
+          ? '专属令牌已更新并绑定'
+          : '专属令牌已创建并绑定',
       );
       onClose();
     } catch (err) {

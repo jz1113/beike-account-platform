@@ -53,9 +53,9 @@ SSH=(
   -o ServerAliveCountMax=20
 )
 
-REMOTE_NAME=$("${SSH[@]}" "$HOST" latest)
-if ! [[ "$REMOTE_NAME" =~ ^20[0-9]{6}T[0-9]{6}Z$ ]]; then
-  echo "无法识别服务器返回的最新备份名: $REMOTE_NAME" >&2
+LATEST_NAME=$("${SSH[@]}" "$HOST" latest)
+if ! [[ "$LATEST_NAME" =~ ^20[0-9]{6}T[0-9]{6}Z$ ]]; then
+  echo "无法识别服务器返回的最新备份名: $LATEST_NAME" >&2
   exit 1
 fi
 
@@ -67,28 +67,29 @@ now_str() {
   date '+%Y-%m-%d %H:%M:%S'
 }
 
-if [ -d "$DEST/$REMOTE_NAME" ] && [ ! -L "$DEST/$REMOTE_NAME" ] && verify_snapshot "$DEST/$REMOTE_NAME" 2>/dev/null; then
-  verify_snapshot "$DEST/$REMOTE_NAME"
-  echo "[$(now_str)] 本地已是最新完整备份 ${REMOTE_NAME}，跳过重复下载"
+if [ -d "$DEST/$LATEST_NAME" ] && [ ! -L "$DEST/$LATEST_NAME" ] && verify_snapshot "$DEST/$LATEST_NAME" 2>/dev/null; then
+  verify_snapshot "$DEST/$LATEST_NAME"
+  echo "[$(now_str)] 本地已是最新完整备份 ${LATEST_NAME}，跳过重复下载"
 else
   stage=$(mktemp -d "$DEST/.pull-staging.XXXXXX")
   trap 'rm -rf -- "${stage:-}"' EXIT
-  "${SSH[@]}" "$HOST" | tar -C "$stage" -xf -
-  if [ ! -d "$stage/$REMOTE_NAME" ] || [ -L "$stage/$REMOTE_NAME" ]; then
-    echo "流式拉取结果缺少目标目录: $REMOTE_NAME" >&2
+  # 显式传入第一步获取的 LATEST_NAME，消除两次 SSH 之间新备份完成导致的名称漂移竞态
+  "${SSH[@]}" "$HOST" "$LATEST_NAME" | tar -C "$stage" -xf -
+  if [ ! -d "$stage/$LATEST_NAME" ] || [ -L "$stage/$LATEST_NAME" ]; then
+    echo "流式拉取结果缺少目标目录: $LATEST_NAME" >&2
     exit 1
   fi
-  verify_snapshot "$stage/$REMOTE_NAME"
-  if [ -e "$DEST/$REMOTE_NAME" ]; then
-    rm -rf -- "$DEST/$REMOTE_NAME"
+  verify_snapshot "$stage/$LATEST_NAME"
+  if [ -e "$DEST/$LATEST_NAME" ]; then
+    rm -rf -- "$DEST/$LATEST_NAME"
   fi
-  mv "$stage/$REMOTE_NAME" "$DEST/$REMOTE_NAME"
-  chmod -R go-rwx "$DEST/$REMOTE_NAME"
-  echo "[$(now_str)] 已完成流式拉取与 SHA-256 校验：${DEST}/${REMOTE_NAME}"
+  mv "$stage/$LATEST_NAME" "$DEST/$LATEST_NAME"
+  chmod -R go-rwx "$DEST/$LATEST_NAME"
+  echo "[$(now_str)] 已完成流式拉取与 SHA-256 校验：${DEST}/${LATEST_NAME}"
 fi
 
 # 确认最新完整备份落地后再清理旧备份
-removed=$(python3 - "$(dirname "$0")" "$DEST" "$REMOTE_NAME" "$KEEP" <<'PYTHON'
+removed=$(python3 - "$(dirname "$0")" "$DEST" "$LATEST_NAME" "$KEEP" <<'PYTHON'
 import pathlib
 import sys
 

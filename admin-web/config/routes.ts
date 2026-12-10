@@ -234,7 +234,7 @@ export default [
         hideInMenu: true,
       },
       {
-        name: '渠道与密钥',
+        name: '渠道与定价',
         path: '/ai/channels',
         component: './tech/ai',
       },
@@ -242,6 +242,7 @@ export default [
         name: '模型与定价',
         path: '/ai/models',
         component: './tech/ai',
+        hideInMenu: true,
       },
       {
         name: '项目AI配置',

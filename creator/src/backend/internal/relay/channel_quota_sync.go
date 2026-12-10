@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"beike.local/cloud/src/backend/internal/auth"
 	"beike.local/cloud/src/backend/internal/config"
+	"beike.local/cloud/src/backend/internal/gateway"
 	"beike.local/cloud/src/backend/internal/platform/network"
 	relaydomain "beike.local/cloud/src/backend/internal/relay/domain"
 )
@@ -137,6 +139,18 @@ func probeChannelBalance(ctx context.Context, store relayStore, cfg config.Confi
 	if mode == "none" || mode == "usage_only" {
 		return ChannelBalanceProbeOutcome{ModeUsed: mode}, errors.New("当前记账方式无需请求上游余额接口")
 	}
+	client = quotaHTTPClient(client)
+	if gateway.IsQianwenCreateBase(baseURL) {
+		if len(keys) == 0 {
+			return ChannelBalanceProbeOutcome{ModeUsed: "token_quota"}, errors.New("请先填写至少一把上游 API Key")
+		}
+		bal, _, err := gateway.ProbeQianwenCreateCredential(ctx, client, baseURL, keys[0])
+		if err != nil {
+			return ChannelBalanceProbeOutcome{ModeUsed: "token_quota"}, err
+		}
+		return qianwenCreateBalanceOutcome(bal), nil
+	}
+
 	resolvedMode := mode
 	if mode == "auto" {
 		if sysToken != "" {
@@ -146,9 +160,6 @@ func probeChannelBalance(ctx context.Context, store relayStore, cfg config.Confi
 		}
 	}
 
-	if client == nil {
-		client = &http.Client{Timeout: 12 * time.Second}
-	}
 	usdRate := store.effectiveChannelUsdRate(ctx, customFX)
 
 	if resolvedMode == "user_self" {
@@ -225,6 +236,30 @@ func syncChannelBalanceWithStore(ctx context.Context, store relayStore, cfg conf
 		return rec, ChannelBalanceProbeOutcome{ModeUsed: mode}, errors.New(msg)
 	}
 
+	client = quotaHTTPClient(client)
+	if gateway.IsQianwenCreateBase(baseURL) {
+		keys, keysErr := loadChannelKeys(cfg, channelID, baseURL, keysRef)
+		if keysErr != nil || len(keys) == 0 {
+			rec, m, err := store.recordBalanceSyncErr(ctx, cfg, channelID, "token_quota", "无法从独立凭据库读取渠道凭据")
+			return rec, ChannelBalanceProbeOutcome{ModeUsed: m}, err
+		}
+		siteRoot := channelSiteRoot(baseURL)
+		if cfg.Production() && !network.SafeURL(siteRoot) {
+			rec, m, rErr := store.recordBalanceSyncErr(ctx, cfg, channelID, "token_quota", "渠道地址未通过安全 URL 校验")
+			return rec, ChannelBalanceProbeOutcome{ModeUsed: m}, rErr
+		}
+		bal, _, probeErr := gateway.ProbeQianwenCreateCredential(ctx, client, baseURL, keys[0])
+		if probeErr != nil {
+			rec, m, rErr := store.recordBalanceSyncErr(ctx, cfg, channelID, "token_quota", probeErr.Error())
+			return rec, ChannelBalanceProbeOutcome{ModeUsed: m}, rErr
+		}
+		if saveErr := saveQianwenCreateBalance(ctx, store, channelID, bal); saveErr != nil {
+			return RelayChannelRecord{}, ChannelBalanceProbeOutcome{ModeUsed: "token_quota"}, saveErr
+		}
+		rec, err := store.channelByID(ctx, cfg, channelID)
+		return rec, qianwenCreateBalanceOutcome(bal), err
+	}
+
 	sysToken, tokenErr := auth.LoadChannelCredential(cfg, channelID, baseURL, auth.ChannelSystemToken, systemTokenRef)
 	keys, keysErr := loadChannelKeys(cfg, channelID, baseURL, keysRef)
 	if tokenErr != nil || keysErr != nil {
@@ -245,9 +280,6 @@ func syncChannelBalanceWithStore(ctx context.Context, store relayStore, cfg conf
 	if cfg.Production() && !network.SafeURL(siteRoot) {
 		rec, m, rErr := store.recordBalanceSyncErr(ctx, cfg, channelID, resolvedMode, "渠道地址未通过安全 URL 校验")
 		return rec, ChannelBalanceProbeOutcome{ModeUsed: m}, rErr
-	}
-	if client == nil {
-		client = &http.Client{Timeout: 12 * time.Second}
 	}
 
 	usdRate := store.effectiveChannelUsdRate(ctx, customFXRate)
@@ -352,4 +384,83 @@ func syncAllEnabledChannelBalances(ctx context.Context, store relayStore, cfg co
 		}
 	}
 	return results, synced, failed, skipped, nil
+}
+
+func quotaHTTPClient(client *http.Client) *http.Client {
+	if client == nil {
+		safe := network.SafeClient()
+		safe.Timeout = 12 * time.Second
+		client = safe
+	}
+	return gateway.AuthenticatedModelClient(client)
+}
+
+func validQianwenPointValue(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 && v <= 1e13
+}
+
+func formatQianwenPoints(v float64) string {
+	if !validQianwenPointValue(v) {
+		v = 0
+	}
+	rounded := math.Round(v*100) / 100
+	return strconv.FormatFloat(rounded, 'f', -1, 64)
+}
+
+func qianwenCreateBalanceNote(bal gateway.QianwenCreateBalance) string {
+	used := formatQianwenPoints(bal.UsedPoints)
+	if bal.AvailablePoints == nil {
+		return fmt.Sprintf("剩余 不限积分 · 已耗 %s 积分", used)
+	}
+	return fmt.Sprintf("剩余 %s 积分 · 已耗 %s 积分", formatQianwenPoints(*bal.AvailablePoints), used)
+}
+
+func qianwenCreateBalanceOutcome(bal gateway.QianwenCreateBalance) ChannelBalanceProbeOutcome {
+	usedPoints := bal.UsedPoints
+	if !validQianwenPointValue(usedPoints) {
+		usedPoints = 0
+	}
+	sanitized := gateway.QianwenCreateBalance{UsedPoints: usedPoints}
+	if bal.AvailablePoints != nil {
+		avail := *bal.AvailablePoints
+		if !validQianwenPointValue(avail) {
+			avail = 0
+		}
+		sanitized.AvailablePoints = &avail
+	}
+	note := qianwenCreateBalanceNote(sanitized)
+	usedCNYYuan := math.Round(sanitized.UsedPoints*10) / 100.0
+	if sanitized.AvailablePoints == nil {
+		return ChannelBalanceProbeOutcome{
+			ModeUsed:       "token_quota",
+			EndpointUsed:   gateway.QianwenCreateBalancePath,
+			UnlimitedToken: true,
+			UsedRaw:        sanitized.UsedPoints,
+			UsedCNYYuan:    usedCNYYuan,
+			Message:        note,
+		}
+	}
+	balCNYCents := int64(math.Round(*sanitized.AvailablePoints * 10.0))
+	return ChannelBalanceProbeOutcome{
+		ModeUsed:        "token_quota",
+		EndpointUsed:    gateway.QianwenCreateBalancePath,
+		UsedRaw:         sanitized.UsedPoints,
+		UsedCNYYuan:     usedCNYYuan,
+		BalanceRaw:      *sanitized.AvailablePoints,
+		BalanceCNYCents: balCNYCents,
+		Message:         fmt.Sprintf("%s（约 ¥%.2f）", note, float64(balCNYCents)/100.0),
+	}
+}
+
+func saveQianwenCreateBalance(ctx context.Context, store relayStore, channelID string, bal gateway.QianwenCreateBalance) error {
+	if !validQianwenPointValue(bal.UsedPoints) || (bal.AvailablePoints != nil && !validQianwenPointValue(*bal.AvailablePoints)) {
+		return errors.New("千问创作余额数值无效")
+	}
+	ts := nowTS()
+	note := "[INFO] " + qianwenCreateBalanceNote(bal)
+	if bal.AvailablePoints == nil {
+		return store.saveUnlimitedQuota(ctx, channelID, ts, note)
+	}
+	balCNYCents := int64(math.Round(*bal.AvailablePoints * 10.0))
+	return store.saveChannelQuota(ctx, channelID, ts, note, *bal.AvailablePoints, balCNYCents)
 }

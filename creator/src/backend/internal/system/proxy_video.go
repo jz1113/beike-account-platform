@@ -43,8 +43,39 @@ func ProxyVideo(cfg config.Config) http.Handler {
 			writeProxyText(w, status, message)
 			return
 		}
-		proxyRemoteMedia(w, r, target)
+		proxyRemoteMedia(cfg, w, r, target)
 	})
+}
+
+func proxyHTTPClient(cfg config.Config, base *http.Client) *http.Client {
+	if base == nil {
+		base = network.SafeClient()
+	}
+	client := *base
+	prior := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return errors.New("stopped after 3 redirects")
+		}
+		if req.URL == nil || req.URL.User != nil {
+			return errors.New("Host not allowed")
+		}
+		scheme := strings.ToLower(req.URL.Scheme)
+		if scheme != "http" && scheme != "https" {
+			return errors.New("Host not allowed")
+		}
+		if cfg.Production() && scheme != "https" {
+			return errors.New("HTTPS required in production")
+		}
+		if !proxyHostAllowed(cfg, req.URL.Hostname()) {
+			return errors.New("Host not allowed")
+		}
+		if prior != nil {
+			return prior(req, via)
+		}
+		return nil
+	}
+	return &client
 }
 
 func normalizeVideoProxyURL(cfg config.Config, raw string) (string, int, string) {
@@ -72,7 +103,7 @@ func normalizeVideoProxyURL(cfg config.Config, raw string) (string, int, string)
 
 // Both proxy URLs must preserve byte ranges: media metadata can live at the
 // end of the file, and browsers fetch it separately before showing a frame.
-func proxyRemoteMedia(w http.ResponseWriter, r *http.Request, target string) {
+func proxyRemoteMedia(cfg config.Config, w http.ResponseWriter, r *http.Request, target string) {
 	method := http.MethodGet
 	if r.Method == http.MethodHead {
 		method = http.MethodHead
@@ -89,7 +120,7 @@ func proxyRemoteMedia(w http.ResponseWriter, r *http.Request, target string) {
 	if value := r.Header.Get("If-Range"); value != "" {
 		request.Header.Set("If-Range", value)
 	}
-	response, err := network.SafeClient().Do(request)
+	response, err := proxyHTTPClient(cfg, network.MediaClient(r.Context())).Do(request)
 	if err != nil {
 		if response != nil {
 			response.Body.Close()

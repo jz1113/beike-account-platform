@@ -183,8 +183,16 @@ func decodeDataURL(raw string, idx, limit int) (config.ProjectDeliveryMediaItem,
 	}, nil
 }
 
+func deliveryRemoteURLAllowed(rawURL string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" {
+		return false
+	}
+	return network.SafeURL("https://" + parsed.Host)
+}
+
 func downloadRemoteMedia(ctx context.Context, cfg config.Config, rawURL string, idx, limit int) (config.ProjectDeliveryMediaItem, error) {
-	if cfg.Production() && !network.SafeURL(rawURL) {
+	if cfg.Production() && !deliveryRemoteURLAllowed(rawURL) {
 		return config.ProjectDeliveryMediaItem{}, errors.New("远程媒体地址未通过安全校验")
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, 45*time.Second)

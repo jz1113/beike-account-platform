@@ -34,10 +34,15 @@ import {
   type DirectoryRow,
   isSelfHostedChannel,
   RELAY_PRESETS,
+  type RelayPreset,
+  relayProbeSummary,
 } from './channelDirectory';
 import { type AiChannelPreset, matchesProviderHost } from './channelPresets';
-import { type RelayChannel, RelayChannelEditor } from './RelayChannelEditor';
-import { RelayModelSetup } from './RelayModelSetup';
+import {
+  type RelayChannel,
+  type RelayChannelBinding,
+  RelayChannelEditor,
+} from './RelayChannelEditor';
 import { useWanbangIntegration } from './WanbangIntegration';
 
 type Props = {
@@ -49,8 +54,15 @@ type Props = {
   probingSiteId: number | null;
   probingAll: boolean;
   onProbeSite(site: AiProviderSite): void;
-  onProbeAll(): void;
-  onOpenGpuLogs?: () => void;
+  onProbeAll(opts?: {
+    silent?: boolean;
+  }): Promise<{ okCount: number; errCount: number }>;
+  onRelayProbeResult?(result: {
+    siteName: string;
+    status: string;
+    message: string;
+    discoveredModels: string[];
+  }): void;
   onEdit(site: AiProviderSite): void;
   onCreate(preset?: AiChannelPreset): void;
   onToggle(site: AiProviderSite, enabled: boolean): Promise<void>;
@@ -108,11 +120,16 @@ export function AiChannelTable(props: Props) {
   const [search, setSearch] = useState('');
   const [state, setState] = useState<string>();
   const [category, setCategory] = useState<DirectoryRow['category']>();
-  const [editing, setEditing] = useState<RelayChannel>();
-  const [modelSetup, setModelSetup] = useState<{
-    preset: (typeof RELAY_PRESETS)[number];
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(30);
+  const [relayModal, setRelayModal] = useState<{
     channel?: RelayChannel;
+    preset?: RelayPreset;
   }>();
+  const [syncingBalanceId, setSyncingBalanceId] = useState<string>();
+  const [probingRelayId, setProbingRelayId] = useState<string | null>(null);
+  const [probingRelayAll, setProbingRelayAll] = useState(false);
+  const [changingRelayId, setChangingRelayId] = useState<string>();
   const [changingId, setChangingId] = useState<number>();
   const rows = useMemo(
     () =>
@@ -158,6 +175,181 @@ export function AiChannelTable(props: Props) {
     );
   });
   const refreshRelay = () => void relay.refetch();
+  const nativeRelays = useMemo(
+    () =>
+      (relay.data?.channels || []).filter(
+        (channel) => !channel.id.startsWith('ent_site_'),
+      ),
+    [relay.data],
+  );
+  const hasProbeableSite = useMemo(
+    () =>
+      props.sites.some(
+        (s) =>
+          s.scopeType !== 'project' &&
+          s.enabled &&
+          (s.hasApiKey || isSelfHostedChannel(s.baseUrl, s.protocolMode)),
+      ),
+    [props.sites],
+  );
+  const hasProbeableRelay = nativeRelays.some(
+    (ch) =>
+      ch.status !== 'disabled' &&
+      ch.protocol !== 'fal' &&
+      (ch.keyCount > 0 || isSelfHostedChannel(ch.baseUrl, ch.protocol)) &&
+      (ch.bindings || []).some((b) => b.enabled),
+  );
+  const syncRelayBalance = async (channel: RelayChannel) => {
+    if (syncingBalanceId) return;
+    setSyncingBalanceId(channel.id);
+    try {
+      const res = await requestCreatorAdminJson<{
+        message?: string;
+        probe?: { message?: string };
+      }>(`/api/admin/channels/${encodeURIComponent(channel.id)}/sync-balance`, {
+        method: 'POST',
+      });
+      refreshRelay();
+      message.success(res.probe?.message || res.message || '余额已同步');
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '同步余额失败');
+    } finally {
+      setSyncingBalanceId(undefined);
+    }
+  };
+  const probeRelayChannel = async (channel: RelayChannel) => {
+    if (probingRelayId) return;
+    if (channel.protocol === 'fal') {
+      message.info(
+        'Fal 公开目录不支持自动探活，请点击「编辑」在模型列表确认后手动启用',
+      );
+      return;
+    }
+    const enabledBindings = (channel.bindings || []).filter((b) => b.enabled);
+    if (enabledBindings.length === 0) {
+      message.info('该渠道尚未指定启用模型，请先点击「编辑」选择白名单模型');
+      return;
+    }
+    setProbingRelayId(channel.id);
+    try {
+      const res = await requestCreatorAdminJson<{
+        checked: number;
+        passed: number;
+        results?: RelayChannelBinding[];
+      }>(`/api/admin/channels/${encodeURIComponent(channel.id)}/verify-all`, {
+        method: 'POST',
+      });
+      if (
+        channel.baseUrl.toLowerCase().includes('open-api-create.qianwen.com')
+      ) {
+        await requestCreatorAdminJson(
+          `/api/admin/channels/${encodeURIComponent(channel.id)}/sync-balance`,
+          { method: 'POST' },
+        ).catch(() => null);
+      }
+      refreshRelay();
+      const results = res.results || [];
+      const passedModels = results
+        .filter((b) => ['passed', 'bypassed'].includes(b.verifiedStatus))
+        .map((b) => b.upstreamModelId);
+      const firstErr = results
+        .map((b) => b.lastProbeError?.trim())
+        .filter(Boolean)[0];
+      const probeStatus =
+        res.checked > 0 && res.passed === res.checked
+          ? 'ok'
+          : res.passed > 0
+            ? 'warn'
+            : 'error';
+      const detail =
+        probeStatus === 'ok'
+          ? `全部 ${res.passed}/${res.checked} 个指定模型探测连通正常`
+          : firstErr ||
+            `已探测 ${res.checked} 个模型，通过 ${res.passed} 个，请核对凭据或模型权限`;
+      if (props.onRelayProbeResult) {
+        props.onRelayProbeResult({
+          siteName: channel.name,
+          status: probeStatus,
+          message: detail,
+          discoveredModels: passedModels,
+        });
+      } else if (probeStatus === 'ok') {
+        message.success(detail);
+      } else {
+        message.warning(detail);
+      }
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '探测失败');
+    } finally {
+      setProbingRelayId(null);
+    }
+  };
+  const removeRelayChannel = async (channel: RelayChannel) => {
+    try {
+      await requestCreatorAdminJson(
+        `/api/admin/channels/${encodeURIComponent(channel.id)}`,
+        { method: 'DELETE' },
+      );
+      refreshRelay();
+      message.success('渠道已删除');
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '删除失败');
+    }
+  };
+  const probeAllGateways = async () => {
+    if (props.probingAll || probingRelayAll) return;
+    const relayTargets = nativeRelays.filter(
+      (ch) =>
+        ch.status !== 'disabled' &&
+        ch.protocol !== 'fal' &&
+        (ch.keyCount > 0 || isSelfHostedChannel(ch.baseUrl, ch.protocol)) &&
+        (ch.bindings || []).some((b) => b.enabled),
+    );
+    if (!hasProbeableSite && relayTargets.length === 0) {
+      message.info('暂无已启用且配置密钥或免密自建的渠道可供探测');
+      return;
+    }
+    if (relayTargets.length > 0) {
+      setProbingRelayAll(true);
+    }
+    try {
+      const [siteSummary, relayResults] = await Promise.all([
+        hasProbeableSite
+          ? props.onProbeAll({ silent: true })
+          : Promise.resolve({ okCount: 0, errCount: 0 }),
+        relayTargets.length > 0
+          ? Promise.allSettled(
+              relayTargets.map((ch) =>
+                requestCreatorAdminJson<{ checked: number; passed: number }>(
+                  `/api/admin/channels/${encodeURIComponent(ch.id)}/verify-all`,
+                  { method: 'POST' },
+                ),
+              ),
+            )
+          : Promise.resolve([]),
+      ]);
+      if (relayTargets.length > 0) {
+        refreshRelay();
+      }
+      const relayOk = relayResults.filter(
+        (r) =>
+          r.status === 'fulfilled' &&
+          r.value.checked > 0 &&
+          r.value.passed === r.value.checked,
+      ).length;
+      const relayErr = relayResults.length - relayOk;
+      const totalOk = siteSummary.okCount + relayOk;
+      const totalErr = siteSummary.errCount + relayErr;
+      if (totalErr === 0) {
+        message.success(`全部 ${totalOk} 个渠道连通正常`);
+      } else {
+        message.warning(`探测完成：正常 ${totalOk} 个，异常 ${totalErr} 个`);
+      }
+    } finally {
+      setProbingRelayAll(false);
+    }
+  };
+  const safePage = Math.min(page, Math.max(1, Math.ceil(visible.length / pageSize)));
   return (
     <Flex vertical gap={14} style={{ minWidth: 0 }}>
       {(props.sitesError || relay.isError) && (
@@ -189,7 +381,10 @@ export function AiChannelTable(props: Props) {
             placeholder="搜索渠道、网址或模型"
             aria-label="搜索渠道"
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            onChange={(event) => {
+              setSearch(event.target.value);
+              setPage(1);
+            }}
             style={{ width: 215 }}
           />
           <Select
@@ -197,7 +392,10 @@ export function AiChannelTable(props: Props) {
             aria-label="渠道类型"
             placeholder="全部类型"
             value={category}
-            onChange={setCategory}
+            onChange={(val) => {
+              setCategory(val);
+              setPage(1);
+            }}
             options={CHANNEL_CATEGORIES.map((value) => ({
               value,
               label: value,
@@ -209,7 +407,10 @@ export function AiChannelTable(props: Props) {
             aria-label="接入状态"
             placeholder="全部状态"
             value={state}
-            onChange={setState}
+            onChange={(val) => {
+              setState(val);
+              setPage(1);
+            }}
             options={states.map((value) => ({ value, label: value }))}
             style={{ width: 125 }}
           />
@@ -217,22 +418,15 @@ export function AiChannelTable(props: Props) {
         <Space wrap size={8}>
           <Button
             icon={<ApiOutlined />}
-            loading={props.probingAll}
-            disabled={
-              !props.sites.some(
-                (s) =>
-                  s.enabled &&
-                  (s.hasApiKey ||
-                    isSelfHostedChannel(s.baseUrl, s.protocolMode)),
-              )
-            }
-            onClick={props.onProbeAll}
+            loading={props.probingAll || probingRelayAll}
+            disabled={!hasProbeableSite && !hasProbeableRelay}
+            onClick={() => void probeAllGateways()}
           >
             探测已启用网关
           </Button>
           <Button
             icon={<ApartmentOutlined />}
-            onClick={() => history.push('/ai/models')}
+            onClick={() => history.push('/ai/channels?view=models')}
           >
             按模型设优先渠道
           </Button>
@@ -257,8 +451,20 @@ export function AiChannelTable(props: Props) {
         loading={props.sitesLoading || relay.isLoading}
         dataSource={visible}
         pagination={
-          visible.length > 30
-            ? { defaultPageSize: 30, showSizeChanger: true }
+          visible.length > 30 || pageSize !== 30
+            ? {
+                current: safePage,
+                pageSize,
+                showSizeChanger: true,
+                onChange: (nextPage, nextSize) => {
+                  if (nextSize !== pageSize) {
+                    setPageSize(nextSize);
+                    setPage(1);
+                  } else {
+                    setPage(nextPage);
+                  }
+                },
+              }
             : false
         }
         scroll={{ x: 1080 }}
@@ -356,18 +562,33 @@ export function AiChannelTable(props: Props) {
                   </Typography.Text>
                 );
               }
-              if (item.kind === 'relay')
+              if (item.kind === 'relay') {
+                const enabledBindings = (item.channel.bindings || []).filter(
+                  (b) => b.enabled,
+                );
+                const weightVal =
+                  item.channel.priority || item.channel.weight || 100;
                 return (
                   <Space orientation="vertical" size={1}>
                     <Typography.Text style={{ fontSize: 13, fontWeight: 500 }}>
                       {protocols[item.channel.protocol] ||
                         item.channel.protocol}
                     </Typography.Text>
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      {item.channel.bindings?.length || 0} 个模型绑定
-                    </Typography.Text>
+                    <Tooltip
+                      title={enabledBindings
+                        .map((b) => b.upstreamModelId)
+                        .join('、')}
+                    >
+                      <Typography.Text
+                        type="secondary"
+                        style={{ fontSize: 12 }}
+                      >
+                        {enabledBindings.length} 个指定模型 · 权重 {weightVal}
+                      </Typography.Text>
+                    </Tooltip>
                   </Space>
                 );
+              }
               const site = item.site;
               return (
                 <Space orientation="vertical" size={1}>
@@ -395,9 +616,11 @@ export function AiChannelTable(props: Props) {
           },
           {
             title: '接入状态',
-            width: 155,
+            width: 195,
             render: (_, row) => {
               const { item } = row;
+              const relayMaskedKey =
+                item.kind === 'relay' ? item.channel.maskedKeys?.[0] : '';
               const keyInfo =
                 item.kind === 'site'
                   ? item.site.apiKeyMasked ||
@@ -405,10 +628,41 @@ export function AiChannelTable(props: Props) {
                       ? '可选密钥 / 免鉴权'
                       : '')
                   : item.kind === 'relay' && item.channel.keyCount
-                    ? `${item.channel.keyCount} 把密钥`
+                    ? relayMaskedKey
+                      ? item.channel.keyCount > 1
+                        ? `${relayMaskedKey} (+${item.channel.keyCount - 1})`
+                        : relayMaskedKey
+                      : `${item.channel.keyCount} 把密钥`
                     : '';
               const isMaskedKey =
-                item.kind === 'site' && Boolean(item.site.apiKeyMasked);
+                (item.kind === 'site' && Boolean(item.site.apiKeyMasked)) ||
+                (item.kind === 'relay' && Boolean(relayMaskedKey));
+              const relayChannel =
+                item.kind === 'relay' ? item.channel : undefined;
+              const cleanBalanceNote = relayChannel?.balanceSyncNote
+                ?.replace(/^\[INFO\]\s*/i, '')
+                .trim();
+              const hasPointsNote = Boolean(cleanBalanceNote?.includes('积分'));
+              const fallbackBalanceText =
+                !hasPointsNote &&
+                relayChannel?.balanceSyncAt &&
+                typeof relayChannel.balanceCnyCents === 'number'
+                  ? `余额 ¥${(relayChannel.balanceCnyCents / 100).toFixed(2)}`
+                  : '';
+              const balanceText = hasPointsNote
+                ? cleanBalanceNote
+                : fallbackBalanceText;
+              const balanceTooltip = [
+                typeof relayChannel?.balanceCnyCents === 'number' &&
+                hasPointsNote
+                  ? `折合约 ¥${(relayChannel.balanceCnyCents / 100).toFixed(2)}（¥1 = 10 积分）`
+                  : '',
+                relayChannel?.balanceSyncAt
+                  ? `同步于 ${dayjs(relayChannel.balanceSyncAt).format('MM-DD HH:mm')}`
+                  : '',
+              ]
+                .filter(Boolean)
+                .join(' · ');
               return (
                 <Space orientation="vertical" size={3}>
                   <Tag
@@ -424,18 +678,44 @@ export function AiChannelTable(props: Props) {
                     {row.state}
                   </Tag>
                   {keyInfo && (
-                    <Typography.Text
-                      type="secondary"
-                      style={{
-                        fontSize: 12,
-                        fontFamily: isMaskedKey
-                          ? 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
-                          : undefined,
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {keyInfo}
-                    </Typography.Text>
+                    <Space size={6} align="center">
+                      <Typography.Text
+                        type="secondary"
+                        style={{
+                          fontSize: 12,
+                          fontFamily: isMaskedKey
+                            ? 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
+                            : undefined,
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {keyInfo}
+                      </Typography.Text>
+                      {relayChannel && relayChannel.keyCount > 0 && (
+                        <Button
+                          type="link"
+                          size="small"
+                          style={{ padding: 0, height: 'auto', fontSize: 12 }}
+                          loading={syncingBalanceId === relayChannel.id}
+                          onClick={() => void syncRelayBalance(relayChannel)}
+                        >
+                          {balanceText ? '刷新余额' : '查余额'}
+                        </Button>
+                      )}
+                    </Space>
+                  )}
+                  {balanceText && (
+                    <Tooltip title={balanceTooltip || undefined}>
+                      <Typography.Text
+                        style={{
+                          fontSize: 12,
+                          color: '#1677ff',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {balanceText}
+                      </Typography.Text>
+                    </Tooltip>
                   )}
                   {item.kind === 'relay' && item.channel.hasSystemToken && (
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -450,6 +730,43 @@ export function AiChannelTable(props: Props) {
             title: '上次探测',
             width: 100,
             render: (_, { item }) => {
+              if (item.kind === 'relay') {
+                const probe = relayProbeSummary(item.channel);
+                if (!probe.status) {
+                  return (
+                    <Typography.Text type="secondary">待探测</Typography.Text>
+                  );
+                }
+                return (
+                  <Tooltip
+                    title={[
+                      probe.lastProbeAt
+                        ? dayjs(probe.lastProbeAt).format('YYYY-MM-DD HH:mm')
+                        : '',
+                      probe.message,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  >
+                    <Tag
+                      style={{ margin: 0 }}
+                      color={
+                        probe.status === 'ok'
+                          ? 'success'
+                          : probe.status === 'warn'
+                            ? 'warning'
+                            : 'error'
+                      }
+                    >
+                      {probe.status === 'ok'
+                        ? '正常'
+                        : probe.status === 'warn'
+                          ? '告警'
+                          : '异常'}
+                    </Tag>
+                  </Tooltip>
+                );
+              }
               if (item.kind !== 'site') {
                 return <Typography.Text type="secondary">—</Typography.Text>;
               }
@@ -516,7 +833,7 @@ export function AiChannelTable(props: Props) {
                 return (
                   <Button
                     size="small"
-                    onClick={() => setModelSetup({ preset: item.preset })}
+                    onClick={() => setRelayModal({ preset: item.preset })}
                   >
                     接入
                   </Button>
@@ -525,39 +842,98 @@ export function AiChannelTable(props: Props) {
                 const preset = RELAY_PRESETS.find((p) =>
                   matchesProviderHost(item.channel.baseUrl, p),
                 );
+                const keyOptional = isSelfHostedChannel(
+                  item.channel.baseUrl,
+                  item.channel.protocol,
+                );
                 return (
-                  <Space size={6} align="center">
+                  <Space size={6} align="center" wrap>
+                    <Switch
+                      size="small"
+                      checked={item.channel.status !== 'disabled'}
+                      loading={changingRelayId === item.channel.id}
+                      aria-label={`启用${item.channel.name}`}
+                      onChange={async (checked) => {
+                        setChangingRelayId(item.channel.id);
+                        try {
+                          const {
+                            name,
+                            protocol,
+                            billingCurrency,
+                            quotaPerUsd,
+                            customFxRate,
+                            costFactor,
+                            balanceQueryMode,
+                            upstreamUserId,
+                            priority,
+                            weight,
+                            baseUrl,
+                          } = item.channel;
+                          await requestCreatorAdminJson(
+                            `/api/admin/channels/${encodeURIComponent(item.channel.id)}`,
+                            {
+                              method: 'PUT',
+                              body: JSON.stringify({
+                                name,
+                                protocol,
+                                billingCurrency,
+                                quotaPerUsd,
+                                customFxRate,
+                                costFactor,
+                                balanceQueryMode,
+                                upstreamUserId,
+                                priority,
+                                weight,
+                                baseUrl,
+                                apiKeys: [],
+                                status: checked ? 'enabled' : 'disabled',
+                              }),
+                            },
+                          );
+                          refreshRelay();
+                          message.success(
+                            checked ? '渠道已启用' : '渠道已停用',
+                          );
+                        } catch (err) {
+                          message.error(
+                            err instanceof Error ? err.message : '切换失败',
+                          );
+                        } finally {
+                          setChangingRelayId(undefined);
+                        }
+                      }}
+                    />
                     <Button
                       size="small"
-                      onClick={() => setEditing(item.channel)}
+                      disabled={!item.channel.keyCount && !keyOptional}
+                      loading={probingRelayId === item.channel.id}
+                      onClick={() => void probeRelayChannel(item.channel)}
+                    >
+                      探测
+                    </Button>
+                    <Button
+                      size="small"
+                      onClick={() =>
+                        setRelayModal({ channel: item.channel, preset })
+                      }
                     >
                       编辑
                     </Button>
-                    {preset && (
+                    <Popconfirm
+                      title={`删除渠道「${item.channel.name}」？`}
+                      onConfirm={() => removeRelayChannel(item.channel)}
+                    >
                       <Button
                         size="small"
-                        onClick={() =>
-                          setModelSetup({ preset, channel: item.channel })
-                        }
-                      >
-                        模型绑定
-                      </Button>
-                    )}
+                        danger
+                        icon={<DeleteOutlined />}
+                        aria-label={`删除${item.channel.name}`}
+                      />
+                    </Popconfirm>
                   </Space>
                 );
               }
               const site = item.site;
-              const nativePreset = RELAY_PRESETS.find((p) =>
-                matchesProviderHost(site.baseUrl, p),
-              );
-              const canAddNative =
-                nativePreset &&
-                relay.isSuccess &&
-                !relay.data.channels.some(
-                  (ch) =>
-                    !ch.id.startsWith('ent_site_') &&
-                    matchesProviderHost(ch.baseUrl, nativePreset),
-                );
               return (
                 <Space size={6} align="center" wrap>
                   <Switch
@@ -584,26 +960,9 @@ export function AiChannelTable(props: Props) {
                   >
                     探测
                   </Button>
-                  {site.protocolMode === 'minimax_h3' &&
-                    props.onOpenGpuLogs && (
-                      <Button
-                        size="small"
-                        onClick={() => props.onOpenGpuLogs?.()}
-                      >
-                        调用记录
-                      </Button>
-                    )}
                   <Button size="small" onClick={() => props.onEdit(site)}>
                     编辑
                   </Button>
-                  {canAddNative && (
-                    <Button
-                      size="small"
-                      onClick={() => setModelSetup({ preset: nativePreset })}
-                    >
-                      接入创作算力
-                    </Button>
-                  )}
                   <Popconfirm
                     title={`删除渠道「${site.name}」？`}
                     onConfirm={async () => {
@@ -624,18 +983,16 @@ export function AiChannelTable(props: Props) {
           },
         ]}
       />
-      {editing && (
+      {relayModal && (
         <RelayChannelEditor
-          key={editing.id}
-          channel={editing}
-          close={() => setEditing(undefined)}
-          refresh={refreshRelay}
-        />
-      )}
-      {modelSetup && (
-        <RelayModelSetup
-          {...modelSetup}
-          onClose={() => setModelSetup(undefined)}
+          key={
+            relayModal.channel
+              ? `relay-${relayModal.channel.id}`
+              : `relay-preset-${relayModal.preset?.key || 'new'}`
+          }
+          channel={relayModal.channel}
+          preset={relayModal.preset}
+          close={() => setRelayModal(undefined)}
           refresh={refreshRelay}
         />
       )}

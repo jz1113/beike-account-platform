@@ -1203,6 +1203,9 @@ def download_image_bytes(item: dict[str, Any], secrets: list[str]) -> bytes:
         return base64.b64decode(b64)
     img_url = str(item.get("url") or "").strip()
     if img_url:
+        parsed_url = urllib.parse.urlparse(img_url)
+        if parsed_url.scheme.lower() not in ("http", "https") or not parsed_url.netloc:
+            raise RuntimeError(sanitize_text(f"拒绝下载非法协议的图像 URL: {img_url}", secrets))
         req = urllib.request.Request(img_url, headers={"User-Agent": "antigravity-wupin-duoshitu/1.0"})
         with urllib.request.urlopen(req, timeout=180) as resp:
             return resp.read()

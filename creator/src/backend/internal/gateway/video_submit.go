@@ -3,6 +3,7 @@ package gateway
 import (
 	"beike.local/cloud/src/backend/internal/common/str"
 	gatewaydomain "beike.local/cloud/src/backend/internal/gateway/domain"
+	"beike.local/cloud/src/backend/internal/platform/network"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -63,7 +64,7 @@ type SubmitCommand struct {
 func DispatchVideo(ctx context.Context, base, key string, request VideoRequest, command SubmitCommand) (SubmitResult, string) {
 	command.Endpoints = ExpandVideoURLs(base, request.Endpoints, "")
 	command.APIKey, command.Headers = key, request.Headers
-	command.Client = ModelHTTP(ctx)
+	command.Client = AuthenticatedModelClient(ModelHTTP(ctx))
 	command.ReadTaskID = func(data map[string]any) string { return ReadVideoTaskID(data, request.Family) }
 	command.RetryOnMissingInput = request.Family == "wan"
 	fal := request.Family == "fal-video" || request.Family == "fal-omni"
@@ -101,7 +102,7 @@ func matchingVideoQuery(base string, endpoints, queries []string, used string) s
 func SubmitVideo(ctx context.Context, command SubmitCommand) SubmitResult {
 	client := command.Client
 	if client == nil {
-		client = &http.Client{}
+		client = AuthenticatedModelClient(network.SafeClient())
 	}
 	result := SubmitResult{Outcome: Rejected, Error: "视频接口未提供可用提交端点"}
 	for _, endpoint := range command.Endpoints {

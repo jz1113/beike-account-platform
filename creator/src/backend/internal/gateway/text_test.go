@@ -169,7 +169,7 @@ func TestTextNativeAuthenticationAndPaths(t *testing.T) {
 			defer server.Close()
 			payload := textTestPayload(tc.model)
 			original, _ := json.Marshal(payload)
-			status, result, err := CompleteText(context.Background(), TextRequest{BaseURL: server.URL + tc.base, APIKey: "secret-test", Protocol: tc.protocol, Payload: payload})
+			status, result, err := CompleteText(context.Background(), TextRequest{BaseURL: server.URL + tc.base, APIKey: "secret-test", Protocol: tc.protocol, Client: server.Client(), Payload: payload})
 			if err != nil || status != 200 {
 				t.Fatalf("status=%d err=%v", status, err)
 			}
@@ -245,7 +245,7 @@ func TestAnthropicChatCompletionsBaseUsesMessages(t *testing.T) {
 		io.WriteString(w, `{"content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn"}`)
 	}))
 	defer server.Close()
-	status, result, err := CompleteText(context.Background(), TextRequest{BaseURL: server.URL + "/proxy/v1/chat/completions", APIKey: "secret-test", Protocol: "anthropic", Payload: textTestPayload("claude-5.5-haiku")})
+	status, result, err := CompleteText(context.Background(), TextRequest{BaseURL: server.URL + "/proxy/v1/chat/completions", APIKey: "secret-test", Protocol: "anthropic", Client: server.Client(), Payload: textTestPayload("claude-5.5-haiku")})
 	if err != nil || status != 200 || textTestMessage(result)["content"] != "hello" {
 		t.Fatalf("status=%d err=%v result=%v", status, err, result)
 	}
@@ -267,15 +267,15 @@ func TestTextErrorsNoFallbackAndRedirectAuthentication(t *testing.T) {
 		io.WriteString(w, `{"error":{"message":"secret-test rate limited"}}`)
 	}))
 	defer upstream.Close()
-	status, _, err := CompleteText(context.Background(), TextRequest{BaseURL: upstream.URL, APIKey: "secret-test", Payload: textTestPayload("gpt-test")})
+	status, _, err := CompleteText(context.Background(), TextRequest{BaseURL: upstream.URL, APIKey: "secret-test", Client: upstream.Client(), Payload: textTestPayload("gpt-test")})
 	if status != 429 || err == nil || strings.Contains(err.Error(), "secret-test") {
 		t.Fatalf("%d %v", status, err)
 	}
-	_, _, err = CompleteText(context.Background(), TextRequest{BaseURL: upstream.URL + "/redirect", APIKey: "secret-test", Payload: textTestPayload("claude-test")})
+	_, _, err = CompleteText(context.Background(), TextRequest{BaseURL: upstream.URL + "/redirect", APIKey: "secret-test", Client: upstream.Client(), Payload: textTestPayload("claude-test")})
 	if err == nil || visits != 0 {
 		t.Fatalf("redirect visits %d err %v", visits, err)
 	}
-	_, _, err = CompleteText(context.Background(), TextRequest{BaseURL: upstream.URL, Protocol: "invalid", Payload: textTestPayload("gpt-test")})
+	_, _, err = CompleteText(context.Background(), TextRequest{BaseURL: upstream.URL, Protocol: "invalid", Client: upstream.Client(), Payload: textTestPayload("gpt-test")})
 	if err == nil {
 		t.Fatal("unknown protocol accepted")
 	}
@@ -284,7 +284,7 @@ func TestTextErrorsNoFallbackAndRedirectAuthentication(t *testing.T) {
 func TestTextTimeoutAndInvalidResponses(t *testing.T) {
 	for _, body := range []string{`not JSON`, `{"error":{"message":"bad"}}`, `{"choices":[]}`, `{"choices":[{"message":{"tool_calls":[{"id":"c","function":{"name":"f","arguments":"{"}}]},"finish_reason":"tool_calls"}]}`} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
-		_, result, err := CompleteText(context.Background(), TextRequest{BaseURL: server.URL, Payload: textTestPayload("gpt-test")})
+		_, result, err := CompleteText(context.Background(), TextRequest{BaseURL: server.URL, Client: server.Client(), Payload: textTestPayload("gpt-test")})
 		server.Close()
 		if err == nil || result != nil {
 			t.Fatalf("unsafe invalid result=%v error=%v", result, err)
@@ -294,7 +294,7 @@ func TestTextTimeoutAndInvalidResponses(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
-	_, _, err := CompleteText(ctx, TextRequest{BaseURL: server.URL, Payload: textTestPayload("gpt-test")})
+	_, _, err := CompleteText(ctx, TextRequest{BaseURL: server.URL, Client: server.Client(), Payload: textTestPayload("gpt-test")})
 	if err == nil {
 		t.Fatal("missing timeout")
 	}
@@ -329,7 +329,7 @@ func TestTextInvalidOutputPreservesOnlyBillingReceipt(t *testing.T) {
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); _, _ = io.WriteString(w, tc.body) }))
 			defer server.Close()
-			req := TextRequest{BaseURL: server.URL, Protocol: tc.protocol, Payload: textTestPayload("test-model")}
+			req := TextRequest{BaseURL: server.URL, Protocol: tc.protocol, Client: server.Client(), Payload: textTestPayload("test-model")}
 			var body map[string]any
 			var err error
 			if tc.responses {
@@ -373,7 +373,7 @@ func TestTextClaudeJSONObjectCompatibility(t *testing.T) {
 			defer server.Close()
 			payload := textTestPayload("claude-5.5-haiku")
 			payload["response_format"] = map[string]any{"type": "json_object"}
-			_, result, err := CompleteText(context.Background(), TextRequest{BaseURL: server.URL, Payload: payload})
+			_, result, err := CompleteText(context.Background(), TextRequest{BaseURL: server.URL, Client: server.Client(), Payload: payload})
 			if (err == nil) != tc.valid {
 				t.Fatalf("result=%v err=%v", result, err)
 			}
@@ -401,7 +401,7 @@ func TestTextGeminiJSONSchemaResult(t *testing.T) {
 			defer server.Close()
 			payload := textTestPayload("gemini-4-argon")
 			payload["response_format"] = map[string]any{"type": "json_schema", "json_schema": map[string]any{"schema": map[string]any{"type": "object"}}}
-			_, _, err := CompleteText(context.Background(), TextRequest{BaseURL: server.URL, Payload: payload})
+			_, _, err := CompleteText(context.Background(), TextRequest{BaseURL: server.URL, Client: server.Client(), Payload: payload})
 			if (err == nil) != (answer != "not JSON") {
 				t.Fatal(err)
 			}
@@ -471,7 +471,7 @@ func TestGeminiReceivesInlineVideoWithoutTools(t *testing.T) {
 		fmt.Fprint(w, "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"视频分析完成\"}]},\"finishReason\":\"STOP\"}]}\n\n")
 	}))
 	defer server.Close()
-	_, reply, err := StreamText(context.Background(), TextRequest{BaseURL: server.URL, Protocol: "gemini", Payload: map[string]any{
+	_, reply, err := StreamText(context.Background(), TextRequest{BaseURL: server.URL, Protocol: "gemini", Client: server.Client(), Payload: map[string]any{
 		"model": "gemini-3.8-flash", "messages": []any{map[string]any{"role": "user", "content": []any{
 			map[string]any{"type": "text", "text": "分析视频"},
 			map[string]any{"type": "video_url", "video_url": map[string]any{"url": "data:video/mp4;base64," + data}},
@@ -496,7 +496,7 @@ func TestTextUpstreamKeepsNestedErrorReasonAndRedactsKey(t *testing.T) {
 		fmt.Fprint(w, `{"error":{"message":"Invalid functionResponse for secret-token","details":["secret-token",{"secret-token":"field"}],"code":"invalid_model"},"usage":{"total_tokens":7}}`)
 	}))
 	defer server.Close()
-	_, data, err := StreamText(context.Background(), TextRequest{BaseURL: server.URL, APIKey: "secret-token", Protocol: "gemini", Payload: map[string]any{"model": "gemini-3.8-flash", "messages": []any{map[string]any{"role": "user", "content": "你好"}}}}, nil)
+	_, data, err := StreamText(context.Background(), TextRequest{BaseURL: server.URL, APIKey: "secret-token", Protocol: "gemini", Client: server.Client(), Payload: map[string]any{"model": "gemini-3.8-flash", "messages": []any{map[string]any{"role": "user", "content": "你好"}}}}, nil)
 	diagnostic, _ := json.Marshal(data)
 	if strings.Contains(string(diagnostic), "secret-token") || textMap(data["error"])["code"] != "invalid_model" || textNumber(textMap(data["usage"])["total_tokens"]) != 7 {
 		t.Fatal("structured error must redact credentials and retain the upstream code and usage")
@@ -619,5 +619,24 @@ func TestOpenAITextPayloadRewritesMaxCompletionTokens(t *testing.T) {
 	})
 	if legacy["max_tokens"] != 128 || legacy["max_completion_tokens"] != nil {
 		t.Fatalf("expected legacy model to keep max_tokens, got %#v", legacy)
+	}
+}
+
+func TestAuthenticatedModelClientDefaultsToSafeClient(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("default AuthenticatedModelClient unexpectedly reached loopback server")
+	}))
+	defer server.Close()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := AuthenticatedModelClient(nil).Do(req)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if err == nil {
+		t.Fatal("expected AuthenticatedModelClient(nil) to block loopback address via SafeClient")
 	}
 }

@@ -33,7 +33,7 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { platformApi } from '@/services/manage/platform';
 import type {
   DailyReportChannelType,
@@ -116,10 +116,18 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
   const channelWatch =
     Form.useWatch('channelType', form) ?? config.channelType ?? 'wecom';
 
+  const lastConfigSignatureRef = useRef<string | null>(null);
+  const configSignature = `${bizLine}:${config.updatedAt ?? ''}`;
+
   useEffect(() => {
+    const versionChanged = lastConfigSignatureRef.current !== configSignature;
+    if (!versionChanged && form.isFieldsTouched()) {
+      return;
+    }
+    lastConfigSignatureRef.current = configSignature;
     form.setFieldsValue(config);
     setShowWebhook(false);
-  }, [config, form]);
+  }, [config, configSignature, form]);
 
   const {
     data: preview,
@@ -141,13 +149,16 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
     CHANNEL_OPTIONS[0];
 
   const handleSave = async (values: DailyReportConfig) => {
+    if (saving) return;
     setSaving(true);
     try {
-      await platformApi.saveDailyReportConfig(bizLine, {
+      const saved = await platformApi.saveDailyReportConfig(bizLine, {
         ...config,
         ...values,
         bizLine,
       });
+      lastConfigSignatureRef.current = `${bizLine}:${saved.updatedAt ?? ''}`;
+      form.setFieldsValue(saved);
       message.success(`「${meta.title}」每日日报配置已保存`);
       await Promise.all([
         onUpdated(),
@@ -155,12 +166,17 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
           queryKey: ['daily-report-preview', bizLine],
         }),
       ]);
+    } catch (err) {
+      message.error(
+        err instanceof Error ? err.message : '保存每日日报配置失败',
+      );
     } finally {
       setSaving(false);
     }
   };
 
   const handleSend = async (triggerType: 'test' | 'manual') => {
+    if (sendingMode !== null) return;
     const vals = form.getFieldsValue();
     const webhook = (vals.webhookUrl ?? config.webhookUrl ?? '').trim();
     if (!webhook) {
@@ -181,6 +197,10 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
           : `今日正式日报已推送至群机器人（${res.reportDate}）`,
       );
       await onUpdated();
+    } catch (err) {
+      message.error(
+        err instanceof Error ? err.message : '推送日报失败，请稍后重试',
+      );
     } finally {
       setSendingMode(null);
     }
@@ -430,8 +450,12 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
                             message.warning('当前地址为空');
                             return;
                           }
-                          await navigator.clipboard.writeText(val);
-                          message.success('Webhook 地址已复制');
+                          try {
+                            await navigator.clipboard.writeText(val);
+                            message.success('Webhook 地址已复制');
+                          } catch {
+                            message.warning('剪贴板受限，请手动选择复制');
+                          }
                         }}
                       />
                     </Tooltip>
@@ -545,8 +569,12 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
               icon={<CopyOutlined />}
               onClick={async () => {
                 if (!preview?.content) return;
-                await navigator.clipboard.writeText(preview.content);
-                message.success('已复制日报全文');
+                try {
+                  await navigator.clipboard.writeText(preview.content);
+                  message.success('已复制日报全文');
+                } catch {
+                  message.warning('剪贴板受限，请手动选择复制');
+                }
               }}
             >
               复制正文

@@ -64,3 +64,26 @@ it('冷启动使用当前 Cookie 查询账号，历史快照不能恢复上次�
     vi.unstubAllGlobals();
   }
 });
+
+it('does not reuse a stale pre-login inFlightFetch after setAuthSessionState updates the session', async () => {
+  let resolveColdStart!: (result: AuthSessionPayload) => void;
+  let resolvePostLogin!: (result: AuthSessionPayload) => void;
+  vi.mocked(fetchAuthMe)
+    .mockImplementationOnce(() => new Promise(resolve => { resolveColdStart = resolve; }))
+    .mockImplementationOnce(() => new Promise(resolve => { resolvePostLogin = resolve; }));
+
+  const coldStart = refreshAuthSession(true);
+  setAuthSessionState(session('logged-in-user'));
+
+  const postLogin = refreshAuthSession(true);
+  expect(postLogin).not.toBe(coldStart);
+
+  resolveColdStart(loggedOut);
+  await coldStart;
+  expect(getSignedInWorkspace()).toBe('logged-in-user');
+
+  resolvePostLogin(session('refreshed-user'));
+  const latest = await postLogin;
+  expect(latest.user?.workspaceId).toBe('refreshed-user');
+  expect(getSignedInWorkspace()).toBe('refreshed-user');
+});

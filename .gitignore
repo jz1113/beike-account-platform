@@ -75,6 +75,13 @@ admin-init-password.txt
 /backend/.env.*
 !/backend/.env.example
 !/creator/.env.example
+deploy/env.production
+*.pem
+*.key
+*.p12
+*.sqlite
+*.sqlite3
+*.dump
 
 # Python 启停和备份工具生成的字节码
 __pycache__/

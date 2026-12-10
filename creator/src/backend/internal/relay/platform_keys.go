@@ -107,8 +107,9 @@ type CreatePlatformKeyInput struct {
 
 // CreatePlatformKey 签发一把新专属 Key，并返回明文（仅本次可见）与折扣毛利核验提醒。
 func CreatePlatformKey(ctx context.Context, db *sql.DB, in CreatePlatformKeyInput) (PlatformKeyRecord, string, string, error) {
-	if in.Points <= 0 {
-		return PlatformKeyRecord{}, "", "", errors.New("签发积分额度必须大于 0")
+	microsTotal, err := pointsToPositiveMicros(in.Points, "签发积分额度必须大于 0 且不可溢出")
+	if err != nil {
+		return PlatformKeyRecord{}, "", "", err
 	}
 	if in.PaidCents < 0 {
 		return PlatformKeyRecord{}, "", "", errors.New("实收金额不能为负数")
@@ -139,7 +140,6 @@ func CreatePlatformKey(ctx context.Context, db *sql.DB, in CreatePlatformKeyInpu
 		return PlatformKeyRecord{}, "", "", err
 	}
 
-	microsTotal := int64(math.Round(in.Points * float64(relaydomain.MicrosPerPoint)))
 	ts := nowTS()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -197,13 +197,13 @@ func evaluateKeyDiscountWarning(ctx context.Context, db *sql.DB, totalMicros int
 
 // TopupPlatformKey 给已有 Key 追加积分和一笔实收金额（推荐的日常续费模式，不换 Key）。
 func TopupPlatformKey(ctx context.Context, db *sql.DB, keyID string, addPoints float64, addPaidCents int64, note string) (PlatformKeyRecord, string, error) {
-	if addPoints <= 0 {
-		return PlatformKeyRecord{}, "", errors.New("追加积分必须大于 0")
+	addMicros, err := pointsToPositiveMicros(addPoints, "追加积分必须大于 0 且不可溢出")
+	if err != nil {
+		return PlatformKeyRecord{}, "", err
 	}
 	if addPaidCents < 0 {
 		return PlatformKeyRecord{}, "", errors.New("追加实收金额不能为负数")
 	}
-	addMicros := int64(math.Round(addPoints * float64(relaydomain.MicrosPerPoint)))
 	ledgerID, err := auth.NewID("kdg")
 	if err != nil {
 		return PlatformKeyRecord{}, "", err
@@ -217,7 +217,8 @@ func TopupPlatformKey(ctx context.Context, db *sql.DB, keyID string, addPoints f
 	defer func() { _ = tx.Rollback() }()
 
 	var status, boundUserID string
-	err = tx.QueryRowContext(ctx, `SELECT "status", "boundUserId" FROM "PlatformKey" WHERE "id" = ?`, keyID).Scan(&status, &boundUserID)
+	var curTotal, curPurchased, curPaidCents int64
+	err = tx.QueryRowContext(ctx, `SELECT "status", "boundUserId", "microsTotal", "purchasedMicros", "paidCents" FROM "PlatformKey" WHERE "id" = ?`, keyID).Scan(&status, &boundUserID, &curTotal, &curPurchased, &curPaidCents)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PlatformKeyRecord{}, "", errors.New("未找到指定的专属 Key")
 	}
@@ -226,6 +227,9 @@ func TopupPlatformKey(ctx context.Context, db *sql.DB, keyID string, addPoints f
 	}
 	if status == "revoked" {
 		return PlatformKeyRecord{}, "", errors.New("已作废的 Key 不能追加积分")
+	}
+	if addMicros > math.MaxInt64-curTotal || addMicros > math.MaxInt64-curPurchased || addPaidCents > math.MaxInt64-curPaidCents {
+		return PlatformKeyRecord{}, "", errors.New("追加后总额超出允许上限")
 	}
 
 	if _, err := tx.ExecContext(ctx, `
@@ -281,11 +285,11 @@ func ReplaceAndMigrateKey(ctx context.Context, db *sql.DB, oldKeyID, note string
 	defer func() { _ = tx.Rollback() }()
 
 	var boundUserID, assignedEmail, status, expiresAt string
-	var microsTotal, microsUsed, microsReserved, paidCents int64
+	var microsTotal, microsUsed, microsReserved, paidCents, grantMicros, purchasedMicros int64
 	err = tx.QueryRowContext(ctx, `
-		SELECT "boundUserId", "assignedEmail", "microsTotal", "microsUsed", "microsReserved", "paidCents", "status", "expiresAt"
+		SELECT "boundUserId", "assignedEmail", "microsTotal", "microsUsed", "microsReserved", "paidCents", "grantMicros", "purchasedMicros", "status", "expiresAt"
 		FROM "PlatformKey" WHERE "id" = ?
-	`, oldKeyID).Scan(&boundUserID, &assignedEmail, &microsTotal, &microsUsed, &microsReserved, &paidCents, &status, &expiresAt)
+	`, oldKeyID).Scan(&boundUserID, &assignedEmail, &microsTotal, &microsUsed, &microsReserved, &paidCents, &grantMicros, &purchasedMicros, &status, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PlatformKeyRecord{}, "", 0, errors.New("未找到要作废换发的旧 Key")
 	}
@@ -303,26 +307,28 @@ func ReplaceAndMigrateKey(ctx context.Context, db *sql.DB, oldKeyID, note string
 	if available < 0 {
 		available = 0
 	}
-	// 按未消耗微积分占总微积分比例折算剩余待履约实收分值，确保持久对账零误差。
+	// 按未消耗微积分占总微积分比例折算剩余待履约实收分值及赠额/实购结构，确保持久对账零误差。
 	var migratedPaidCents int64
 	if microsTotal > 0 && paidCents > 0 && available > 0 {
 		migratedPaidCents = int64(math.Round(float64(paidCents) * (float64(available) / float64(microsTotal))))
 	}
+	migratedGrant, migratedPurchased := proportionalMigratedBalances(microsTotal, available, grantMicros, purchasedMicros)
 
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE "PlatformKey"
-		SET "status" = 'revoked', "microsTotal" = "microsUsed", "paidCents" = "paidCents" - ?, "updatedAt" = ?
+		SET "status" = 'revoked', "microsTotal" = "microsUsed", "paidCents" = "paidCents" - ?,
+		    "grantMicros" = MAX(0, "grantMicros" - ?), "purchasedMicros" = MAX(0, "purchasedMicros" - ?), "updatedAt" = ?
 		WHERE "id" = ?
-	`, migratedPaidCents, ts, oldKeyID); err != nil {
+	`, migratedPaidCents, migratedGrant, migratedPurchased, ts, oldKeyID); err != nil {
 		return PlatformKeyRecord{}, "", 0, err
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO "PlatformKey" (
 			"id", "keyHash", "keyPrefix", "boundUserId", "assignedEmail",
-			"microsTotal", "microsUsed", "microsReserved", "paidCents",
+			"microsTotal", "grantMicros", "purchasedMicros", "microsUsed", "microsReserved", "paidCents",
 			"note", "status", "expiresAt", "lastUsedAt", "createdAt", "updatedAt"
-		) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 'active', ?, '', ?, ?)
-	`, newKeyID, keyHash, prefix, boundUserID, assignedEmail, available, migratedPaidCents, strings.TrimSpace(note), expiresAt, ts, ts); err != nil {
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 'active', ?, '', ?, ?)
+	`, newKeyID, keyHash, prefix, boundUserID, assignedEmail, available, migratedGrant, migratedPurchased, migratedPaidCents, strings.TrimSpace(note), expiresAt, ts, ts); err != nil {
 		return PlatformKeyRecord{}, "", 0, err
 	}
 	if boundUserID != "" {

@@ -25,7 +25,7 @@ func modelFetchHandler(cfg config.Config) http.HandlerFunc {
 		if payload == nil {
 			payload = map[string]any{}
 		}
-		status, body := fetchModelCatalog(r.Context(), cfg, r, payload, network.SafeClient())
+		status, body := fetchModelCatalog(r.Context(), cfg, r, payload, originBoundCatalogClient(network.SafeClient()))
 		httpx.WriteJSON(w, status, body)
 	}
 }
@@ -36,6 +36,7 @@ func fetchModelCatalog(ctx context.Context, cfg config.Config, r *http.Request, 
 	_, independent := payload["apiKey"]
 	rawURL := firstTextValue(payload["baseUrl"])
 	ping, _ := payload["isPing"].(bool)
+	client = originBoundCatalogClient(client)
 	if ping {
 		if !validCatalogProbeBase(rawURL) || (provider == "deepseek" && !gateway.IsDeepSeekOfficialBase(rawURL)) {
 			return http.StatusBadRequest, map[string]any{"success": false, "models": []any{}, "error": "请填写当前渠道的有效 API 地址"}
@@ -43,7 +44,6 @@ func fetchModelCatalog(ctx context.Context, cfg config.Config, r *http.Request, 
 		if firstTextValue(payload["apiKey"]) == "" {
 			return http.StatusBadRequest, map[string]any{"success": false, "models": []any{}, "error": "请填写当前渠道的独立 API Key"}
 		}
-		client = originBoundCatalogClient(client)
 	}
 	if provider == "deepseek" {
 		return fetchDeepSeek(ctx, cfg.Root, client, firstTextValue(payload["apiKey"]))
@@ -61,7 +61,7 @@ func fetchModelCatalog(ctx context.Context, cfg config.Config, r *http.Request, 
 		}
 	}
 	target := gateway.NormalizeGatewayBaseURL(rawURL)
-	if openAI && !allowCustomBase(cfg) && !network.SafeHTTPSGateway(target) && !(payload["allowInsecureHttp"] == true && publicHTTPGateway(target)) {
+	if target != "" && !allowCustomBase(cfg) && !network.SafeHTTPSGateway(target) && !(payload["allowInsecureHttp"] == true && publicHTTPGateway(target)) {
 		return http.StatusBadRequest, map[string]any{"success": false, "models": []any{}, "error": "此部署仅允许 HTTPS 地址；如需使用公网 IPv4 的 HTTP 网关，请先在设置中勾选明文传输选项。内网地址和 HTTP 域名不受支持。"}
 	}
 	key := ""

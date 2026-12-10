@@ -159,8 +159,12 @@ export const PlatformDocDrawer: React.FC<PlatformDocDrawerProps> = ({
 
   const handleCopy = async () => {
     if (!docPreview?.markdown) return;
-    await navigator.clipboard.writeText(docPreview.markdown);
-    message.success('已复制完整 Markdown 对接文档到剪贴板');
+    try {
+      await navigator.clipboard.writeText(docPreview.markdown);
+      message.success('已复制完整 Markdown 对接文档到剪贴板');
+    } catch {
+      message.warning('剪贴板受限，请手动选择复制');
+    }
   };
 
   const handleDownload = async () => {

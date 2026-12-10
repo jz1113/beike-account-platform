@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"beike.local/cloud/src/backend/internal/common/str"
+	"beike.local/cloud/src/backend/internal/platform/network"
 	"context"
 	"errors"
 	"net/http"
@@ -18,9 +19,12 @@ func textRequestContext(ctx context.Context, timeout time.Duration) (context.Con
 
 // AuthenticatedModelClient keeps credentials and request data on the selected origin.
 func AuthenticatedModelClient(input *http.Client) *http.Client {
-	client := &http.Client{}
+	var client *http.Client
 	if input != nil {
-		*client = *input
+		copied := *input
+		client = &copied
+	} else {
+		client = network.SafeClient()
 	}
 	prior := client.CheckRedirect
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -36,6 +40,13 @@ func AuthenticatedModelClient(input *http.Client) *http.Client {
 		return nil
 	}
 	return client
+}
+
+func textHTTPClient(ctx context.Context, client *http.Client) *http.Client {
+	if client == nil {
+		client = ModelHTTP(ctx)
+	}
+	return AuthenticatedModelClient(client)
 }
 
 // TextRequestNotSent identifies local preparation errors before a model request reaches the HTTP client.

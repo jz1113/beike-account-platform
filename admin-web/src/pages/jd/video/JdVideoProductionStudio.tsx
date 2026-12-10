@@ -56,6 +56,7 @@ import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FilterTabs } from '@/components/FilterTabs';
 import { jdApi } from '@/services/manage/jd';
+import { toSafeHttpUrl } from '@/utils/safeUrl';
 import type {
   JdCollectJobStatus,
   JdFilterJobStatus,
@@ -1421,7 +1422,10 @@ const JdVideoProductionStudio: React.FC = () => {
                           r.collectStatus === 'success' ||
                           r.collectStatus === 'manual';
                         const jdHref =
-                          r.productUrl || `https://item.jd.com/${r.skuId}.html`;
+                          toSafeHttpUrl(r.productUrl) ||
+                          (r.skuId
+                            ? `https://item.jd.com/${encodeURIComponent(r.skuId)}.html`
+                            : null);
                         return (
                           <Space size={10} style={{ whiteSpace: 'nowrap' }}>
                             <a
@@ -1454,12 +1458,15 @@ const JdVideoProductionStudio: React.FC = () => {
                                     key: 'open_jd',
                                     icon: <LinkOutlined />,
                                     label: '打开京东商详',
-                                    onClick: () =>
+                                    disabled: !jdHref,
+                                    onClick: () => {
+                                      if (!jdHref) return;
                                       window.open(
                                         jdHref,
                                         '_blank',
                                         'noopener,noreferrer',
-                                      ),
+                                      );
+                                    },
                                   },
                                   {
                                     key: 'edit',

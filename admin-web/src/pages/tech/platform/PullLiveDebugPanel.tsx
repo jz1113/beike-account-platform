@@ -161,8 +161,12 @@ export const PullLiveDebugPanel: React.FC<PullLiveDebugPanelProps> = ({
   ]);
 
   const copyText = async (text: string, tip: string) => {
-    await navigator.clipboard.writeText(text);
-    message.success(tip);
+    try {
+      await navigator.clipboard.writeText(text);
+      message.success(tip);
+    } catch {
+      message.warning('剪贴板受限，请手动选择复制');
+    }
   };
 
   const runLiveRequest = async (tamperSign: boolean) => {

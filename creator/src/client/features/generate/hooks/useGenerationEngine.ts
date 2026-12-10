@@ -257,25 +257,30 @@ export function useGenerationEngine() {
   // 轮询进行中 Hub 任务
   useEffect(() => {
     if (!ongoingTasksKey) return;
-    let stopped = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const safeUpdate: TaskUpdater = (id, patch, opts) => {
+      if (!signal.aborted) updateGenerationTask(id, patch, opts);
+    };
 
     const schedule = async () => {
-      if (stopped) return;
+      if (signal.aborted) return;
       const tasks = getOngoingGenerationTasks().filter((t) => !homeSlowPollIdsRef.current.has(t.id));
       if (tasks.length > 0) {
-        await pollTasksOnce(tasks, updateGenerationTask, pollCountsRef.current, homeSlowPollIdsRef.current, {
+        await pollTasksOnce(tasks, safeUpdate, pollCountsRef.current, homeSlowPollIdsRef.current, {
           location: 'home',
           pollFailureCounts: pollFailureCountsRef.current,
+          signal,
         });
       }
-      if (stopped) return;
+      if (signal.aborted) return;
       timer = setTimeout(() => { void schedule(); }, pollIntervalFast);
     };
 
     void schedule();
     return () => {
-      stopped = true;
+      controller.abort();
       if (timer) clearTimeout(timer);
     };
   }, [ongoingTasksKey, updateGenerationTask, pollIntervalFast]);
@@ -283,30 +288,35 @@ export function useGenerationEngine() {
   // Hub 软超时任务：上一轮结束后再慢轮询
   useEffect(() => {
     if (!homeSlowPollTasksKey) return;
-    let stopped = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const safeUpdate: TaskUpdater = (id, patch, opts) => {
+      if (!signal.aborted) updateGenerationTask(id, patch, opts);
+    };
 
     const schedule = async () => {
-      if (stopped) return;
+      if (signal.aborted) return;
       const tasks = getOngoingGenerationTasks().filter(
         (t) => homeSlowPollIdsRef.current.has(t.id) || t.failReason === SLOW_POLL_HINT,
       );
       tasks.forEach((t) => homeSlowPollIdsRef.current.add(t.id));
       if (tasks.length > 0) {
-        await pollTasksOnce(tasks, updateGenerationTask, pollCountsRef.current, homeSlowPollIdsRef.current, {
+        await pollTasksOnce(tasks, safeUpdate, pollCountsRef.current, homeSlowPollIdsRef.current, {
           skipTimeout: true,
           skipCountIncrement: true,
           location: 'home-slow',
           pollFailureCounts: pollFailureCountsRef.current,
+          signal,
         });
       }
-      if (stopped) return;
+      if (signal.aborted) return;
       timer = setTimeout(() => { void schedule(); }, pollIntervalSlow);
     };
 
     void schedule();
     return () => {
-      stopped = true;
+      controller.abort();
       if (timer) clearTimeout(timer);
     };
   }, [homeSlowPollTasksKey, updateGenerationTask, pollIntervalSlow]);
@@ -314,8 +324,12 @@ export function useGenerationEngine() {
   // 加速 recovery：「渲染超时」失败任务探测
   useEffect(() => {
     if (!homeTimeoutFailureKey) return;
-    let stopped = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const safeUpdate: TaskUpdater = (id, patch, opts) => {
+      if (!signal.aborted) updateGenerationTask(id, patch, opts);
+    };
     const maxAttempts = FAILED_TASK_PROBE_MAX_ATTEMPTS.timeout;
     const isEligible = (t: (typeof generationTasks)[number]) =>
       canProbeFailedTask(t) &&
@@ -325,14 +339,15 @@ export function useGenerationEngine() {
       !(typeof t.createdAt === 'number' && t.createdAt > 1e12 && Date.now() - t.createdAt > 86_400_000);
 
     const schedule = async () => {
-      if (stopped) return;
+      if (signal.aborted) return;
       const timeoutTasks = useAppStore.getState().generationTasks.filter(isEligible);
       if (timeoutTasks.length === 0) return;
-      await probeFailedTasks(timeoutTasks, updateGenerationTask, recoveredOnceRef.current, homeSlowPollIdsRef.current, {
+      await probeFailedTasks(timeoutTasks, safeUpdate, recoveredOnceRef.current, homeSlowPollIdsRef.current, {
         probeCounts: probeCountsRef.current,
         maxAttempts,
+        signal,
       });
-      if (stopped) return;
+      if (signal.aborted) return;
       if (useAppStore.getState().generationTasks.some(isEligible)) {
         timer = setTimeout(() => { void schedule(); }, probeIntervalFast);
       }
@@ -340,7 +355,7 @@ export function useGenerationEngine() {
 
     void schedule();
     return () => {
-      stopped = true;
+      controller.abort();
       if (timer) clearTimeout(timer);
     };
   }, [homeTimeoutFailureKey, updateGenerationTask, probeIntervalFast]);
@@ -348,8 +363,12 @@ export function useGenerationEngine() {
   // 其他 Hub 失败任务探测
   useEffect(() => {
     if (!homeOtherFailureKey) return;
-    let stopped = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const safeUpdate: TaskUpdater = (id, patch, opts) => {
+      if (!signal.aborted) updateGenerationTask(id, patch, opts);
+    };
     const maxAttempts = FAILED_TASK_PROBE_MAX_ATTEMPTS.other;
     const isEligible = (t: (typeof generationTasks)[number]) =>
       canProbeFailedTask(t) &&
@@ -359,14 +378,15 @@ export function useGenerationEngine() {
       !(typeof t.createdAt === 'number' && t.createdAt > 1e12 && Date.now() - t.createdAt > 86_400_000);
 
     const schedule = async () => {
-      if (stopped) return;
+      if (signal.aborted) return;
       const failedTasks = useAppStore.getState().generationTasks.filter(isEligible);
       if (failedTasks.length === 0) return;
-      await probeFailedTasks(failedTasks, updateGenerationTask, recoveredOnceRef.current, homeSlowPollIdsRef.current, {
+      await probeFailedTasks(failedTasks, safeUpdate, recoveredOnceRef.current, homeSlowPollIdsRef.current, {
         probeCounts: probeCountsRef.current,
         maxAttempts,
+        signal,
       });
-      if (stopped) return;
+      if (signal.aborted) return;
       if (useAppStore.getState().generationTasks.some(isEligible)) {
         timer = setTimeout(() => { void schedule(); }, probeIntervalSlow);
       }
@@ -374,7 +394,7 @@ export function useGenerationEngine() {
 
     void schedule();
     return () => {
-      stopped = true;
+      controller.abort();
       if (timer) clearTimeout(timer);
     };
   }, [homeOtherFailureKey, updateGenerationTask, probeIntervalSlow]);

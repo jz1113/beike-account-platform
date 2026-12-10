@@ -182,16 +182,28 @@ export function resolveProviderImageSize(model: string, ratio: string, tier: str
   return `${w * multiple}x${h * multiple}`;
 }
 
+function isQianwenCreateBase(baseUrl?: string): boolean {
+  const raw = baseUrl?.trim();
+  if (!raw) return false;
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return host === 'open-api-create.qianwen.com' || host.endsWith('.open-api-create.qianwen.com');
+  } catch {
+    return /open-api-create\.qianwen\.com/i.test(raw);
+  }
+}
+
 /** 千问和 DashScope 域名走原生生图，即使服务商协议仍保存为 OpenAI 兼容。 */
 export function isDashScopeBase(baseUrl?: string): boolean {
   const raw = baseUrl?.trim();
   if (!raw) return false;
   try {
     const host = new URL(raw).hostname.toLowerCase();
+    if (host === 'open-api-create.qianwen.com' || host.endsWith('.open-api-create.qianwen.com')) return true;
     if (host === 'qianwenaiapi.com' || host.endsWith('.qianwenaiapi.com') || host.endsWith('.maas.aliyuncs.com')) return true;
     return host.includes('dashscope') && (host === 'aliyuncs.com' || host.endsWith('.aliyuncs.com'));
   } catch {
-    return /qianwenaiapi\.com|dashscope[\w.-]*\.aliyuncs\.com/i.test(raw);
+    return /open-api-create\.qianwen\.com|qianwenaiapi\.com|dashscope[\w.-]*\.aliyuncs\.com/i.test(raw);
   }
 }
 
@@ -262,7 +274,7 @@ function baseImageCapabilities(model = '', protocol?: string, baseUrl?: string):
   if (id.includes('wan2.6')) return { resolutions: ['1K'], strength: 'prompt-extend', sendsQuality: false, rewrite: 'toggle' };
   return {
     resolutions: ['1K', '2K'], strength: 'prompt-extend', sendsQuality: false,
-    rewrite: /qwen-image-(?:3|2[.-]1-pro)/.test(id) ? 'rewrite-and-thinking' : 'toggle',
+    rewrite: /qwen-image-(?:3|2[.-]1-pro)/.test(id) && !isQianwenCreateBase(baseUrl) ? 'rewrite-and-thinking' : 'toggle',
   };
 }
 

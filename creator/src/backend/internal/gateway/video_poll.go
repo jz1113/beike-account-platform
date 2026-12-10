@@ -41,12 +41,12 @@ func VideoPollURLsForRoute(base, taskID, model, protocol, cachedQuery string) []
 			queries = a.Queries
 		}
 		if template := cachedQuery; template != "" {
-			urls = append(urls, strings.ReplaceAll(template, "{taskId}", url.QueryEscape(taskID)))
+			urls = append(urls, replaceTaskIDTemplate(template, taskID))
 		}
-		return uniqueStrings(append(urls, ExpandVideoURLs(base, queries, url.QueryEscape(taskID))...))
+		return uniqueStrings(append(urls, expandVideoPollURLs(base, queries, taskID)...))
 	}
 	if template := cachedQuery; template != "" && !(MinimaxH3(model) && IsMetasoVideoBase(base)) {
-		urls = append(urls, strings.ReplaceAll(template, "{taskId}", url.QueryEscape(taskID)))
+		urls = append(urls, replaceTaskIDTemplate(template, taskID))
 	}
 	var queries []string
 	if MinimaxH3(model) {
@@ -61,7 +61,7 @@ func VideoPollURLsForRoute(base, taskID, model, protocol, cachedQuery string) []
 	if VideoModelFamily(model) == "kling" && IsComflyVideoBase(base) && (model == "kling-video-v3" || model == "kling-video-v2-6") {
 		queries = append([]string{"{base}/kling/v1/videos/motion-control/{taskId}"}, queries...)
 	}
-	urls = append(urls, ExpandVideoURLs(base, queries, url.QueryEscape(taskID))...)
+	urls = append(urls, expandVideoPollURLs(base, queries, taskID)...)
 	if (model == "wan3.0-video" || model == "wan3.0-video-prime") && IsComflyVideoBase(base) {
 		urls = append(urls, base+"/v1/videos/"+url.PathEscape(taskID))
 	}
@@ -69,9 +69,29 @@ func VideoPollURLsForRoute(base, taskID, model, protocol, cachedQuery string) []
 		return uniqueStrings(urls)
 	}
 	if VideoModelFamily(model) != "wan" && !(VideoModelFamily(model) == "grok-video" && IsGrokVideoBase(base)) && !(MinimaxH3(model) && minimaxDedicatedHost(base)) {
-		urls = append(urls, base+"/v1/videos/"+taskID, base+"/v2/videos/generations/"+taskID, base+"/seedance/v3/contents/generations/tasks/"+taskID)
+		escaped := url.PathEscape(taskID)
+		urls = append(urls, base+"/v1/videos/"+escaped, base+"/v2/videos/generations/"+escaped, base+"/seedance/v3/contents/generations/tasks/"+escaped)
 	}
 	return uniqueStrings(urls)
+}
+
+func replaceTaskIDTemplate(template, taskID string) string {
+	pathPart, queryPart, hasQuery := strings.Cut(template, "?")
+	pathPart = strings.ReplaceAll(pathPart, "{taskId}", url.PathEscape(taskID))
+	if !hasQuery {
+		return pathPart
+	}
+	return pathPart + "?" + strings.ReplaceAll(queryPart, "{taskId}", url.QueryEscape(taskID))
+}
+
+func expandVideoPollURLs(base string, templates []string, taskID string) []string {
+	root := strings.TrimRight(NormalizeGatewayBaseURL(base), "/")
+	out := make([]string, 0, len(templates))
+	for _, template := range templates {
+		endpoint := strings.ReplaceAll(template, "{base}", root)
+		out = append(out, replaceTaskIDTemplate(endpoint, taskID))
+	}
+	return out
 }
 
 func VideoErrorMessage(data map[string]any) string {
@@ -189,6 +209,9 @@ func extractVideoResult(roots ...map[string]any) string {
 		}
 		if output, ok := root["output"].(map[string]any); ok {
 			if url := FirstString(output, "videoUrl", "video_url", "url"); url != "" {
+				return url
+			}
+			if url := firstMediaURL(output["results"]); url != "" {
 				return url
 			}
 		}

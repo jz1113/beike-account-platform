@@ -172,12 +172,12 @@ func TestProxyImageThumbCoalescesWithoutStoringFullOriginal(t *testing.T) {
 	target := server.URL + "/pic.png"
 	cacheKey := target + "__thumb_320"
 	req := httptest.NewRequestWithContext(network.WithMediaClient(t.Context(), server.Client()), http.MethodGet, "/api/system/proxy-image?url="+target+"&w=320", nil)
-	body, ct, err := cachedOrFetchThumb(req, cacheKey, target, 320)
+	body, ct, err := cachedOrFetchThumb(cfg, req, cacheKey, target, 320)
 	if err != nil || ct != "image/jpeg" || len(body) == 0 || fetches != 1 {
 		t.Fatalf("thumb fetch failed: err=%v ct=%q len=%d fetches=%d", err, ct, len(body), fetches)
 	}
 	// 第二次请求同一缩略图规格应命中缓存，不重复回源且不写入原图键。
-	body2, ct2, err2 := cachedOrFetchThumb(req, cacheKey, target, 320)
+	body2, ct2, err2 := cachedOrFetchThumb(cfg, req, cacheKey, target, 320)
 	if err2 != nil || ct2 != "image/jpeg" || !bytes.Equal(body2, body) || fetches != 1 {
 		t.Fatalf("second thumb fetch failed to reuse cache: err=%v ct=%q len=%d fetches=%d", err2, ct2, len(body2), fetches)
 	}
@@ -187,5 +187,4 @@ func TestProxyImageThumbCoalescesWithoutStoringFullOriginal(t *testing.T) {
 	if _, hasThumb := proxyCache.Load(cacheKey); !hasThumb {
 		t.Fatal("expected thumbnail entry to be cached under thumb key")
 	}
-	_ = cfg
 }

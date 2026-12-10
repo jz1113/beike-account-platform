@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-摄影师构图重排与手机取景器导引渲染工具 (photographer-composition · v2.2.0)。
+摄影师构图重排与手机取景器导引渲染工具 (photographer-composition · v2.2.1)。
 
 全纯本地 CPU 像素几何运算（额外算力费用 = 0）：
 1. load_rgb_white_bg & compute_dhash & analyze_scene_geometry：
@@ -13,7 +13,7 @@
 3. auto_plan_shots：
    - 全排列最优匹配空镜与线稿，覆写全焦段（0.7x / 1x / 1.2x / 1.5x / 2x / 3x），深街景坐姿严格缩至 47%。
 4. render_viewfinder_guide：
-   - 基于细腻原线稿渲染清透磨砂白 AR 轮廓；绘制顶栏 RAW 徽标 + 三分线 + 苹果黄 #FFD60A 折角对焦框小太阳 + 底部变焦拨盘。
+   - 基于细腻原线稿渲染清透磨砂白 AR 轮廓；绘制 768×1336 二段式无顶黑栏取景框 + 三分线 + 苹果黄 #FFD60A 折角对焦框小太阳 + 底部变焦拨盘。
 """
 
 from __future__ import annotations

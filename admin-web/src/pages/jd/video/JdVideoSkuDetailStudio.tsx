@@ -39,6 +39,7 @@ import {
 } from 'antd';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
+import { toSafeHttpUrl } from '@/utils/safeUrl';
 import type {
   JdContentItem,
   JdFilteredImageEntry,
@@ -764,17 +765,23 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
                 variant="outlined"
                 style={{ borderRadius: 12 }}
                 title="商详核心规格参数（防参数幻觉事实锚点）"
-                extra={
-                  <a
-                    href={
-                      sku.productUrl || `https://item.jd.com/${sku.skuId}.html`
-                    }
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    <LinkOutlined /> 京东原页
-                  </a>
-                }
+                extra={(() => {
+                  const safeJdHref =
+                    toSafeHttpUrl(sku.productUrl) ||
+                    (sku.skuId
+                      ? `https://item.jd.com/${encodeURIComponent(sku.skuId)}.html`
+                      : null);
+                  if (!safeJdHref) return undefined;
+                  return (
+                    <a
+                      href={safeJdHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <LinkOutlined /> 京东原页
+                    </a>
+                  );
+                })()}
               >
                 <Descriptions size="small" column={2} bordered>
                   {specRows.map((row) => (

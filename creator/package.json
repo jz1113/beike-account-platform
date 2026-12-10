@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node tools/scripts/web/dev-web.mjs",
     "dev:web": "node tools/scripts/web/dev-web.mjs",
-    "dev:ui": "vite --config tools/configs/vite.config.ts --host 127.0.0.1 --port 5173",
+    "dev:ui": "vite --config tools/configs/vite.config.ts --host 127.0.0.1 --port 5173 --strictPort",
     "start": "node tools/scripts/web/start-web.mjs",
     "start:web": "node tools/scripts/web/start-web.mjs",
     "setup:depth-env": "node tools/scripts/depth/fix-ffmpeg-perms.mjs && node tools/scripts/depth/verify-env.mjs",

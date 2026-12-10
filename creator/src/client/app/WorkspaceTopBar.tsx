@@ -204,7 +204,7 @@ export function WorkspaceTopBar({
       {typeof document !== 'undefined' && menuNode ? createPortal(menuNode, document.body) : null}
 
       <Suspense fallback={null}>
-        {accountOpen && <AccountCenterModal
+        {accountOpen && !user?.mustChangePwd && <AccountCenterModal
           open
           initialTab={accountTab === 'usage' && user?.yuntuEnabled === false ? 'account' : accountTab}
           onClose={() => setAccountOpen(false)}

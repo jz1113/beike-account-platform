@@ -105,6 +105,21 @@ func (s *Server) validateJdRules(bizLine string, item model.JdContentItem, media
 	return ""
 }
 
+func (s *Server) requireAnyJdBiz(next http.HandlerFunc) http.HandlerFunc {
+	return s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		claims := getClaims(r)
+		if claims == nil {
+			writeErr(w, http.StatusUnauthorized, "未登录")
+			return
+		}
+		if claims.Role == "admin" || claims.HasProject("jd_graphic") || claims.HasProject("jd_video") {
+			next(w, r)
+			return
+		}
+		writeErr(w, http.StatusForbidden, "无权访问京东业务媒体代理资源")
+	})
+}
+
 func (s *Server) requireJdBiz(allowedBizRoles ...string) func(http.HandlerFunc) http.HandlerFunc {
 	roleSet := make(map[string]bool, len(allowedBizRoles))
 	for _, r := range allowedBizRoles {

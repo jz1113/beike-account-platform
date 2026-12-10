@@ -25,6 +25,7 @@ func (dashscopeImageProtocol) Submit(req ImageRequest) (ImageSubmitResult, error
 	if reject != "" {
 		return ImageSubmitResult{Status: http.StatusBadRequest, Data: map[string]any{"message": reject}, Adapted: adapted}, nil
 	}
+	isQianwenCreate := IsQianwenCreateBase(req.Base)
 	images, err := dashscopeImageRefs(req)
 	if err != nil {
 		return ImageSubmitResult{}, err
@@ -39,7 +40,11 @@ func (dashscopeImageProtocol) Submit(req ImageRequest) (ImageSubmitResult, error
 	endpoint := DashScopeRoot(req.Base) + dashscopeImagePath(async)
 	headers := map[string]string{}
 	timeout := 300 * time.Second
-	if async {
+	if isQianwenCreate {
+		endpoint = DashScopeRoot(req.Base) + QianwenCreateTaskPath
+		timeout = 45 * time.Second
+		adapted.Endpoint = "aigc-tasks"
+	} else if async {
 		headers["X-DashScope-Async"] = "enable"
 		timeout = 45 * time.Second
 		adapted.Endpoint = "image-generation"
@@ -158,7 +163,7 @@ func dashscopeImageBody(req ImageRequest, kind string, images []string, size str
 		parameters["thinking_mode"] = extend || thinking
 	} else {
 		parameters["prompt_extend"] = extend
-		if extend && dashscopeThinkingModel(id) {
+		if extend && dashscopeThinkingModel(id) && !IsQianwenCreateBase(req.Base) {
 			parameters["enable_thinking"] = thinking
 		}
 		if text := dashscopeNegativePrompt(id, req.Negative); text != "" {
@@ -205,8 +210,20 @@ func dashscopeRewrite(strength string) (extend bool, thinking bool) {
 }
 
 func dashscopeImageRefs(req ImageRequest) ([]string, error) {
+	isQianwenCreate := IsQianwenCreateBase(req.Base)
 	out := make([]string, 0, len(req.Refs))
 	for index, ref := range req.Refs {
+		if isQianwenCreate {
+			normalized := strings.TrimSpace(LocalEditStorageReference(NormalizeImageRef(ref)))
+			if normalized == "" {
+				continue
+			}
+			if isPublicHTTPMediaURL(normalized) {
+				out = append(out, normalized)
+				continue
+			}
+			return nil, MediaPrepareError{"千问创作开放平台参考图仅支持公网可访问的 HTTP/HTTPS 图片链接，不支持 Base64、本地文件或内网地址"}
+		}
 		value, err := DashscopeImageRef(req.context(), ref, index, req.Workspace, req.Production)
 		if err != nil {
 			return nil, err

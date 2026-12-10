@@ -122,7 +122,7 @@ func requestText(ctx context.Context, req TextRequest, stream bool, onDelta func
 	default:
 		request.Header.Set("Authorization", "Bearer "+req.APIKey)
 	}
-	client := AuthenticatedModelClient(req.Client)
+	client := textHTTPClient(ctx, req.Client)
 	response, err := client.Do(request)
 	if err != nil {
 		return 0, nil, &textRequestError{message: "text upstream request failed: " + textSafeError(err, req.APIKey), cause: err}

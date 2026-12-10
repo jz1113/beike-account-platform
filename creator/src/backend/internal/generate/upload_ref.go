@@ -2,12 +2,14 @@ package generate
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"path/filepath"
 	"strings"
 
 	"beike.local/cloud/src/backend/internal/config"
@@ -55,10 +57,17 @@ func UploadRef(cfg config.Config) http.Handler {
 			httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": "无法解析上传的数据"})
 			return
 		}
-		isVideo := strings.HasPrefix(header.Header.Get("Content-Type"), "video/") || hasVideoExt(header.Filename)
-		mimeType := resolveRefMimeType(header.Header.Get("Content-Type"), header.Filename, body, isVideo)
-		if config := storage.ResolveObjectConfig(cfg, uploadRefStorageConfig(r, form)); config != nil && config.Enabled {
-			key := storage.ObjectKeyWithConfig(*config, "refs", extension(mimeType, header.Filename), header.Filename)
+		mimeType, isVideo, ok := detectSafeRefMedia(header.Header.Get("Content-Type"), header.Filename, body)
+		if !ok {
+			httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": "不支持的上传文件类型，仅支持 PNG/JPEG/WebP/GIF 图片或 MP4/WebM/MOV 视频"})
+			return
+		}
+		if config := storage.ResolveObjectConfig(cfg, uploadRefStorageConfig(cfg, r, form)); config != nil && config.Enabled {
+			safeName := ""
+			if filepath.Ext(strings.TrimSpace(header.Filename)) != "" {
+				safeName = header.Filename
+			}
+			key := storage.ObjectKeyWithConfig(*config, "refs", extension(mimeType, ""), safeName)
 			if err := storage.Objects.Put(r.Context(), *config, key, mimeType, body); err != nil {
 				if isVideo {
 					httpx.WriteJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "error": "对象存储上传失败: 请检查存储配置"})
@@ -88,9 +97,32 @@ func UploadRef(cfg config.Config) http.Handler {
 	})
 }
 
-func uploadRefStorageConfig(r *http.Request, form *multipart.Form) map[string]any {
-	if cfg := storageConfigHeader(r); cfg != nil {
-		return cfg
+func allowCustomStorageConfig(ctx context.Context, cfg config.Config, r *http.Request) bool {
+	if cfg.Enterprise == nil {
+		return true
+	}
+	if ctx != nil {
+		if admin, authenticated := httpx.EnterpriseAdmin(ctx); authenticated {
+			return admin
+		}
+	}
+	if r != nil {
+		reqCtx := ctx
+		if reqCtx == nil {
+			reqCtx = r.Context()
+		}
+		ent, err := cfg.Enterprise.AuthenticateRequest(reqCtx, r)
+		return err == nil && ent != nil && ent.YuntuEnabled && strings.EqualFold(ent.Role, "admin")
+	}
+	return false
+}
+
+func uploadRefStorageConfig(cfg config.Config, r *http.Request, form *multipart.Form) map[string]any {
+	if !allowCustomStorageConfig(r.Context(), cfg, r) {
+		return nil
+	}
+	if headerCfg := storageConfigHeader(r); headerCfg != nil {
+		return headerCfg
 	}
 	if form == nil {
 		return nil
@@ -110,44 +142,87 @@ func uploadRefStorageConfig(r *http.Request, form *multipart.Form) map[string]an
 	return nil
 }
 
-func resolveRefMimeType(declared, filename string, body []byte, isVideo bool) string {
-	cleaned := strings.ToLower(strings.TrimSpace(strings.Split(declared, ";")[0]))
-	if cleaned != "" && cleaned != "application/octet-stream" {
-		return cleaned
+func detectSafeRefMedia(declared, filename string, body []byte) (string, bool, bool) {
+	if len(body) == 0 {
+		return "", false, false
 	}
-	if isVideo {
-		lower := strings.ToLower(filename)
-		switch {
-		case strings.HasSuffix(lower, ".mov"):
-			return "video/quicktime"
-		case strings.HasSuffix(lower, ".webm"):
-			return "video/webm"
-		default:
-			return "video/mp4"
-		}
+	detected := strings.ToLower(strings.TrimSpace(strings.Split(http.DetectContentType(body), ";")[0]))
+	if strings.Contains(detected, "html") || strings.Contains(detected, "xml") || strings.Contains(detected, "javascript") {
+		return "", false, false
 	}
-	if len(body) > 0 {
-		detected := strings.ToLower(strings.TrimSpace(strings.Split(http.DetectContentType(body), ";")[0]))
-		if strings.HasPrefix(detected, "image/") {
-			return detected
-		}
+	headLen := len(body)
+	if headLen > 256 {
+		headLen = 256
 	}
-	lower := strings.ToLower(filename)
-	switch {
-	case strings.HasSuffix(lower, ".png"):
-		return "image/png"
-	case strings.HasSuffix(lower, ".webp"):
-		return "image/webp"
-	case strings.HasSuffix(lower, ".gif"):
-		return "image/gif"
-	case strings.HasSuffix(lower, ".avif"):
-		return "image/avif"
-	case strings.HasSuffix(lower, ".bmp"):
-		return "image/bmp"
-	case strings.HasSuffix(lower, ".svg"):
-		return "image/svg+xml"
+	lowerHead := strings.ToLower(strings.TrimSpace(string(body[:headLen])))
+	if strings.HasPrefix(lowerHead, "<svg") || strings.HasPrefix(lowerHead, "<?xml") || strings.HasPrefix(lowerHead, "<!doctype") || strings.HasPrefix(lowerHead, "<html") || strings.HasPrefix(lowerHead, "<script") {
+		return "", false, false
+	}
+	cleanedDeclared := strings.ToLower(strings.TrimSpace(strings.Split(declared, ";")[0]))
+	if cleanedDeclared != "" && cleanedDeclared != "application/octet-stream" && !isAllowedRefDeclaredMIME(cleanedDeclared) {
+		return "", false, false
+	}
+	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(strings.TrimSpace(filename))), ".")
+	if ext != "" && !isAllowedRefExt(ext) {
+		return "", false, false
+	}
+
+	var mimeType string
+	var isVideo bool
+	switch detected {
+	case "image/png", "image/jpeg", "image/webp", "image/gif":
+		mimeType = detected
 	default:
-		return "image/jpeg"
+		if len(body) >= 4 && body[0] == 0x1a && body[1] == 0x45 && body[2] == 0xdf && body[3] == 0xa3 {
+			mimeType = "video/webm"
+			isVideo = true
+		} else if isISOBMFFVideo(body) {
+			isVideo = true
+			if (string(body[4:8]) == "ftyp" && string(body[8:12]) == "qt  ") || string(body[4:8]) != "ftyp" || ext == "mov" || cleanedDeclared == "video/quicktime" {
+				mimeType = "video/quicktime"
+			} else {
+				mimeType = "video/mp4"
+			}
+		} else {
+			return "", false, false
+		}
+	}
+	if ext != "" && hasVideoExt("."+ext) != isVideo {
+		return "", false, false
+	}
+	if cleanedDeclared != "" && cleanedDeclared != "application/octet-stream" && strings.HasPrefix(cleanedDeclared, "video/") != isVideo {
+		return "", false, false
+	}
+	return mimeType, isVideo, true
+}
+
+func isAllowedRefDeclaredMIME(cleaned string) bool {
+	switch cleaned {
+	case "image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif", "video/mp4", "video/webm", "video/quicktime", "video/x-m4v":
+		return true
+	default:
+		return false
+	}
+}
+
+func isAllowedRefExt(ext string) bool {
+	switch ext {
+	case "png", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "webm", "m4v":
+		return true
+	default:
+		return false
+	}
+}
+
+func isISOBMFFVideo(body []byte) bool {
+	if len(body) < 12 {
+		return false
+	}
+	switch string(body[4:8]) {
+	case "ftyp", "moov", "wide", "mdat":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -173,22 +248,6 @@ func hasVideoExt(name string) bool {
 }
 
 func extension(contentType, name string) string {
-	if dot := strings.LastIndex(name, "."); dot >= 0 && dot < len(name)-1 {
-		ext := strings.ToLower(strings.TrimSpace(name[dot+1:]))
-		if len(ext) >= 1 && len(ext) <= 8 {
-			safe := true
-			for i := 0; i < len(ext); i++ {
-				c := ext[i]
-				if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
-					safe = false
-					break
-				}
-			}
-			if safe {
-				return ext
-			}
-		}
-	}
 	lower := strings.ToLower(contentType)
 	switch {
 	case strings.Contains(lower, "png"):
@@ -197,21 +256,20 @@ func extension(contentType, name string) string {
 		return "webp"
 	case strings.Contains(lower, "gif"):
 		return "gif"
-	case strings.Contains(lower, "avif"):
-		return "avif"
-	case strings.Contains(lower, "bmp"):
-		return "bmp"
-	case strings.Contains(lower, "svg"):
-		return "svg"
 	case strings.Contains(lower, "quicktime"):
 		return "mov"
 	case strings.Contains(lower, "webm"):
 		return "webm"
 	case strings.Contains(lower, "video"):
 		return "mp4"
-	default:
+	case strings.Contains(lower, "jpeg"), strings.Contains(lower, "jpg"):
 		return "jpg"
 	}
+	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(strings.TrimSpace(name))), ".")
+	if isAllowedRefExt(ext) {
+		return ext
+	}
+	return "jpg"
 }
 
 func mediaKind(video bool) string {

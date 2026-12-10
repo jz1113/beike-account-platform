@@ -8,7 +8,7 @@
 
 支持四大子命令：
   1. inspect-images : 检验生成后组图数量（3~20张）、3:4画幅比例与 1440x1920 分辨率。
-  2. lint           : 对单篇标题、正文、花字与商详参数执行 8 层SOP红线质检。
+  2. lint           : 对单篇标题、正文、花字与商详参数执行 9 层SOP红线质检。
   3. lint-json      : 面向自动化流水线，支持 --json-stdin 读取单篇 JSON 并返回含 auto_fix_prompt 的质检结果。
   4. batch-lint     : 对同 SKU 多篇（最多5篇）内容执行单篇质检 + 方向去重与 n-gram 查重。
 """
@@ -207,7 +207,7 @@ def cmd_inspect_images(args: argparse.Namespace) -> int:
         if not aspect_ok:
             errors.append(f"{p.name}: 尺寸 {w}x{h} (比例 {ratio:.2f}) 偏离 3:4 竖图标准，严禁横图/方图/细长条图")
         elif not res_ok:
-            errors.append(f"{p.name}: 尺寸 {w}x{h} 低于 1080P 清晰度门槛（1080x1440），需超分或使用 frame-compose 标准化至 1440x1920")
+            errors.append(f"{p.name}: 尺寸 {w}x{h} 低于 1080P 清晰度门槛（1080x1440），需超分或等比放大至 1440x1920")
         elif not exact_spec:
             warnings.append(f"{p.name}: 当前为 {w}x{h}（满足 3:4 且 >=1080P），交付前建议统一输出为 1440x1920")
 
@@ -423,7 +423,7 @@ def _scan_lexicon_on_field(
             fixes.append({"location": field_name, "hit": w, "category": "功效夸大禁词", "suggestion": "改写为商详已备案的温和肤感/材质描述"})
 
     for w in med_cfg.get("food_health_overreach", []):
-        if is_pet and w in pet_wl:
+        if is_pet and any(wl in w for wl in pet_wl):
             continue
         if w in text and (field_name, w) not in seen_hits:
             seen_hits.add((field_name, w))
@@ -763,7 +763,7 @@ def lint_single_post(payload: Dict[str, Any], lexicon: Dict[str, Any]) -> Dict[s
     # 2. 标题硬规则校验（12~20 字；空格不算断句；禁半角标点与句尾句号）
     t_errs, t_warns, title_len, title_raw_len = _validate_title_rules(title, "标题")
     if remux_relaxed_length and title:
-        # 5秒无口播重混手工改题时允许8~20字短标题，仅拦截超20字或标点/空格违规
+        # 5秒无口播重混手工改题时允许6~11字短标题降级为告警，仅拦截超20字或标点/空格违规
         for err_msg in t_errs:
             if "必须控制在 12~20 字" in err_msg and 6 <= title_len < 12:
                 warnings.append(err_msg)
@@ -791,7 +791,7 @@ def lint_single_post(payload: Dict[str, Any], lexicon: Dict[str, Any]) -> Dict[s
         errors.append("正文为空（SOP 严禁有图无文）")
     else:
         if body_effective_len < 80:
-            errors.append(f"正文有效字数仅 {body_effective_len} 字，低于 SOP 下限 80 字（黄金甜区 110~210 字）")
+            errors.append(f"正文有效字数仅 {body_effective_len} 字，低于 SOP 下限 80 字（黄金甜区 125~180 字）")
         elif body_effective_len > 250:
             errors.append(f"正文有效字数达 {body_effective_len} 字，超出 SOP 上限 250 字，请精简冗余修饰")
         if not re.search(r"[，。！？、；：]", body):
@@ -800,16 +800,18 @@ def lint_single_post(payload: Dict[str, Any], lexicon: Dict[str, Any]) -> Dict[s
             warnings.append("正文存在连续 40 字以上未断句片段，易影响可读性与质检评分")
 
         # 图文模式排版规范告警：段间不得出现空行(\n\n)，自然段顶格无首行缩进
-        raw_body = str(payload.get("raw_body") if payload.get("raw_body") is not None else (payload.get("body") or "")).strip(" \t\r\n")
+        raw_body = str(payload.get("raw_body") if payload.get("raw_body") is not None else (payload.get("body") or "")).strip("\r\n")
         if re.search(r"\n[ \t\u3000]*\n", raw_body):
             warnings.append("[正文排版] 检测到段落间存在空行（\\n\\n），SOP 要求自然段之间使用单换行 \\n 紧贴分段、严禁空行")
+        if re.search(r"(?:^|\n)(?:\u3000+|[ \t]{2,})", raw_body):
+            warnings.append("[正文排版] 检测到自然段首行缩进，SOP 要求所有自然段顶格对齐、严禁首行缩进")
 
     # 排除 12 位以上京东 SKU ID 后检测 11 位手机号
     body_no_sku = re.sub(r"\d{12,}", "", f"{title}\n{body}\n{overlay}")
     if re.search(r"(?<!\d)1[3-9]\d{9}(?!\d)", body_no_sku):
         errors.append("检测到疑似 11 位手机号码，严禁在种草图文留存任何个人联系方式")
 
-    # 4. 8层违禁词与跨词连读扫描
+    # 4. 9层违禁词与跨词连读扫描
     for fname, ftext in (("标题", title), ("正文", body), ("花字", overlay)):
         e, w, f = _scan_lexicon_on_field(fname, ftext, category, lexicon)
         errors.extend(e)
@@ -963,11 +965,11 @@ def _normalize_pipeline_payload(raw: Dict[str, Any]) -> Dict[str, Any]:
     body_val = raw.get("body_text") if raw.get("body_text") is not None else raw.get("body")
     if body_val is None and biz_mode == "video_15s":
         body_val = raw.get("voiceover_text")
-    raw_body = str(body_val or "").strip(" \t\r\n")
+    raw_body = str(body_val or "").strip("\r\n")
     body = str(body_val or "").strip()
 
     overlay_headline = str(raw.get("overlay_headline") or "").strip()
-    raw_tags = raw.get("overlay_tags")
+    raw_tags = raw.get("overlay_tags") if raw.get("overlay_tags") is not None else raw.get("overlay_badges")
     overlay_tags: List[str] = []
     if isinstance(raw_tags, list):
         overlay_tags = [str(t).strip() for t in raw_tags if str(t).strip()]
@@ -1231,7 +1233,7 @@ def _check_sibling_post_uniqueness(
                     "location": "标题",
                     "hit": title[:12],
                     "category": "同品标题前5字撞车",
-                    "suggestion": "必须换用完全不同的开头词，改从【当季场景痛点 / 穿搭色彩反差 / 实测面料手感 / 真实穿着动作 / 身型尺码实测】切入起头",
+                    "suggestion": "必须换用完全不同的开头词，改从【当季场景痛点 / 穿搭色彩反差 / 面料材质手感 / 真实穿着动作 / 身型尺码对照】切入起头",
                 })
             else:
                 t_sim = _jaccard(cur_t2, _char_ngrams(sib_title, 2))
@@ -1479,11 +1481,11 @@ def cmd_batch_lint(args: argparse.Namespace) -> int:
 
 def run_self_test() -> int:
     lexicon = load_lexicon()
-    # 1. 合规带中文引号/标点标准图文
+    # 1. 合规带中文引号/标点标准图文（顶格无首行缩进）
     ok_rep = lint_pipeline_json({
         "title": "翻衣柜总抓这一件，黑三合一真省心",
         "alt_titles": ["周末爬山穿这件，黑三合一够利落", "降温总爱找这件黑软壳出门"],
-        "body_text": "　　周末去郊野步道走了两圈，清晨刮风才发现随手抓这件黑外套出门是对的。上身挺利落，深灰长裤搭着也顺眼。\n　　领口拉高能护住脖子，前胸小口袋随手放门禁卡正好，哑光黑色在树影下也不沉闷。\n　　整件算这阵换着穿留用率挺高的一件外搭了。",
+        "body_text": "周末去郊野步道走了两圈，清晨刮风才发现随手抓这件黑外套出门是对的。上身挺利落，深灰长裤搭着也顺眼。\n领口拉高能护住脖子，前胸小口袋随手放门禁卡正好，哑光黑色在树影下也不沉闷。\n整件算这阵换着穿留用率挺高的一件外搭了。",
         "overlay_headline": "黑三合一日常穿感",
         "overlay_tags": ["防风利落", "秋冬日常搭"],
         "product_name": "户外男款三合一冲锋衣 黑色",
@@ -1492,19 +1494,19 @@ def run_self_test() -> int:
         "ref_date": "2026-12-07",
         "multiview_meta": {"has_back": False, "has_side": True, "verified_views": ["front", "side"], "plain_surface_locked": True},
     }, lexicon)
-    assert ok_rep["status"] == "PASS", ok_rep
+    assert ok_rep["status"] == "PASS" and not any("缩进" in w for w in ok_rep["warnings"]), ok_rep
 
     # 2. 短英文词防误杀 & 单位换算（1kg vs 1000g, 5G网络）
     safe_rep = lint_pipeline_json({
         "title": "大疆云台手机支架，户外跟拍超稳当",
-        "body_text": "　　午后带着手机云台跟拍走了一路，连着手机双模5G网络上传素材也很顺畅，全套实测不到1kg拎着出门轻松，一路拍下来手腕也没有明显负担。\n　　折叠放进随身包只占很小一块地方，卡扣拆装顺手，平时出门拍日常片段很够用。",
+        "body_text": "午后带着手机云台跟拍走了一路，连着手机双模5G网络上传素材也很顺畅，全套不到1kg拎着出门轻松，一路拍下来手腕也没有明显负担。\n折叠放进随身包只占很小一块地方，卡扣拆装顺手，平时出门拍日常片段很够用。",
         "product_name": "DJI Osmo Smart 手机稳定器 1000g",
         "category": "3C数码/手机配件",
         "ref_date": "2026-12-07",
     }, lexicon)
     assert not safe_rep["errors"], safe_rep["errors"]
 
-    # 3. 纯素面 + 缺背 + 缺侧拦截
+    # 3. 纯素面 + 缺背 + 缺侧拦截 + 首行缩进告警
     bad_rep = lint_pipeline_json({
         "title": "JEEP黑冲锋衣，冷风出门很稳",
         "body_text": "　　初冬降温到街口吹风，胸口白色小标配后背大字母印花，侧边大贴袋还能放1瓶水。",
@@ -1513,19 +1515,32 @@ def run_self_test() -> int:
     }, lexicon)
     err_joined = "\n".join(bad_rep["errors"])
     assert "纯素面" in err_joined and "has_back=false" in err_joined and "has_side=false" in err_joined, bad_rep["errors"]
+    assert any("首行缩进" in w for w in bad_rep["warnings"]), bad_rep["warnings"]
 
-    # 4. 家电内衣洗衣机不误杀，video_15s 自愈提示词不包含 body_text 扩写指令
+    # 4. 家电内衣洗衣机不误杀，video_15s 自愈提示词不含 body_text 扩写指令，且校验 overlay_badges
     assert _check_forbidden_category("家用电器/洗衣机", "迷你内衣洗衣机", lexicon) is None
     vid_rep = lint_pipeline_json({
         "biz_mode": "video_15s",
         "audio_mode": "voiceover",
         "title": "降温街拍穿它很省心",
         "voiceover_text": "就二十个字太短了，没有到达下限。",
+        "overlay_badges": ["全网第一好物"],
         "ref_date": "2026-12-07",
     }, lexicon)
     assert vid_rep["errors"] and "voiceover_text" in vid_rep["auto_fix_prompt"] and "80~250" not in vid_rep["auto_fix_prompt"], vid_rep["auto_fix_prompt"]
+    assert any("花字" in e and "全网第一" in e for e in vid_rep["errors"]), vid_rep["errors"]
 
-    print(json.dumps({"selfTest": "passed", "cases": 4}, ensure_ascii=False))
+    # 5. 宠物食品商详合规营养表达（提升免疫力）不被食品医疗红线误杀
+    pet_rep = lint_pipeline_json({
+        "title": "挑食猫咪爱吃这袋，颗粒干爽不油腻",
+        "body_text": "家里小猫换季总爱挑食，换了这款烘焙猫粮开袋就能闻到自然肉香，颗粒干爽不粘手，碗底也基本不留碎渣。\n连续喂了两周便便成型、异味也轻了不少，参考商详营养配方主打好消化与日常提升免疫力，家里两只毛孩子光盘挺稳当。",
+        "product_name": "全价低温烘焙猫粮 1.5kg",
+        "category": "宠物生活/宠物食品/猫粮",
+        "ref_date": "2026-12-07",
+    }, lexicon)
+    assert not pet_rep["errors"], pet_rep["errors"]
+
+    print(json.dumps({"selfTest": "passed", "cases": 5}, ensure_ascii=False))
     return 0
 
 

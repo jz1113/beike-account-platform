@@ -48,10 +48,26 @@ export const FAILED_TASK_PROBE_MAX_ATTEMPTS = {
   other: 4,
 } as const;
 
-function pollTimeoutSignal(ms: number): AbortSignal | undefined {
-  return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+function pollRequestSignal(ms: number, signal?: AbortSignal): AbortSignal | undefined {
+  const timeout = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
     ? AbortSignal.timeout(ms)
     : undefined;
+  if (!signal) return timeout;
+  if (!timeout) return signal;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([signal, timeout]);
+  }
+  const combined = new AbortController();
+  const forward = (source: AbortSignal) => () => {
+    if (!combined.signal.aborted) combined.abort(source.reason);
+  };
+  if (signal.aborted) combined.abort(signal.reason);
+  else if (timeout.aborted) combined.abort(timeout.reason);
+  else {
+    signal.addEventListener('abort', forward(signal), { once: true });
+    timeout.addEventListener('abort', forward(timeout), { once: true });
+  }
+  return combined.signal;
 }
 
 function recordFinishedTaskUsage(task: GenerationTask, data: { taskId?: unknown; recordId?: unknown; usage?: unknown } | null, complete = false) {
@@ -83,13 +99,17 @@ export async function pollTasksOnce(
     skipCountIncrement?: boolean;
     location?: string;
     pollFailureCounts?: Record<string, number>;
+    signal?: AbortSignal;
   },
 ) {
   const noPersist = { persist: false as const };
   const pollFailureCounts = options?.pollFailureCounts || {};
+  const signal = options?.signal;
+  if (signal?.aborted) return;
 
   await Promise.allSettled(
     dueGenerationPolls(tasks, pollCounts).map(async (t) => {
+      if (signal?.aborted) return;
       if (t.mediaType === 'agent' || t.id.startsWith('agent-task-')) return;
       if (pollingTaskIds.has(t.id)) return;
       pollingTaskIds.add(t.id);
@@ -154,10 +174,12 @@ export async function pollTasksOnce(
             ...(t.dbId ? { 'x-task-record-id': t.dbId } : {}),
             ...storageConfigHeaders(),
           },
-          signal: pollTimeoutSignal(20_000),
+          signal: pollRequestSignal(20_000, signal),
         });
+        if (signal?.aborted) return;
 
         const data = await res.json().catch(() => null);
+        if (signal?.aborted) return;
         if (data?.usage) recordFinishedTaskUsage(t, data);
         if (data?.code === 'task_route_changed' || data?.code === 'task_route_unavailable') {
           update(t.id, { routeQueryBlock: String(data.error || '无法核对原任务渠道，请恢复原渠道后继续查询') }, noPersist);
@@ -258,6 +280,7 @@ export async function pollTasksOnce(
           }
         }
       } catch (e) {
+        if (signal?.aborted) return;
         if (recovering) {
           update(t.id, { failReason: SUBMISSION_RECOVERY_HINT }, noPersist);
           return;
@@ -341,12 +364,15 @@ export async function probeFailedTasks(
   update: TaskUpdater,
   recoveredOnce: Set<string>,
   slowPollIds: Set<string>,
-  options?: { probeCounts?: Record<string, number>; maxAttempts?: number },
+  options?: { probeCounts?: Record<string, number>; maxAttempts?: number; signal?: AbortSignal },
 ) {
   const probeCounts = options?.probeCounts;
   const maxAttempts = options?.maxAttempts;
+  const signal = options?.signal;
+  if (signal?.aborted) return;
   await Promise.allSettled(
     tasks.map(async (t) => {
+      if (signal?.aborted) return;
       if (t.mediaType === 'agent' || t.id.startsWith('agent-task-')) return;
       if (recoveredOnce.has(t.id) || probingTaskIds.has(t.id)) return;
       if (probeCounts && maxAttempts !== undefined && (probeCounts[t.id] ?? 0) >= maxAttempts) return;
@@ -366,11 +392,12 @@ export async function probeFailedTasks(
             ...(t.dbId ? { 'x-task-record-id': t.dbId } : {}),
             ...storageConfigHeaders(),
           },
-          signal: pollTimeoutSignal(20_000),
+          signal: pollRequestSignal(20_000, signal),
         }).catch(() => null);
 
-        if (!res) return;
+        if (!res || signal?.aborted) return;
         const data = await res.json().catch(() => null);
+        if (signal?.aborted) return;
         if (data?.usage) recordFinishedTaskUsage(t, data);
         if (classifyGenerationPollResult(data, { httpOk: res.ok, httpStatus: res.status }) === 'success') {
           recoveredOnce.add(t.id);

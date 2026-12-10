@@ -30,7 +30,10 @@ export function useQuickRefMediaDrop(
       void draft.readPromptAttachments((isCurrent) => processDroppedMediaFiles(
         files,
         (url, origName, file) => {
-          if (!isCurrent()) return;
+          if (!isCurrent()) {
+            if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+            return;
+          }
           registerRefMedia(url, file, origName);
           addQuickRefImage(url);
         },

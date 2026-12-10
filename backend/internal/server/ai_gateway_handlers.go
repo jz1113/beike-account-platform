@@ -18,6 +18,7 @@ import (
 
 // StartBackgroundServices 启动模型网关异步任务轮询、每日日报推送及内置目录初始化
 func (s *Server) StartBackgroundServices(ctx context.Context) {
+	s.setLifecycleContext(ctx)
 	_ = aigateway.EnsureBuiltinCatalog(s.store)
 	_ = s.store.CleanupLegacyAiSites()
 	s.store.ScrubSQLiteWAL()
@@ -560,10 +561,18 @@ func (s *Server) handleGenerateOpenApiToken(w http.ResponseWriter, r *http.Reque
 		Remark      string   `json:"remark"`
 	}
 	_ = decodeJSON(r, &req)
-	var raw [18]byte
-	_, _ = rand.Read(raw[:])
-	secret := "bk_live_" + hex.EncodeToString(raw[:])
-	appKey := "bk_app_" + hex.EncodeToString(raw[:6])
+	var secretRaw [18]byte
+	if _, err := rand.Read(secretRaw[:]); err != nil {
+		writeErr(w, http.StatusInternalServerError, "生成 OpenAPI 密钥随机数失败")
+		return
+	}
+	var keyRaw [6]byte
+	if _, err := rand.Read(keyRaw[:]); err != nil {
+		writeErr(w, http.StatusInternalServerError, "生成 OpenAPI AppKey 随机数失败")
+		return
+	}
+	secret := "bk_live_" + hex.EncodeToString(secretRaw[:])
+	appKey := "bk_app_" + hex.EncodeToString(keyRaw[:])
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		name = "OpenAPI 对外网关令牌"

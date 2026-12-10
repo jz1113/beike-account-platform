@@ -54,6 +54,7 @@ import type {
   JdContentItem,
   JdMediaFile,
 } from '@/services/manage/types';
+import { toSafeHttpUrl } from '@/utils/safeUrl';
 import JdWorkOrderModal from './JdWorkOrderModal';
 
 const { Paragraph, Text } = Typography;
@@ -458,20 +459,23 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
               </Tag>
             ) : null}
           </div>
-          {r.productUrl ? (
-            <a
-              href={r.productUrl}
-              target="_blank"
-              rel="noreferrer"
-              style={{ fontSize: 12 }}
-            >
-              {r.productName || '查看京东商品页'}
-            </a>
-          ) : (
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              {r.productName || '-'}
-            </Text>
-          )}
+          {(() => {
+            const safeProductUrl = toSafeHttpUrl(r.productUrl);
+            return safeProductUrl ? (
+              <a
+                href={safeProductUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ fontSize: 12 }}
+              >
+                {r.productName || '查看京东商品页'}
+              </a>
+            ) : (
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                {r.productName || '-'}
+              </Text>
+            );
+          })()}
         </div>
       ),
     },
@@ -1277,17 +1281,22 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
                 {detailItem.channel || '-'} · {detailItem.category || '-'}
               </Descriptions.Item>
               <Descriptions.Item label="商品名称" span={2}>
-                {detailItem.productUrl ? (
-                  <a
-                    href={detailItem.productUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    {detailItem.productName || detailItem.productUrl}
-                  </a>
-                ) : (
-                  detailItem.productName || '-'
-                )}
+                {(() => {
+                  const safeDetailProductUrl = toSafeHttpUrl(
+                    detailItem.productUrl,
+                  );
+                  return safeDetailProductUrl ? (
+                    <a
+                      href={safeDetailProductUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {detailItem.productName || safeDetailProductUrl}
+                    </a>
+                  ) : (
+                    detailItem.productName || '-'
+                  );
+                })()}
               </Descriptions.Item>
               {isVideo && (
                 <>

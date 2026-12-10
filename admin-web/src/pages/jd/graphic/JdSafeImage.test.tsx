@@ -27,6 +27,7 @@ import {
   jdGridImageReducer,
   markJdDirectPreviewFailed,
   markJdImageLoaded,
+  preloadJdImageUrl,
   preloadJdPostImages,
   preloadJdSkuImages,
   supportsJdThumbProxy,
@@ -59,7 +60,7 @@ describe('buildJdImageUrl 缩略图与鉴权扩展', () => {
     expect(buildJdImageUrl('')).toBe('');
   });
 
-  it('无 CDN 火山 TOS 源站缩略图走本机热缓存代理，volccdn CDN 保持 x-tos-process 直连，原图与第三方 CDN 直连', () => {
+  it('无 CDN 火山 TOS 源站图片统一走本机热缓存代理，volccdn CDN 保持 x-tos-process 直连，第三方 CDN 保持直连', () => {
     const tosUrl =
       'https://my-bucket.tos-cn-beijing.volces.com/jd-graphic/visual-assets/env_sheet/v1.jpg';
     const cdnUrl =
@@ -68,12 +69,15 @@ describe('buildJdImageUrl 缩略图与鉴权扩展', () => {
       'https://my-bucket.oss-cn-beijing.aliyuncs.com/jd-graphic/multiview/1/mv.jpg';
     const qiniuUrl =
       'https://cdn-demo.qiniucdn.com/jd-graphic/visual-assets/pose_single/p1.png';
-    expect(buildJdImageUrl(tosUrl)).toBe(tosUrl);
+    expect(buildJdImageUrl(tosUrl)).toBe(
+      `/api/jd/proxy-image?url=${encodeURIComponent(tosUrl)}`,
+    );
     expect(buildJdImageUrl(tosUrl, { thumb: true })).toBe(
       `/api/jd/proxy-image?url=${encodeURIComponent(tosUrl)}&thumb=1`,
     );
     expect(supportsJdThumbProxy(tosUrl)).toBe(true);
     expect(supportsJdThumbProxy(cdnUrl)).toBe(true);
+    expect(buildJdImageUrl(cdnUrl)).toBe(cdnUrl);
     expect(buildJdImageUrl(cdnUrl, { thumb: true })).toBe(
       `${cdnUrl}?x-tos-process=image%2Fresize%2Cw_480%2Fquality%2Cq_75%2Fformat%2Cwebp`,
     );
@@ -290,8 +294,9 @@ describe('JdSafeImage (JdThumb & JdGridPreviewImage)', () => {
     expect(html).toContain('transform 0.3s');
   });
 
-  it('外链直连预览支持 forceProxy、HTTPS 混合内容防拦截以及多级候选自愈链路', () => {
+  it('外链直连预览支持 forceProxy、无 CDN TOS 源站优先高清代理并保留源站兜底、HTTPS 混合内容防拦截以及多级候选自愈链路', () => {
     mocks.getAuthToken.mockReturnValue(null);
+    // 1. 无 CDN 火山 TOS 源站：默认优先走服务端高清代理，再降级源站直连，最后兜底缩略图
     const tosUrl =
       'https://jdtw.tos-cn-beijing.volces.com/posts/demo-slot/3.jpg';
     const proxyFull = buildJdImageUrl(tosUrl, { forceProxy: true });
@@ -299,26 +304,40 @@ describe('JdSafeImage (JdThumb & JdGridPreviewImage)', () => {
       `/api/jd/proxy-image?url=${encodeURIComponent(tosUrl)}`,
     );
 
-    const derived = deriveJdGridImageUrls(tosUrl);
-    expect(derived.fullSrc).toBe(tosUrl);
-    expect(derived.proxyFullSrc).toBe(proxyFull);
-    expect(derived.thumbSrc).toBe(`${proxyFull}&thumb=1`);
-
-    // 候选链路按 直连原图 -> 服务端代理原图 -> 缩略图 顺序去重
+    const derivedTos = deriveJdGridImageUrls(tosUrl);
+    expect(derivedTos.fullSrc).toBe(proxyFull);
+    expect(derivedTos.proxyFullSrc).toBe('');
+    expect(derivedTos.directFallbackSrc).toBe(tosUrl);
+    expect(derivedTos.thumbSrc).toBe(`${proxyFull}&thumb=1`);
     expect(
       buildJdPreviewCandidateUrls(
-        derived.fullSrc,
-        derived.proxyFullSrc,
-        derived.thumbSrc,
+        derivedTos.fullSrc,
+        derivedTos.proxyFullSrc,
+        derivedTos.thumbSrc,
+        derivedTos.directFallbackSrc,
       ),
-    ).toEqual([tosUrl, proxyFull, `${proxyFull}&thumb=1`]);
+    ).toEqual([proxyFull, tosUrl, `${proxyFull}&thumb=1`]);
+
+    // 2. 第三方直连 CDN：候选链路按 直连原图 -> 服务端代理原图 -> 缩略图 顺序去重
+    const cdnUrl =
+      'https://cdn-tos.volccdn.com/posts/demo-slot/3.jpg';
+    const cdnProxyFull = buildJdImageUrl(cdnUrl, { forceProxy: true });
+    const derivedCdn = deriveJdGridImageUrls(cdnUrl);
+    expect(derivedCdn.fullSrc).toBe(cdnUrl);
+    expect(derivedCdn.proxyFullSrc).toBe(cdnProxyFull);
+    expect(derivedCdn.directFallbackSrc).toBe('');
+    expect(
+      buildJdPreviewCandidateUrls(
+        derivedCdn.fullSrc,
+        derivedCdn.proxyFullSrc,
+        derivedCdn.thumbSrc,
+      ),
+    ).toEqual([cdnUrl, cdnProxyFull, derivedCdn.thumbSrc]);
 
     // 未显式传 proxyFullSrc 时也能自动推导服务端代理候选
-    expect(buildJdPreviewCandidateUrls(tosUrl, undefined, derived.thumbSrc)).toEqual([
-      tosUrl,
-      proxyFull,
-      `${proxyFull}&thumb=1`,
-    ]);
+    expect(
+      buildJdPreviewCandidateUrls(cdnUrl, undefined, derivedCdn.thumbSrc),
+    ).toEqual([cdnUrl, cdnProxyFull, derivedCdn.thumbSrc]);
 
     // 本地接口不重复套代理
     expect(
@@ -326,22 +345,22 @@ describe('JdSafeImage (JdThumb & JdGridPreviewImage)', () => {
     ).toBe('');
 
     // 直连已标记失败时，JdPreviewStageImage 首帧直接切换至服务端代理原图
-    markJdDirectPreviewFailed(tosUrl);
+    markJdDirectPreviewFailed(cdnUrl);
     const fallbackHtml = renderToStaticMarkup(
       <JdPreviewStageImage
-        originalNode={<img src={tosUrl} alt="成品图" />}
-        fullSrc={tosUrl}
-        proxyFullSrc={proxyFull}
-        thumbSrc={derived.thumbSrc}
+        originalNode={<img src={cdnUrl} alt="成品图" />}
+        fullSrc={cdnUrl}
+        proxyFullSrc={cdnProxyFull}
+        thumbSrc={derivedCdn.thumbSrc}
       />,
     );
     expect(fallbackHtml).toContain(
-      `src="/api/jd/proxy-image?url=${encodeURIComponent(tosUrl)}"`,
+      `src="/api/jd/proxy-image?url=${encodeURIComponent(cdnUrl)}"`,
     );
     expect(fallbackHtml).toContain('正在通过服务代理加载高清图');
-    clearJdDirectPreviewFailed(tosUrl);
+    clearJdDirectPreviewFailed(cdnUrl);
 
-    // HTTPS 生产页下遇到 http:// 云存储外链强制走同源代理，杜绝 Mixed Content 裂图
+    // HTTPS 生产页下遇到 http:// 云存储外链强制走同源代理且不生成 http:// 源站兜底，杜绝 Mixed Content 裂图
     vi.stubGlobal('window', {
       location: {
         href: 'https://beikeagc.online/manage/jd/graphic/audit',
@@ -354,6 +373,7 @@ describe('JdSafeImage (JdThumb & JdGridPreviewImage)', () => {
     expect(buildJdImageUrl(httpTosUrl)).toBe(
       `/api/jd/proxy-image?url=${encodeURIComponent(httpTosUrl)}`,
     );
+    expect(deriveJdGridImageUrls(httpTosUrl).directFallbackSrc).toBe('');
     mocks.getAuthToken.mockReturnValue('prod-jwt-token');
     expect(buildJdImageUrl(httpTosUrl)).toBe(
       `https://beikeagc.online/api/jd/proxy-image?url=${encodeURIComponent(httpTosUrl)}&token=prod-jwt-token`,
@@ -400,6 +420,46 @@ describe('JdSafeImage (JdThumb & JdGridPreviewImage)', () => {
       );
       expect(requestedSrcs[i]).toBe(buildJdThumbImageUrl(tosImages[i]));
     }
+    vi.unstubAllGlobals();
+  });
+
+  it('预加载慢图在 15 秒超时后自动回收槽位，且等待队列有最大容量上限', () => {
+    vi.useFakeTimers();
+    const requestedSrcs: string[] = [];
+    class HangingImage {
+      decoding = '';
+      fetchPriority = '';
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(val: string) {
+        if (val) requestedSrcs.push(val);
+      }
+    }
+    vi.stubGlobal('window', {
+      Image: HangingImage,
+      location: {
+        href: 'http://127.0.0.1:5173/manage/jd/graphic/audit',
+        origin: 'http://127.0.0.1:5173',
+      },
+    });
+
+    // 2 个并发槽位 + 最多 64 个排队项；第 67+ 个低优先级项会被丢弃
+    for (let i = 0; i < 80; i += 1) {
+      preloadJdImageUrl(`https://cdn-timeout.example.test/img-${i}.jpg`, {
+        priority: 'low',
+      });
+    }
+    expect(requestedSrcs).toHaveLength(2);
+
+    // 推进 15 秒后两个慢图槽位被回收，并立即拉起后续 2 张
+    vi.advanceTimersByTime(15_000);
+    expect(requestedSrcs).toHaveLength(4);
+
+    // 推进足够多轮以排空所有已入队项（2 并发 + 64 队列 = 66，不会达到 80）
+    vi.advanceTimersByTime(15_000 * 40);
+    expect(requestedSrcs).toHaveLength(66);
+
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 });

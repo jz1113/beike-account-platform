@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 
 # 周边器材/护理品干扰词（含穿戴词缀但实物属桌面静物/器物）
 OBJECT_OVERRIDE_KEYWORDS = (
@@ -36,7 +36,8 @@ OBJECT_KEYWORDS = (
     "婴幼儿奶粉", "奶粉", "纸尿裤", "成长裤", "奶瓶", "推车", "猫粮", "狗粮", "猫砂", "猫爬架", "积木", "盲盒", "手办", "图书", "绘本",
     "双肩包", "斜挎包", "单肩包", "托特包", "行李箱", "拉杆箱", "登机箱", "背包", "胸包", "腰包",
     "扫地机器人", "扫地机", "洗地机", "空气净化器", "冰箱", "洗衣机", "空调", "电视机", "沙发", "床垫", "茶几", "餐桌",
-    "炒锅", "煎锅", "餐具", "黄金戒指", "黄金手链", "黄金项链", "吸顶灯", "台灯", "电动车", "摩托车",
+    "炒锅", "煎锅", "餐具", "黄金戒指", "黄金手链", "黄金项链", "项链", "手链", "手镯", "戒指", "耳环", "耳钉", "吊坠",
+    "太阳伞", "晴雨伞", "折叠伞", "雨伞", "吸顶灯", "台灯", "电动车", "摩托车",
     "工具", "器材", "望远镜", "收纳盒", "四件套", "枕头",
 )
 
@@ -90,7 +91,7 @@ NON_WEARABLE_CATEGORY_HINTS = (
     "数码", "手机", "电脑", "办公", "外设", "摄影", "家电", "电器", "厨卫",
     "美妆", "护肤", "个护", "彩妆", "食品", "生鲜", "酒", "饮料", "粮油", "零食",
     "家居", "厨具", "家装", "家清", "母婴", "玩具", "潮玩", "积木", "宠物", "图书",
-    "箱包", "皮具", "汽车", "工具", "五金", "装备", "照明", "器材",
+    "箱包", "皮具", "珠宝", "首饰", "汽车", "工具", "五金", "装备", "照明", "器材",
 )
 
 HANDWEAR_KEYWORDS = ("手套", "袖套", "冰袖", "护腕")
@@ -848,7 +849,7 @@ def _select_env_sheet(
             return True
         gfr = e.get("greenFoliageRatio") or e.get("green_foliage_ratio") or 0
         try:
-            return float(gfr) <= 0.42
+            return float(gfr) <= 0.36
         except (TypeError, ValueError):
             return True
 
@@ -918,8 +919,8 @@ def _select_env_sheet(
     }
 
 
-def _resolve_video_accessory_clause(anchor: Dict[str, Any], body_zone: str, snapshot: Optional[Dict[str, Any]] = None) -> str:
-    """生成视频兼容的非遮脸日常随身配饰（支持显式传入 accessory_hint_cn 或快照无遮脸配饰，严禁遮挡闭唇口型或与主品帽/眼镜冲突）。"""
+def _resolve_video_accessory_clause(anchor: Dict[str, Any], body_zone: str) -> str:
+    """生成视频兼容的非遮脸日常随身配饰（支持显式传入 accessory_hint_cn，严禁遮挡闭唇口型或与主品帽/眼镜冲突）。"""
     if body_zone == "object":
         return ""
     sku_txt = _clean_text(f"{anchor.get('sku_name') or ''} {anchor.get('cat_l3') or ''}")
@@ -1129,7 +1130,7 @@ def orchestrate(payload: Dict[str, Any]) -> Dict[str, Any]:
     obj_mode = _infer_object_presentation_mode(anchor) if body_zone == "object" else ""
     env = _select_env_sheet(snapshot, body_zone, used_envs, sku_id, slot_index, month, obj_mode=obj_mode, anchor=anchor)
 
-    acc_hint = _resolve_video_accessory_clause({**anchor, "accessory_hint_cn": payload.get("accessory_hint_cn") or anchor.get("accessory_hint_cn") or ""}, body_zone, snapshot)
+    acc_hint = _resolve_video_accessory_clause({**anchor, "accessory_hint_cn": payload.get("accessory_hint_cn") or anchor.get("accessory_hint_cn") or ""}, body_zone)
     stage1_prompt = _build_stage1_keyframe_prompt(anchor, mv, body_zone, persona, env, slot_index, accessory_hint_cn=acc_hint)
     timeline_prompt = _build_magi2_timeline_prompt(anchor, mv, body_zone, slot_index, audio_mode, env)
     theme_title, _ = SLOT_THEMES.get(slot_index, SLOT_THEMES[1])

@@ -89,6 +89,12 @@ function isVolcTosOriginUrl(parsed: URL): boolean {
   return host === 'volces.com' || host.endsWith('.volces.com');
 }
 
+function isVolcTosOriginRasterUrl(parsed: URL): boolean {
+  return (
+    isVolcTosOriginUrl(parsed) && /\.(?:jpe?g|png|webp)$/i.test(parsed.pathname)
+  );
+}
+
 function isDirectCloudStorageUrl(parsed: URL): boolean {
   const host = parsed.hostname.toLowerCase();
   if (!host) return false;
@@ -161,10 +167,12 @@ export function buildJdImageUrl(
         typeof window !== 'undefined' &&
         window.location.protocol === 'https:' &&
         parsed.protocol === 'http:';
-      // 无 CDN 的直连 .volces.com 源站缩略图统一走本机热缓存通道 (/api/jd/proxy-image?thumb=1)，避开源站实时转码慢响应
+      // 无 CDN 的 .volces.com 源站图片统一走后端热缓存通道（thumb=1 返回 480px WebP，原图返回 1920px 高清 WebP），
+      // 避开 TOS 源站直下原始大 JPEG 慢速限流（10–15s+）导致的大图预览超时降级；绑定 volccdn/自定义 CDN 后仍保持直连。
       if (
         !options?.forceProxy &&
         !isMixedContentHttp &&
+        !isVolcTosOriginRasterUrl(parsed) &&
         !(options?.thumb && isVolcTosOriginUrl(parsed)) &&
         isDirectCloudStorageUrl(parsed)
       ) {

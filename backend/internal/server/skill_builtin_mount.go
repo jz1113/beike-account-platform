@@ -111,6 +111,8 @@ func stripOfflineSkillResourceSection(body string) string {
 		"\n## 最终交付格式规范",
 		"\n## 脚本与配套资源清单",
 		"\n## 配套资源清单",
+		"\n## 调用契约",
+		"\n## CLI 契约",
 	} {
 		if idx := strings.Index(trimmed, marker); idx >= 0 && (earliest < 0 || idx < earliest) {
 			earliest = idx
@@ -238,7 +240,7 @@ func writeBuiltinSkillFilesIfMissing(skillDir string, fileMap map[string]string,
 	return entries, nil
 }
 
-// EnsureBuiltinCenterSkills 幂等挂载平台主控业务项目专属 Skill（智能筛图、商品多视图生成、京东种草文案、图文Prompt编排），保留同版本后台在线编辑正文不覆盖。
+// EnsureBuiltinCenterSkills 幂等挂载平台主控 7 大京东业务项目专属 Skill（智能筛图、商品多视图生成、标题文案生成、图文Prompt编排、视频Prompt编排、视觉素材提炼、摄影机构图总监），保留同版本后台在线人工编辑正文不覆盖。
 func EnsureBuiltinCenterSkills(st *store.Store, actor string) (int64, error) {
 	if st == nil {
 		return 0, nil
@@ -270,78 +272,78 @@ func EnsureBuiltinCenterSkills(st *store.Store, actor string) (int64, error) {
 			SkillCode:             SkillCodeJdSmartImageFilter,
 			DefaultName:           "智能筛图",
 			ProjectKeys:           append([]string(nil), jdSmartImageFilterAllowedProjects...),
-			Version:               "2.3.0",
+			Version:               "2.3.1",
 			Capabilities:          []string{"multimodal", "skill_agent"},
 			MountOnlyIfDiskExists: false,
 			FallbackFiles:         filterFiles,
 			DriftSyncPaths:        filterSync,
-			EnvLog:                "Python 3 标准库筛图裁决校验脚本（scripts/validate_filter_json.py）与 7 大品类甄别细则已全量内置就绪（v2.3.0），仅限京东图文与京东视频项目隔离调用。",
+			EnvLog:                "Python 3 标准库筛图裁决校验脚本（scripts/validate_filter_json.py）与 7 大品类差异化甄别细则已全量内置就绪（v2.3.1 精简去重版），仅限京东图文与京东视频项目隔离调用。",
 		},
 		{
 			SkillCode:             SkillCodeJdProductMultiview,
 			DefaultName:           "商品多视图生成",
 			ProjectKeys:           []string{"jd_graphic", "jd_video"},
-			Version:               "2.5.0",
+			Version:               "2.5.1",
 			Capabilities:          []string{"image", "multimodal"},
 			MountOnlyIfDiskExists: false,
 			FallbackFiles:         multiviewFiles,
 			DriftSyncPaths:        multiviewSync,
-			EnvLog:                "商品 16:9 多视图生成规范、16:9 主模板、多品类盘点与成图终审模板已全量内置就绪（v2.5.0）；支持 Logo/商品文字三级逐字锁、逐面防串标与 VLM 质检自愈。",
+			EnvLog:                "商品 16:9 多视图生成规范、16:9 主模板、多品类盘点与成图终审模板已全量内置就绪（v2.5.1 精简去重 + 侧挂防造背 + VLM glm-5.3-flash）。",
 		},
 		{
 			SkillCode:             SkillCodeJdSeedCopywriting,
 			DefaultName:           "标题文案生成",
 			ProjectKeys:           []string{"jd_graphic", "jd_video"},
-			Version:               "2.8.0",
+			Version:               "2.8.1",
 			Capabilities:          []string{"multimodal", "ai_databank"},
 			MountOnlyIfDiskExists: false,
 			FallbackFiles:         copyFiles,
 			DriftSyncPaths:        copySync,
-			EnvLog:                "京东种草标题文案规范（v2.8.0 全量内置：图文/15s短视频/工作台AI辅助模板全外置 + 31KB品类打法库 + 纯素面/Logo与缺视角硬锁 + 9层合规门禁）已就绪。",
+			EnvLog:                "京东种草标题文案规范（v2.8.1 五重复读瘦身 + 标杆纠偏 + overlay_badges/宠物白名单/首行缩进机检修复 + 9层合规门禁）已就绪。",
 		},
 		{
 			SkillCode:             SkillCodeJdGraphicPromptOrchestrator,
 			DefaultName:           "图文Prompt编排",
 			ProjectKeys:           []string{"jd_graphic"},
-			Version:               "4.2.0",
+			Version:               "4.2.1",
 			Capabilities:          []string{"multimodal", "text", "skill_agent"},
 			MountOnlyIfDiskExists: false,
 			FallbackFiles:         orchFiles,
 			DriftSyncPaths:        orchSync,
-			EnvLog:                "京东图文 Prompt 编排脚本（v4.2.0 Stage A→B 实景定妆 + 上游 96 字 Logo/文字真值锁 + 部位/室内外自适应 + 8空镜池/地面构图/通用形态桶/类目镜头配方联动）已就绪。",
+			EnvLog:                "京东图文 Prompt 编排脚本（v4.2.1 7大部位路由对齐 + RGBA透明线稿白底修复 + 电子屏壁纸规范 + 色卡单一真源 + 在线CLI截断）已就绪。",
 		},
 		{
 			SkillCode:             SkillCodeJdVideoPromptOrchestrator,
 			DefaultName:           "视频Prompt编排",
 			ProjectKeys:           []string{"jd_video"},
-			Version:               "1.1.0",
+			Version:               "1.1.1",
 			Capabilities:          []string{"multimodal", "text", "skill_agent"},
 			MountOnlyIfDiskExists: false,
 			FallbackFiles:         videoOrchFiles,
 			DriftSyncPaths:        videoOrchSync,
-			EnvLog:                "京东视频 Prompt 编排脚本（v1.1.0 全行业6部位路由 + 9:16底部小黄车避让首镜 + 纯素面/文字硬锁 + 5槽位分镜差异化 + MAGI-2前置门禁）已就绪。",
+			EnvLog:                "京东视频 Prompt 编排脚本（v1.1.1 全行业6部位路由纠偏 + 冬季绿叶0.36阈值统一 + 9:16底部小黄车避让首镜 + MAGI-2前置门禁）已就绪。",
 		},
 		{
 			SkillCode:             SkillCodeJdSeedAssetDistiller,
 			DefaultName:           "视觉素材提炼",
 			ProjectKeys:           []string{"jd_graphic"},
-			Version:               "7.3.0",
+			Version:               "8.0.0",
 			Capabilities:          []string{"multimodal", "image", "skill_agent"},
 			MountOnlyIfDiskExists: false,
 			FallbackFiles:         distillerFiles,
 			DriftSyncPaths:        distillerSync,
-			EnvLog:                "视觉素材清洗与动态提炼引擎（v7.3.0 模块化 distiller_core + 场景8池/动作7池 + 标签防误标校验 + 平台快照闭环）已内置纳管。",
+			EnvLog:                "视觉素材清洗与动态提炼引擎（v8.0.0 7步敏捷清洗流水线 + 分文件夹初筛 + <48GB Qwen-Image-2.1-Turbo 6步高画质 / >=48GB FLUX.2-klein-9B + 场景8池/动作7池 + 安全加固）已内置纳管。",
 		},
 		{
 			SkillCode:             SkillCodePhotographerComposition,
 			DefaultName:           "摄影机构图总监",
 			ProjectKeys:           []string{"jd_graphic", "jd_video"},
-			Version:               "2.2.0",
+			Version:               "2.2.1",
 			Capabilities:          []string{"image", "skill_agent"},
 			MountOnlyIfDiskExists: false,
 			FallbackFiles:         compFiles,
 			DriftSyncPaths:        compSync,
-			EnvLog:                "摄影师构图与手机焦段总监（v2.2.0 RGBA白底兼容 + 分辨率自适应净底 + 四象限二创 + iOS对焦框取景器）已内置纳管。",
+			EnvLog:                "摄影师构图与手机焦段总监（v2.2.1 抗锯齿高清净底重排 + 四象限二创 + 768×1336 iOS二段式取景导引）已内置纳管。",
 		},
 	}
 
@@ -360,7 +362,52 @@ func EnsureBuiltinCenterSkills(st *store.Store, actor string) (int64, error) {
 			firstSkillID = id
 		}
 	}
+	ensureLegacyJdGraphicSopMaterialSynced(st, actor)
 	return firstSkillID, nil
+}
+
+// ensureLegacyJdGraphicSopMaterialSynced 若数据库中仍存有旧版 v1.0 冲突 SOP 知识库（强制分点+选码收尾），自动升级对齐至最新 v2.8.1 规范。
+func ensureLegacyJdGraphicSopMaterialSynced(st *store.Store, actor string) {
+	mats, err := st.ListCenterMaterials()
+	if err != nil {
+		return
+	}
+	const updatedSummary = "包含全局禁做红线、12~20字标题与断句铁律、80~250字顶格单换行不空行正文（模式A自然段/模式B分点分流）、9层违禁词与跨词连读避坑及3:4视觉门禁。"
+	const updatedContent = `# 京东商品种草图文项目需求与执行 SOP（全量精炼版）
+
+## 一、全局硬指标与禁做红线
+1. SKU 挂载与产能：1 篇仅挂 1 个 SKU；1 个 SKU 最多生成 5 篇内容，严禁 5 篇同一创作方向/雷同角度。
+2. 套装与关联商品：商卡/标题/文案为套装时，组图必须展示全套单品；封面核心品必须在 SKU 内。
+3. 对比类边界：严禁拔草/吐槽；严禁跨品牌对比；仅可做同品牌不同型号客观对比（Apple 例外，禁任何他牌同框）。
+4. 全面禁做类目：内衣类（禁上身）、蓝帽保健品、国药准字药品、一二三类医疗器械（普通健康周边仅可写生活体验）。
+
+## 二、标题标准（12～20 字，推荐 13～17 字）
+1. 12～15 字用紧凑单句，16～20 字必须用标准中文标点或全角「｜」拆双分句；严禁用空格断句、半角标点或句尾句号。
+2. 服饰/家居/美食默认不生硬植入品牌名（3C 型号/相机器材/IP 联名编号可按事实自然提及）；禁功效夸大词与品控广告腔；功效词必须与商详备案 100% 一致。
+3. 剔除过期节日、过期价与反季词（忽略商详“26春季新品”等货盘批次词）；避开「冬日治愈(日治)/宝藏独立(藏独)」等跨词连读。
+
+## 三、正文文案标准（80～250 字，推荐 125～180 字）
+1. 必加全角中文标点；所有自然段顶格对齐无首行缩进，段间单换行 \n 严禁空行；严禁连续 9 字照抄商详，数值参数 100% 核对商详与成图可见性。
+2. 结构分流：穿戴/配饰/美妆/家居（Slot 1～4）用 2～3 个紧凑自然口语短段（禁用分点与客服选码/洗护尾巴）；3C/户外照明工具/4 步菜谱/多件套/Slot 5 用自然段开篇 + 2～3 条「· 记忆锚点｜核实参数 + 真实体感」+ 自然收尾。严禁营销套话与未出镜脑补。
+3. 专项必填：3C 摄影必注器材型号 + 光圈；商超菜谱必齐 4 步及分量时长；宠物食品可合规写商详营养消化表现（禁兽药治病）；生鲜水果禁医疗保健功效。
+
+## 四、图片规格与视觉门禁
+1. 数量与画幅：每篇 3～20 张（自动生产标准 4 张），3:4 竖图（1440×1920，≥1080P），四周留 8%～10% 安全边距，禁 AI 直出大段花字。
+2. 零盗用与专项：严禁直接用/抠商详原图；纯素面禁标、缺背禁拍禁写；Apple 机身完整无遮挡且禁他牌对比；电视/显示器屏幕严禁影视剧画面。`
+
+	for _, m := range mats {
+		if !strings.EqualFold(strings.TrimSpace(m.AssetCode), "jd-graphic-sop-full") {
+			continue
+		}
+		if strings.Contains(m.Content, "去 AI 味三段式：①真实生活痛点切入（1~2句）→ ②2~4点") || strings.Contains(m.Summary, "去AI味三段式正文") {
+			m.Summary = updatedSummary
+			m.Content = updatedContent
+			m.FullText = updatedContent
+			m.UpdatedBy = actor
+			_, _ = st.SaveCenterMaterial(m)
+		}
+		break
+	}
 }
 
 type builtinSkillMountSpec struct {
@@ -479,6 +526,22 @@ func ensureJdProjectSkillMounted(st *store.Store, existing *model.CenterSkill, a
 		}
 
 		needSave := origDir == "" || doubleUploads || missingAbsDir || driftDetected || (len(entries) > 0 && skillFileEntriesDiffer(existing.Files, entries))
+		// 系统维护的内置项目技能补齐缺失的默认项目授权（例如老库中 jd-seed-copywriting 缺 jd_video）
+		if isSystemActor && strings.EqualFold(strings.TrimSpace(existing.ScopeType), "project") && len(spec.ProjectKeys) > 0 {
+			existingKeys := make(map[string]bool, len(existing.ProjectKeys))
+			for _, pk := range existing.ProjectKeys {
+				if k := strings.TrimSpace(pk); k != "" {
+					existingKeys[k] = true
+				}
+			}
+			for _, reqPK := range spec.ProjectKeys {
+				if reqPK != "" && !existingKeys[reqPK] {
+					existing.ProjectKeys = append(existing.ProjectKeys, reqPK)
+					existingKeys[reqPK] = true
+					needSave = true
+				}
+			}
+		}
 		if versionChanged || (skillMDDrifted && promptUnlocked) {
 			var skillRaw []byte
 			loadedFromDisk := false
@@ -749,7 +812,9 @@ func (s *Server) resolveProjectSkillPrompt(projectKey, skillCode string, allowed
 	}
 	if strings.EqualFold(skillCode, SkillCodeJdSmartImageFilter) ||
 		strings.EqualFold(skillCode, SkillCodeJdProductMultiview) ||
-		strings.EqualFold(skillCode, SkillCodeJdSeedCopywriting) {
+		strings.EqualFold(skillCode, SkillCodeJdSeedCopywriting) ||
+		strings.EqualFold(skillCode, SkillCodeJdGraphicPromptOrchestrator) ||
+		strings.EqualFold(skillCode, SkillCodeJdVideoPromptOrchestrator) {
 		body = stripOfflineSkillResourceSection(body)
 	}
 
