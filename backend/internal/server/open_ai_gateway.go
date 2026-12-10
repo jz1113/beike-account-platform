@@ -471,7 +471,7 @@ func (s *Server) handleServeOpenAiFile(w http.ResponseWriter, r *http.Request) {
 		authorized = true
 	}
 	if !authorized {
-		if _, user, errCode, _ := s.verifyAnyRequestUser(r); errCode == 0 && user != nil {
+		if _, user, errCode, _ := s.verifyAnyRequestUser(r); errCode == 0 && user != nil && user.Role != "c_user" {
 			authorized = true
 		}
 	}
@@ -495,6 +495,7 @@ func (s *Server) handleServeOpenAiFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "文件不存在")
 		return
 	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	http.ServeFile(w, r, full)
 }
 

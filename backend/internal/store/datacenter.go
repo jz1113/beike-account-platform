@@ -1139,6 +1139,9 @@ func (s *Store) SaveTechApiKey(k model.TechApiKey) error {
 }
 
 func (s *Store) SaveTechApiKeyReturning(k model.TechApiKey) (model.TechApiKey, error) {
+	if k.ID < 0 {
+		return k, errors.New("无效的接口凭证 ID")
+	}
 	now := time.Now().UnixMilli()
 	normalizeTechKeyScope(&k)
 	projCSV := strings.Join(k.ProjectKeys, ",")
@@ -1166,7 +1169,7 @@ func (s *Store) SaveTechApiKeyReturning(k model.TechApiKey) (model.TechApiKey, e
 		k.HasSecret = strings.TrimSpace(k.AppSecret) != ""
 		return k, nil
 	}
-	res, err := s.db.Exec(`
+	id, err := s.db.InsertReturningID(`
 		INSERT INTO tech_api_keys (direction, scope_type, project_keys, channel, name, endpoint, app_key, app_secret, extra_config, enabled, remark, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		k.Direction, k.ScopeType, projCSV, k.Channel, k.Name, k.Endpoint, k.AppKey, k.AppSecret, k.ExtraConfig, boolToInt(k.Enabled), k.Remark, now,
@@ -1174,9 +1177,7 @@ func (s *Store) SaveTechApiKeyReturning(k model.TechApiKey) (model.TechApiKey, e
 	if err != nil {
 		return k, err
 	}
-	if id, idErr := res.LastInsertId(); idErr == nil && id > 0 {
-		k.ID = id
-	}
+	k.ID = id
 	k.UpdatedAt = now
 	k.HasSecret = strings.TrimSpace(k.AppSecret) != ""
 	return k, nil

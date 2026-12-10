@@ -235,3 +235,49 @@ func TestFindActiveInboundKeyRejectsAppKeyAndMatchesSecretOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestSaveTechApiKeyReturningValidatesIDAndPreservesSecret(t *testing.T) {
+	st := openSecurityTestStore(t)
+
+	if _, err := st.SaveTechApiKeyReturning(model.TechApiKey{
+		ID:        -1,
+		Direction: "inbound",
+		Name:      "negative-id",
+		AppSecret: "bk_live_neg_0001",
+	}); err == nil {
+		t.Fatalf("负 ID 应被 SaveTechApiKeyReturning 拒绝")
+	}
+
+	created, err := st.SaveTechApiKeyReturning(model.TechApiKey{
+		Direction: "inbound",
+		ScopeType: "global",
+		Channel:   "通用开放API",
+		Name:      "returning-id-key",
+		AppKey:    "bk_app_ret01",
+		AppSecret: "bk_live_returning_secret_8899",
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatalf("SaveTechApiKeyReturning 创建失败: %v", err)
+	}
+	if created.ID <= 0 || !created.HasSecret || created.AppSecret != "bk_live_returning_secret_8899" {
+		t.Fatalf("创建后应返回有效自增 ID 与明文，实际=%+v", created)
+	}
+
+	updated, err := st.SaveTechApiKeyReturning(model.TechApiKey{
+		ID:        created.ID,
+		Direction: "inbound",
+		ScopeType: "global",
+		Channel:   "通用开放API",
+		Name:      "returning-id-key-v2",
+		AppKey:    "bk_app_ret01",
+		AppSecret: MaskTechApiSecret(created.AppSecret),
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatalf("脱敏掩码更新失败: %v", err)
+	}
+	if updated.AppSecret != "bk_live_returning_secret_8899" {
+		t.Fatalf("传入脱敏掩码更新时应保留原库明文，实际=%q", updated.AppSecret)
+	}
+}

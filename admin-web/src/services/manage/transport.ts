@@ -287,6 +287,16 @@ export function buildTicketedDownloadUrl(path: string, ticket: string): string {
   }
 }
 
+function triggerFallbackAnchorNavigation(href: string) {
+  if (typeof document === 'undefined' || !document.body) return;
+  const a = document.createElement('a');
+  a.href = href;
+  a.rel = 'noopener noreferrer';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
 /** 新窗口打开受保护的导出/下载/预览接口时，优先换取短时单次 ?ticket= 替代长效 ?token= */
 export async function openAuthedUrlWithTicket(
   path: string,
@@ -294,12 +304,24 @@ export async function openAuthedUrlWithTicket(
 ): Promise<string> {
   if (typeof window === 'undefined') return path;
   if (!isSameOriginApiPath(path)) {
-    window.open(path, target, 'noopener,noreferrer');
+    const popup = window.open(path, target, 'noopener,noreferrer');
+    if (!popup) {
+      triggerFallbackAnchorNavigation(path);
+    }
     return path;
   }
-  const ticket = await requestDownloadTicket();
+  let ticket = '';
+  try {
+    ticket = await requestDownloadTicket();
+  } catch {
+    // 错误提示或 401 会话失效已由 requestDownloadTicket 统一处理，避免调用方产生未捕获 Promise Rejection
+    return '';
+  }
   const ticketedUrl = buildTicketedDownloadUrl(path, ticket);
-  window.open(ticketedUrl, target, 'noopener,noreferrer');
+  const popup = window.open(ticketedUrl, target, 'noopener,noreferrer');
+  if (!popup) {
+    triggerFallbackAnchorNavigation(ticketedUrl);
+  }
   return ticketedUrl;
 }
 

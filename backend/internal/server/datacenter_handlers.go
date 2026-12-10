@@ -1500,8 +1500,19 @@ func (s *Server) handleSaveTechKey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "参数解析失败")
 		return
 	}
-	if idStr := r.PathValue("id"); idStr != "" {
-		k.ID, _ = strconv.ParseInt(idStr, 10, 64)
+	if k.ID < 0 {
+		writeErr(w, http.StatusBadRequest, "无效的接口凭证 ID")
+		return
+	}
+	if idStr := strings.TrimSpace(r.PathValue("id")); idStr != "" {
+		parsedID, err := strconv.ParseInt(idStr, 10, 64)
+		if err != nil || parsedID <= 0 {
+			writeErr(w, http.StatusBadRequest, "无效的接口凭证 ID")
+			return
+		}
+		k.ID = parsedID
+	} else if r.Method == http.MethodPost {
+		k.ID = 0
 	}
 	isCreate := k.ID == 0
 	secretRotated := !store.IsMaskedOrEmptyTechSecret(k.AppSecret)

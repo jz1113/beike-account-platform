@@ -1,8 +1,10 @@
 package server
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -58,6 +61,9 @@ func TestOpenAiFileRequiresAuthOrValidSignature(t *testing.T) {
 	h.ServeHTTP(recSigned, httptest.NewRequest(http.MethodGet, signedURL, nil))
 	if recSigned.Code != http.StatusOK || recSigned.Body.String() != string(demoContent) {
 		t.Fatalf("有效签名访问应返回 200 且内容一致，实际=%d body=%q", recSigned.Code, recSigned.Body.String())
+	}
+	if cc := strings.ToLower(recSigned.Header().Get("Cache-Control")); !strings.Contains(cc, "private") || !strings.Contains(cc, "no-store") {
+		t.Fatalf("开放产物响应必须携带 Cache-Control: private, no-store，实际=%q", recSigned.Header().Get("Cache-Control"))
 	}
 
 	// 3. 篡改文件名（沿用 demo.png 的 exp/sig 访问 other.png）返回 403
@@ -121,6 +127,29 @@ func TestOpenAiFileRequiresAuthOrValidSignature(t *testing.T) {
 	h.ServeHTTP(recCookie, reqCookie)
 	if recCookie.Code != http.StatusOK {
 		t.Fatalf("已登录 SSO Cookie 访问应返回 200，实际=%d body=%s", recCookie.Code, recCookie.Body.String())
+	}
+
+	// 7b. 公众创作者账号 c_user 禁止凭共享 SSO Cookie 或 Bearer JWT 无签名跨端访问管理端产物
+	cUser, err := st.CreateUser(model.User{Username: "open_file_cuser", Nickname: "公众创作者", Role: "c_user", BizLine: "yuntu", Status: 1}, "Pass123456!")
+	if err != nil {
+		t.Fatalf("创建 c_user 失败: %v", err)
+	}
+	cUserTok := makeAuthToken(t, secret, cUser)
+
+	reqCUserBearer := httptest.NewRequest(http.MethodGet, "/api/open/v1/files/demo.png", nil)
+	reqCUserBearer.Header.Set("Authorization", "Bearer "+cUserTok)
+	recCUserBearer := httptest.NewRecorder()
+	h.ServeHTTP(recCUserBearer, reqCUserBearer)
+	if recCUserBearer.Code != http.StatusUnauthorized {
+		t.Fatalf("c_user 携 Bearer 无签名访问产物应返回 401，实际=%d body=%s", recCUserBearer.Code, recCUserBearer.Body.String())
+	}
+
+	reqCUserCookie := httptest.NewRequest(http.MethodGet, "/api/open/v1/files/demo.png", nil)
+	reqCUserCookie.AddCookie(&http.Cookie{Name: ssoCookieName, Value: cUserTok})
+	recCUserCookie := httptest.NewRecorder()
+	h.ServeHTTP(recCUserCookie, reqCUserCookie)
+	if recCUserCookie.Code != http.StatusUnauthorized {
+		t.Fatalf("c_user 凭共享 SSO Cookie 无签名访问产物应返回 401，实际=%d body=%s", recCUserCookie.Code, recCUserCookie.Body.String())
 	}
 
 	inboundSecret := "bk_live_open_file_key_1234567890"
@@ -369,6 +398,50 @@ func TestTechApiKeysMaskedInListAndPreservedOnUpdate(t *testing.T) {
 	if recNew := doJSONRequest(t, h, http.MethodGet, "/api/open/v1/models", rotatedSecret, nil); recNew.Code != http.StatusOK {
 		t.Fatalf("轮换后新密钥应通过网关返回 200，实际=%d body=%s", recNew.Code, recNew.Body.String())
 	}
+
+	// 6. 边界校验：非法路径 ID 返回 400；负 ID 返回 400；POST 携带既有 ID 时强制新建不覆盖旧记录
+	for _, badPath := range []string{"/api/tech/keys/abc", "/api/tech/keys/0", "/api/tech/keys/-3"} {
+		recBad := doJSONRequest(t, h, http.MethodPut, badPath, adminTok, map[string]any{
+			"name":      "非法ID更新",
+			"direction": "inbound",
+		})
+		if recBad.Code != http.StatusBadRequest {
+			t.Fatalf("PUT %s 应返回 400，实际=%d body=%s", badPath, recBad.Code, recBad.Body.String())
+		}
+	}
+	recNegPost := doJSONRequest(t, h, http.MethodPost, "/api/tech/keys", adminTok, map[string]any{
+		"id":        -9,
+		"name":      "负ID创建",
+		"direction": "inbound",
+		"appSecret": "bk_live_neg_id_secret_0001",
+	})
+	if recNegPost.Code != http.StatusBadRequest {
+		t.Fatalf("POST 传负 ID 应返回 400，实际=%d body=%s", recNegPost.Code, recNegPost.Body.String())
+	}
+	recPostWithExistingID := doJSONRequest(t, h, http.MethodPost, "/api/tech/keys", adminTok, map[string]any{
+		"id":        keyID,
+		"direction": "inbound",
+		"scopeType": "global",
+		"channel":   "通用开放API",
+		"name":      "POST强制新建不覆盖",
+		"endpoint":  "/api/open/v1/*",
+		"appKey":    "bk_app_new_create",
+		"appSecret": "bk_live_new_created_secret_5544",
+		"enabled":   true,
+	})
+	if recPostWithExistingID.Code != http.StatusOK {
+		t.Fatalf("POST 携既有 ID 强制新建应返回 200，实际=%d body=%s", recPostWithExistingID.Code, recPostWithExistingID.Body.String())
+	}
+	var newCreatedResp struct {
+		Data model.TechApiKey `json:"data"`
+	}
+	_ = json.Unmarshal(recPostWithExistingID.Body.Bytes(), &newCreatedResp)
+	if newCreatedResp.Data.ID <= 0 || newCreatedResp.Data.ID == keyID {
+		t.Fatalf("POST 应分配全新 ID 而非覆盖 keyID=%d，实际=%+v", keyID, newCreatedResp.Data)
+	}
+	if orig, err := st.GetTechApiKey(keyID); err != nil || orig == nil || orig.AppSecret != rotatedSecret {
+		t.Fatalf("原记录 keyID=%d 不应被 POST 覆盖，实际=%+v err=%v", keyID, orig, err)
+	}
 }
 
 func TestShortLivedDownloadTicketSingleUse(t *testing.T) {
@@ -462,4 +535,187 @@ func TestShortLivedDownloadTicketSingleUse(t *testing.T) {
 	if recPost.Code != http.StatusUnauthorized {
 		t.Fatalf("POST 请求携带 ?ticket= 不得通过鉴权，应返回 401，实际=%d body=%s", recPost.Code, recPost.Body.String())
 	}
+}
+
+func TestJdGraphicAiAndAgentImageResponsesSignOpenAiFiles(t *testing.T) {
+	srv, st, secret := setupTestServer(t)
+	h := srv.Handler()
+
+	// 1x1 有效 PNG，供上游模拟返回 b64_json 落盘至 ai-outputs 并生成 /api/open/v1/files/<name>
+	pngBytes, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0X8AAAAASUVORK5CYII=")
+	if err != nil {
+		t.Fatalf("解码测试 PNG 失败: %v", err)
+	}
+	pngB64 := base64.StdEncoding.EncodeToString(pngBytes)
+
+	var (
+		mu              sync.Mutex
+		chatTurns       int
+		toolMsgToLLM    string
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/images/generations"):
+			_, _ = fmt.Fprintf(w, `{"created":1700000000,"data":[{"b64_json":%q}]}`, pngB64)
+		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			rawBody, _ := io.ReadAll(r.Body)
+			// 仅当请求携带 Agent tools 定义时进入多轮工具调用剧本（避免 Prompt 增强调用误消耗轮次）
+			if !strings.Contains(string(rawBody), `"tools"`) {
+				_, _ = io.WriteString(w, `{"id":"pe-chat","choices":[{"message":{"role":"assistant","content":"增强后的实拍提示词"}}]}`)
+				return
+			}
+			mu.Lock()
+			chatTurns++
+			turn := chatTurns
+			if turn >= 2 {
+				var reqPayload struct {
+					Messages []struct {
+						Role    string `json:"role"`
+						Content string `json:"content"`
+					} `json:"messages"`
+				}
+				_ = json.Unmarshal(rawBody, &reqPayload)
+				for _, msg := range reqPayload.Messages {
+					if msg.Role == "tool" {
+						toolMsgToLLM = msg.Content
+					}
+				}
+			}
+			mu.Unlock()
+			if turn == 1 {
+				_, _ = io.WriteString(w, `{"id":"chat-1","choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_img_1","type":"function","function":{"name":"generate_image","arguments":"{\"skill_code\":\"img_sign_skill\",\"prompt\":\"户外防风冲锋衣实拍\",\"aspect_ratio\":\"3:4\"}"}}]}}]}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"id":"chat-2","choices":[{"message":{"role":"assistant","content":"已完成打样生图"}}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	siteID, err := st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "签名回归测试站点",
+		BaseURL:         upstream.URL,
+		APIKey:          "sk-sign-test-site-key",
+		ProtocolMode:    "openai_relay",
+		SupportedModels: []string{"gpt-image-2", "glm-5.3-flash"},
+		AllowAnyModel:   true,
+		Priority:        1,
+		Enabled:         true,
+	})
+	if err != nil {
+		t.Fatalf("保存测试站点失败: %v", err)
+	}
+	if _, err := st.UpdateProjectAiConfig("jd_graphic", true, []string{"skill_agent", "multimodal", "image"}, "开启图文生图与小Agent", "admin"); err != nil {
+		t.Fatalf("开启 jd_graphic AI 配置失败: %v", err)
+	}
+	if _, err := st.SaveCenterSkill(model.CenterSkill{
+		SkillCode:    "img_sign_skill",
+		Name:         "签名测试生图技能",
+		ScopeType:    "global",
+		AutoInvoke:   true,
+		Capabilities: []string{"image"},
+		BuiltinTools: []string{"generate_image"},
+		Enabled:      true,
+		UpdatedBy:    "admin",
+	}); err != nil {
+		t.Fatalf("保存测试技能失败: %v", err)
+	}
+
+	admin, err := st.CreateUser(model.User{
+		Username:        "jd_sign_admin",
+		Nickname:        "签名测试管理员",
+		Role:            "admin",
+		BizLine:         "all",
+		AllowedProjects: []string{"jd_graphic"},
+		YuntuEnabled:    true,
+		Status:          1,
+	}, "Pass123456!")
+	if err != nil {
+		t.Fatalf("创建管理员失败: %v", err)
+	}
+	adminTok := makeAuthToken(t, secret, admin)
+
+	assertSignedOpenFileURL := func(label, gotURL, taskID string) {
+		t.Helper()
+		if !strings.HasPrefix(gotURL, "/api/open/v1/files/") || !strings.Contains(gotURL, "exp=") || !strings.Contains(gotURL, "sig=") {
+			t.Fatalf("%s 返回的本地产物 URL 必须自动携带 exp/sig 签名，实际=%q", label, gotURL)
+		}
+		recFile := httptest.NewRecorder()
+		h.ServeHTTP(recFile, httptest.NewRequest(http.MethodGet, gotURL, nil))
+		if recFile.Code != http.StatusOK {
+			t.Fatalf("%s 返回的签名 URL 匿名拉取应返回 200，实际=%d body=%s", label, recFile.Code, recFile.Body.String())
+		}
+		if taskID != "" {
+			saved, gErr := st.GetAiTask(taskID)
+			if gErr != nil || saved == nil || len(saved.ResultURLs) == 0 {
+				t.Fatalf("%s 查询持久化任务失败: saved=%+v err=%v", label, saved, gErr)
+			}
+			if strings.Contains(saved.ResultURLs[0], "?") {
+				t.Fatalf("%s 持久化任务的 ResultURLs 不应被签名参数污染，实际=%q", label, saved.ResultURLs[0])
+			}
+		}
+	}
+
+	// 1. POST /api/jd/graphic/ai-assist (sample_image) 响应自动签名
+	recAssist := doJSONRequest(t, h, http.MethodPost, "/api/jd/graphic/ai-assist", adminTok, map[string]any{
+		"mode":        "sample_image",
+		"imagePrompt": "实拍冲锋衣户外打样",
+		"imageModel":  "gpt-image-2",
+		"imageSiteId": siteID,
+	})
+	if recAssist.Code != http.StatusOK {
+		t.Fatalf("sample_image 请求应返回 200，实际=%d body=%s", recAssist.Code, recAssist.Body.String())
+	}
+	var assistResp struct {
+		Data model.AiTask `json:"data"`
+	}
+	if err := json.Unmarshal(recAssist.Body.Bytes(), &assistResp); err != nil {
+		t.Fatalf("解析 sample_image 响应失败: %v", err)
+	}
+	if len(assistResp.Data.ResultURLs) == 0 {
+		t.Fatalf("sample_image 应返回至少 1 条本地产物 URL，实际=%+v", assistResp.Data)
+	}
+	assertSignedOpenFileURL("handleJdGraphicAiAssist(sample_image)", assistResp.Data.ResultURLs[0], assistResp.Data.TaskID)
+
+	// 2. GET /api/jd/graphic/ai-tasks/{taskId} 响应自动签名
+	recTask := doJSONRequest(t, h, http.MethodGet, "/api/jd/graphic/ai-tasks/"+assistResp.Data.TaskID+"?refresh=0", adminTok, nil)
+	if recTask.Code != http.StatusOK {
+		t.Fatalf("查询 jd_graphic AI 任务应返回 200，实际=%d body=%s", recTask.Code, recTask.Body.String())
+	}
+	var jdTaskResp struct {
+		Data model.AiTask `json:"data"`
+	}
+	if err := json.Unmarshal(recTask.Body.Bytes(), &jdTaskResp); err != nil {
+		t.Fatalf("解析 jd_graphic 任务响应失败: %v", err)
+	}
+	if len(jdTaskResp.Data.ResultURLs) == 0 {
+		t.Fatalf("jd_graphic 任务应返回产物 URL，实际=%+v", jdTaskResp.Data)
+	}
+	assertSignedOpenFileURL("handleGetJdGraphicAiTask", jdTaskResp.Data.ResultURLs[0], jdTaskResp.Data.TaskID)
+
+	// 3. POST /api/datacenter/agent/run 调用 generate_image 工具回传给模型的 resultUrls 自动签名
+	recAgent := doJSONRequest(t, h, http.MethodPost, "/api/datacenter/agent/run", adminTok, map[string]any{
+		"projectKey": "jd_graphic",
+		"skillCode":  "img_sign_skill",
+		"prompt":     "请帮我生成一张实拍冲锋衣样图",
+	})
+	if recAgent.Code != http.StatusOK {
+		t.Fatalf("agent/run 应返回 200，实际=%d body=%s", recAgent.Code, recAgent.Body.String())
+	}
+	mu.Lock()
+	capturedToolJSON := toolMsgToLLM
+	mu.Unlock()
+	var agentToolPayload struct {
+		TaskID     string   `json:"taskId"`
+		ResultURLs []string `json:"resultUrls"`
+	}
+	if err := json.Unmarshal([]byte(capturedToolJSON), &agentToolPayload); err != nil {
+		t.Fatalf("解析 agent generate_image 工具输出失败: err=%v raw=%q", err, capturedToolJSON)
+	}
+	if len(agentToolPayload.ResultURLs) == 0 {
+		t.Fatalf("agent generate_image 工具输出缺少 resultUrls: %q", capturedToolJSON)
+	}
+	assertSignedOpenFileURL("handleRunInternalAgent(generate_image)", agentToolPayload.ResultURLs[0], agentToolPayload.TaskID)
 }

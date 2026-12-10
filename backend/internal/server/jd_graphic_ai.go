@@ -1163,7 +1163,7 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 			}
 		}
 		s.store.RecordBizLog("jd_graphic", orgID, orgName, uid, actorName, "AI概念打样生图", req.DirectionTag, "TaskID="+task.TaskID)
-		writeOK(w, task)
+		writeOK(w, s.signAiTaskForResponse(task))
 
 	case "audit_review":
 		if isSkillDisabledOrForbiddenErr(copySkErr) {
@@ -1277,7 +1277,7 @@ func (s *Server) handleGetJdGraphicAiTask(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	writeOK(w, task)
+	writeOK(w, s.signAiTaskForResponse(task))
 }
 
 func strconvParsePositiveInt64(raw string) (int64, error) {

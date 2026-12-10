@@ -199,7 +199,7 @@ describe('manage transport 文件上传快照与导出下载', () => {
   });
 
   it('requestDownloadTicket 申请短时单次票据并由 openAuthedUrlWithTicket 拼接 ?ticket= 而非 ?token=', async () => {
-    const openMock = vi.fn();
+    const openMock = vi.fn(() => ({}) as Window);
     vi.stubGlobal('window', {
       location: new URL('https://example.test/manage/datacenter/materials'),
       open: openMock,
@@ -254,7 +254,7 @@ describe('manage transport 文件上传快照与导出下载', () => {
   });
 
   it('openAuthedUrlWithTicket 不会向外部域名或非 /api/ 路径申请或泄露票据', async () => {
-    const openMock = vi.fn();
+    const openMock = vi.fn(() => ({}) as Window);
     vi.stubGlobal('window', {
       location: new URL('https://example.test/manage/'),
       open: openMock,
@@ -272,5 +272,75 @@ describe('manage transport 文件上传快照与导出下载', () => {
       '_blank',
       'noopener,noreferrer',
     );
+  });
+
+  it('window.open 被弹窗拦截返回 null 时，自动回退为临时 <a> 标签触发下载', async () => {
+    const fakeAnchor = {
+      href: '',
+      rel: '',
+      click: vi.fn(),
+      remove: vi.fn(),
+    };
+    const appendChild = vi.fn();
+    vi.stubGlobal('document', {
+      createElement: vi.fn(() => fakeAnchor),
+      body: { appendChild },
+    });
+    const openMock = vi.fn(() => null);
+    vi.stubGlobal('window', {
+      location: new URL('https://example.test/manage/datacenter/skills'),
+      open: openMock,
+    });
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          success: true,
+          code: 0,
+          msg: 'ok',
+          data: { ticket: 'dl_fallback_777', expiresInSec: 60 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const opened = await openAuthedUrlWithTicket(
+      '/api/datacenter/skills/8/download',
+    );
+    expect(opened).toBe(
+      'https://example.test/api/datacenter/skills/8/download?ticket=dl_fallback_777',
+    );
+    expect(openMock).toHaveBeenCalledOnce();
+    expect(fakeAnchor.href).toBe(opened);
+    expect(fakeAnchor.rel).toBe('noopener noreferrer');
+    expect(appendChild).toHaveBeenCalledWith(fakeAnchor);
+    expect(fakeAnchor.click).toHaveBeenCalledOnce();
+    expect(fakeAnchor.remove).toHaveBeenCalledOnce();
+  });
+
+  it('requestDownloadTicket 失败时 openAuthedUrlWithTicket 吞错返回空串而不抛出未捕获拒绝', async () => {
+    const openMock = vi.fn();
+    vi.stubGlobal('window', {
+      location: new URL('https://example.test/manage/datacenter/materials'),
+      open: openMock,
+    });
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          success: false,
+          code: 500,
+          errorMessage: '票据服务暂不可用',
+        }),
+        { status: 500, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const opened = await openAuthedUrlWithTicket(
+      '/api/datacenter/materials/9/download',
+    );
+    expect(opened).toBe('');
+    expect(openMock).not.toHaveBeenCalled();
+    expect(mocks.messageError).toHaveBeenCalledWith('票据服务暂不可用');
   });
 });

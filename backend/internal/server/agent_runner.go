@@ -493,11 +493,12 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 				resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: prompt, Output: tErr.Error(), Success: false, ElapsedMs: time.Since(start).Milliseconds()})
 				return "图像生成提交失败: " + tErr.Error()
 			}
+			signedTask := s.signAiTaskForResponse(task)
 			b, _ := json.MarshalIndent(map[string]any{
-				"taskId":     task.TaskID,
-				"modelId":    task.ModelID,
-				"status":     task.Status,
-				"resultUrls": task.ResultURLs,
+				"taskId":     signedTask.TaskID,
+				"modelId":    signedTask.ModelID,
+				"status":     signedTask.Status,
+				"resultUrls": signedTask.ResultURLs,
 			}, "", "  ")
 			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: modelID, Output: fmt.Sprintf("任务 %s (%s)", task.TaskID, task.Status), Success: true, ElapsedMs: time.Since(start).Milliseconds()})
 			return string(b)
