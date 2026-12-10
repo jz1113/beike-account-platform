@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -813,10 +814,7 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 		rawResp, _ := io.ReadAll(io.LimitReader(httpResp.Body, 4<<20))
 		httpResp.Body.Close()
 		if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-			loggedBody := truncateLogBody(rawResp, 512)
-			if apiKey != "" {
-				loggedBody = strings.ReplaceAll(loggedBody, apiKey, "[REDACTED]")
-			}
+			loggedBody := sanitizeLogBody(rawResp, 512, apiKey)
 			writeInternalErr(w, r, http.StatusBadGateway, fmt.Sprintf("大模型网关返回异常（HTTP %d），请稍后重试", httpResp.StatusCode), fmt.Errorf("upstream status=%d body=%s", httpResp.StatusCode, loggedBody))
 			return
 		}
@@ -838,7 +836,7 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 			} `json:"choices"`
 		}
 		if json.Unmarshal(rawResp, &parsed) != nil || len(parsed.Choices) == 0 {
-			writeInternalErr(w, r, http.StatusBadGateway, "大模型网关响应解析失败", fmt.Errorf("invalid upstream payload body=%s", truncateLogBody(rawResp, 512)))
+			writeInternalErr(w, r, http.StatusBadGateway, "大模型网关响应解析失败", fmt.Errorf("invalid upstream payload body=%s", sanitizeLogBody(rawResp, 512, apiKey)))
 			return
 		}
 		msg := parsed.Choices[0].Message
@@ -1037,7 +1035,12 @@ func (s *Server) executeSkillScript(ctx context.Context, sk model.CenterSkill, s
 	cmdArgs := append([]string{realTarget}, args...)
 	out, rErr := runToolCmd(runCtx, realDir, s.buildIsolatedCmdEnv(extraEnv...), binPath, cmdArgs...)
 	if rErr != nil && out == "" {
-		out = rErr.Error()
+		log.Printf("[internal-error] skill=%s script=%s err=%v", sk.SkillCode, cleanRel, rErr)
+		if errors.Is(rErr, context.DeadlineExceeded) || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			out = "脚本执行超时（超过 30 秒）"
+		} else {
+			out = "脚本执行失败，请稍后重试或联系管理员检查运行环境"
+		}
 	}
 	return out, rErr == nil
 }

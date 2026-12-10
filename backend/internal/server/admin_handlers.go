@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,12 +11,16 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"meituan-novel-backend/internal/aigateway"
 	"meituan-novel-backend/internal/auth"
@@ -300,17 +305,25 @@ func isInternalErrorDetail(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) ||
-		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, sql.ErrConnDone) || errors.Is(err, sql.ErrTxDone) ||
+		errors.Is(err, driver.ErrBadConn) || errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var pgErr *pgconn.PgError
+	var pathErr *os.PathError
+	var netOpErr *net.OpError
+	var urlErr *url.Error
+	if errors.As(err, &pgErr) || errors.As(err, &pathErr) || errors.As(err, &netOpErr) || errors.As(err, &urlErr) {
 		return true
 	}
 	low := strings.ToLower(err.Error())
 	for _, marker := range []string{
-		"sql:", "sqlite", "pq:", "postgres", "no such table", "no such column",
-		"syntax error", "database is locked", "database is closed", "constraint failed",
+		"sql:", "sqlstate", "sqlite", "pq:", "pgx", "postgres", "no such table", "no such column",
+		"does not exist", "violates ", "driver:", "syntax error", "database is locked", "database is closed", "constraint failed",
 		"cannot open", "open /", "stat /", "mkdir /", "permission denied",
-		"/var/", "/etc/", "/usr/", "/opt/", "/home/", "/users/", "/private/", "/tmp/",
-		"connection refused", "dial tcp", "unexpected eof",
+		"/var/", "/etc/", "/usr/", "/opt/", "/home/", "/users/", "/private/", "/tmp/", "/app/", "/data/",
+		"connection refused", "dial tcp", "i/o timeout", "unexpected eof",
 	} {
 		if strings.Contains(low, marker) {
 			return true
@@ -321,6 +334,14 @@ func isInternalErrorDetail(err error) bool {
 
 // writeClientOrInternalErr 若错误疑似底层内部异常则按 500 脱敏记录返回；否则返回业务校验提示。
 func writeClientOrInternalErr(w http.ResponseWriter, r *http.Request, clientStatus int, fallbackPublicMsg string, err error) {
+	if err == nil {
+		msg := strings.TrimSpace(fallbackPublicMsg)
+		if msg == "" {
+			msg = "请求处理失败"
+		}
+		writeErr(w, clientStatus, msg)
+		return
+	}
 	if isInternalErrorDetail(err) {
 		writeInternalErr(w, r, http.StatusInternalServerError, fallbackPublicMsg, err)
 		return
@@ -328,15 +349,31 @@ func writeClientOrInternalErr(w http.ResponseWriter, r *http.Request, clientStat
 	writeErr(w, clientStatus, err.Error())
 }
 
-// truncateLogBody 截断过长上游响应并压平换行，避免大文本污染服务端日志。
-func truncateLogBody(raw []byte, maxLen int) string {
+// truncateLogBody 压平换行并按 UTF-8 字符边界截断过长文本，避免截断多字节中文字符导致乱码或大文本污染日志。
+func truncateLogBody(raw []byte, maxBytes int) string {
 	s := strings.TrimSpace(string(raw))
 	s = strings.ReplaceAll(s, "\r", " ")
 	s = strings.ReplaceAll(s, "\n", " ")
-	if maxLen > 0 && len(s) > maxLen {
-		return s[:maxLen] + "...(truncated)"
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
 	}
-	return s
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "...(truncated)"
+}
+
+// sanitizeLogBody 先将所有敏感密钥替换为 [REDACTED]，再压平换行并按 UTF-8 边界截断，
+// 防止跨截断边界的密钥残留泄露至服务端日志。
+func sanitizeLogBody(raw []byte, maxBytes int, secrets ...string) string {
+	s := string(raw)
+	for _, sec := range secrets {
+		if sec != "" {
+			s = strings.ReplaceAll(s, sec, "[REDACTED]")
+		}
+	}
+	return truncateLogBody([]byte(s), maxBytes)
 }
 
 func isTrustedProxyIP(ip net.IP) bool {
@@ -344,6 +381,10 @@ func isTrustedProxyIP(ip net.IP) bool {
 		return false
 	}
 	return ip.IsLoopback() || ip.IsPrivate()
+}
+
+func isUnusableClientIP(ip net.IP) bool {
+	return ip == nil || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast()
 }
 
 func decodeJSON(r *http.Request, dst interface{}) error {
@@ -380,7 +421,7 @@ func extractClientIP(r *http.Request) string {
 		return remoteHost
 	}
 	// 优先从右向左解析 X-Forwarded-For：由最近一层可信代理（$proxy_add_x_forwarded_for）追加，
-	// 跳过内网/回环反代节点取最右侧公网合法 IP；若全为私网/回环合法 IP 则取最右侧合法 IP，防止伪造 X-Real-IP。
+	// 跳过未指定/链路本地/组播与内网/回环反代节点取最右侧公网合法 IP；若全为私网/回环合法 IP 则取最右侧合法 IP，防止伪造 X-Real-IP。
 	if xffValues := r.Header.Values("X-Forwarded-For"); len(xffValues) > 0 {
 		xff := strings.Join(xffValues, ",")
 		parts := strings.Split(xff, ",")
@@ -388,7 +429,7 @@ func extractClientIP(r *http.Request) string {
 		for i := len(parts) - 1; i >= 0; i-- {
 			cand := strings.TrimSpace(parts[i])
 			ip := net.ParseIP(cand)
-			if ip == nil {
+			if isUnusableClientIP(ip) {
 				continue
 			}
 			ipStr := ip.String()
@@ -403,9 +444,9 @@ func extractClientIP(r *http.Request) string {
 			return rightmostValid
 		}
 	}
-	// 仅当 X-Forwarded-For 为空或不含合法 IP 时，回退读取合法的 X-Real-IP
+	// 仅当 X-Forwarded-For 为空或不含合法可用 IP 时，回退读取合法可用的 X-Real-IP
 	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-		if ip := net.ParseIP(xri); ip != nil {
+		if ip := net.ParseIP(xri); !isUnusableClientIP(ip) {
 			return ip.String()
 		}
 	}
@@ -1014,7 +1055,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "该登录账号已存在")
 			return
 		}
-		writeInternalErr(w, r, http.StatusInternalServerError, "创建账号失败", err)
+		writeClientOrInternalErr(w, r, http.StatusBadRequest, "创建账号失败", err)
 		return
 	}
 	s.syncUserQuotaToYuntu(r.Context(), created)
@@ -1044,6 +1085,10 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	updated, err := s.store.AdminUpdateUser(id, req.User)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, http.StatusNotFound, "用户不存在")
+			return
+		}
 		writeClientOrInternalErr(w, r, http.StatusBadRequest, "更新账号信息失败", err)
 		return
 	}
