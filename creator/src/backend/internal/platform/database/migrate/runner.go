@@ -176,19 +176,7 @@ func stringsReplace(path string) string {
 	return out
 }
 
-func Run(databasePath, root string, adoptLocal bool) error {
-	if strings.TrimSpace(databasePath) == "" {
-		return fmt.Errorf("缺少数据库路径")
-	}
-	if err := os.MkdirAll(filepath.Dir(databasePath), 0o755); err != nil {
-		return err
-	}
-	db, err := sql.Open("sqlite", database.SQLiteDSN(databasePath, "_pragma=busy_timeout(10000)"))
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	ctx := context.Background()
+func runSchemaAndSeed(ctx context.Context, db *sql.DB, databasePath, root string) error {
 	for _, pragma := range []string{
 		`PRAGMA busy_timeout = 10000`,
 		`PRAGMA journal_mode = WAL`,
@@ -203,7 +191,26 @@ func Run(databasePath, root string, adoptLocal bool) error {
 	if err := migrateDatabase(ctx, db, databasePath); err != nil {
 		return err
 	}
-	if err := seedOfficialCatalog(ctx, db, root, databasePath); err != nil {
+	return seedOfficialCatalog(ctx, db, root, databasePath)
+}
+
+func Run(databasePath, root string, adoptLocal bool) error {
+	if strings.TrimSpace(databasePath) == "" {
+		return fmt.Errorf("缺少数据库路径")
+	}
+	ctx := context.Background()
+	if tryApplyTestTemplate(ctx, databasePath, root, adoptLocal) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(databasePath), 0o755); err != nil {
+		return err
+	}
+	db, err := sql.Open("sqlite", database.SQLiteDSN(databasePath, "_pragma=busy_timeout(10000)"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err := runSchemaAndSeed(ctx, db, databasePath, root); err != nil {
 		return err
 	}
 	if adoptLocal {

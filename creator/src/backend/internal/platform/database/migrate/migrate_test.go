@@ -10,6 +10,13 @@ import (
 	"beike.local/cloud/src/backend/internal/platform/database"
 )
 
+func TestMain(m *testing.M) {
+	// 迁移包自身单测默认禁用 SQLite 模板缓存，确保所有建库与升级测试始终执行真实全量 SQL 迁移。
+	// 模板快路径专项测试会在 test_template_test.go 中通过 t.Setenv 显式开启。
+	_ = os.Setenv(disableTestTemplateEnv, "1")
+	os.Exit(m.Run())
+}
+
 func TestChecksumsMatchNodeLedger(t *testing.T) {
 	want := map[string]string{
 		"20261201_01_binding_priority_override":                "f59d677c31b090addadd0f13b037180d06ae6fe0aa9514cdf65799194b8c819f",
