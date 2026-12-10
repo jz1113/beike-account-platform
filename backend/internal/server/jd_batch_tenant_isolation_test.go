@@ -666,10 +666,9 @@ func TestJdBatchJobsSupplierCannotStopOrInspectOtherOrg(t *testing.T) {
 			bizType string
 			enqPath string
 			stpPath string
-			getFn   http.HandlerFunc
 		}{
-			{"graphic", "graphic", "/api/jd/graphic/skus/auto-produce", "/api/jd/graphic/skus/auto-produce/stop", srv.handleGetJdGraphicAutoProduce},
-			{"video", "video", "/api/jd/video/skus/auto-produce", "/api/jd/video/skus/auto-produce/stop", srv.handleGetJdVideoAutoProduce},
+			{"graphic", "graphic", "/api/jd/graphic/skus/auto-produce", "/api/jd/graphic/skus/auto-produce/stop"},
+			{"video", "video", "/api/jd/video/skus/auto-produce", "/api/jd/video/skus/auto-produce/stop"},
 		} {
 			t.Run(biz.name, func(t *testing.T) {
 				skuAdmin, err := srv.store.SaveJdSkuPoolItem(model.JdSkuPoolItem{
@@ -773,24 +772,51 @@ func TestJdBatchJobsSupplierCannotStopOrInspectOtherOrg(t *testing.T) {
 				)
 				srv.jdAutoProduceMu.Unlock()
 
-				// 2. 状态视图过滤：供应商 B 仅见 B 条目，绝不可见 A 的排队/执行/完成/失败明细；管理员可见全量
-				recGetB, _ := callAs(t, biz.getFn, env.supB, http.MethodGet, biz.enqPath, nil, nil)
-				assertBodyContainsNone(t, "supplier B auto-produce status", recGetB.Body.String(), []string{
+				// 2. 状态视图过滤（经由真实 HTTP 路由器）：供应商 B 仅见 B 条目，供应商 A 仅见 A 条目，管理员可见全量
+				recGetB := doJSONRequest(t, h, http.MethodGet, biz.enqPath, env.supBTok, nil)
+				if recGetB.Code != http.StatusOK {
+					t.Fatalf("GET %s by supplier B failed: %d %s", biz.enqPath, recGetB.Code, recGetB.Body.String())
+				}
+				assertBodyContainsNone(t, "supplier B GET "+biz.enqPath, recGetB.Body.String(), []string{
 					"ORG10-AUTO-", "机构A自动成片专属冲锋衣", "ORG10-RUN-1", "机构A执行中商品", "ORG10-DONE-1", "ORG10-FAIL-1", "机构A机密报错",
 				})
 				var snapBResp struct {
 					Data jdAutoProduceSnapshot `json:"data"`
 				}
-				_ = json.Unmarshal(recGetB.Body.Bytes(), &snapBResp)
+				if err := json.Unmarshal(recGetB.Body.Bytes(), &snapBResp); err != nil {
+					t.Fatalf("unmarshal supplier B auto-produce status failed: %v", err)
+				}
 				if snapBResp.Data.QueuedCount != 1 || snapBResp.Data.RunningCount != 1 || snapBResp.Data.SucceededCount != 1 || snapBResp.Data.FailedCount != 0 {
 					t.Fatalf("supplier B auto-produce filtered counts mismatch: %+v", snapBResp.Data)
 				}
 
-				recGetAdmin, _ := callAs(t, biz.getFn, env.admin, http.MethodGet, biz.enqPath, nil, nil)
+				recGetA := doJSONRequest(t, h, http.MethodGet, biz.enqPath, env.supATok, nil)
+				if recGetA.Code != http.StatusOK {
+					t.Fatalf("GET %s by supplier A failed: %d %s", biz.enqPath, recGetA.Code, recGetA.Body.String())
+				}
+				assertBodyContainsNone(t, "supplier A GET "+biz.enqPath, recGetA.Body.String(), []string{
+					"ORG20-AUTO-", "机构B自动成片专属夹克", "ORG20-RUN-1", "机构B执行中商品", "ORG20-DONE-1",
+				})
+				var snapAResp struct {
+					Data jdAutoProduceSnapshot `json:"data"`
+				}
+				if err := json.Unmarshal(recGetA.Body.Bytes(), &snapAResp); err != nil {
+					t.Fatalf("unmarshal supplier A auto-produce status failed: %v", err)
+				}
+				if snapAResp.Data.QueuedCount != 2 || snapAResp.Data.RunningCount != 1 || snapAResp.Data.SucceededCount != 1 || snapAResp.Data.FailedCount != 1 {
+					t.Fatalf("supplier A auto-produce filtered counts mismatch: %+v", snapAResp.Data)
+				}
+
+				recGetAdmin := doJSONRequest(t, h, http.MethodGet, biz.enqPath, env.adminTok, nil)
+				if recGetAdmin.Code != http.StatusOK {
+					t.Fatalf("GET %s by admin failed: %d %s", biz.enqPath, recGetAdmin.Code, recGetAdmin.Body.String())
+				}
 				var snapAdminResp struct {
 					Data jdAutoProduceSnapshot `json:"data"`
 				}
-				_ = json.Unmarshal(recGetAdmin.Body.Bytes(), &snapAdminResp)
+				if err := json.Unmarshal(recGetAdmin.Body.Bytes(), &snapAdminResp); err != nil {
+					t.Fatalf("unmarshal admin auto-produce status failed: %v", err)
+				}
 				if snapAdminResp.Data.QueuedCount != 3 || snapAdminResp.Data.RunningCount != 2 || snapAdminResp.Data.SucceededCount != 2 || snapAdminResp.Data.FailedCount != 1 {
 					t.Fatalf("admin auto-produce full counts mismatch: %+v", snapAdminResp.Data)
 				}
@@ -946,6 +972,8 @@ func TestJdBatchJobsSupplierCannotStopOrInspectOtherOrg(t *testing.T) {
 					_ = doJSONRequest(t, env2.h, http.MethodGet, "/api/jd/graphic/skus/collect-job", env2.supBTok, nil)
 					_ = doJSONRequest(t, env2.h, http.MethodGet, "/api/jd/graphic/skus/filter-job", env2.supBTok, nil)
 					_ = doJSONRequest(t, env2.h, http.MethodGet, "/api/jd/graphic/skus/multiview-job", env2.supBTok, nil)
+					_ = doJSONRequest(t, env2.h, http.MethodGet, "/api/jd/graphic/skus/auto-produce", env2.supBTok, nil)
+					_ = doJSONRequest(t, env2.h, http.MethodGet, "/api/jd/video/skus/auto-produce", env2.supBTok, nil)
 					_ = doJSONRequest(t, env2.h, http.MethodGet, "/api/jd/video/batch-job", env2.supBTok, nil)
 					_ = doJSONRequest(t, env2.h, http.MethodPost, "/api/jd/graphic/skus/auto-produce/stop", env2.supBTok, nil)
 				}()
