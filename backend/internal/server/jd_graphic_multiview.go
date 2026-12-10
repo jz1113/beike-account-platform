@@ -1900,20 +1900,21 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 			_ = s.store.UpdateJdSkuMultiview(sku.ID, &mv)
 
 			imgReq := aigateway.ImageInvokeRequest{
-				Model:        imageModel,
-				Prompt:       finalPrompt,
-				AspectRatio:  "16:9",
-				Resolution:   "4K",
-				Size:         sizeParam,
-				Quality:      qualityParam,
-				Refs:         refImages,
-				SiteID:       resolved.MultiviewSiteID,
-				ScopeType:    "project",
-				ProjectKey:   projectKey,
-				DisablePE:    true,
-				CreatedBy:    actorName,
-				OwnerSubject: jdOwnerSubjectFromContext(ctx),
-				ClientIP:     clientIP,
+				Model:              imageModel,
+				Prompt:             finalPrompt,
+				AspectRatio:        "16:9",
+				Resolution:         "4K",
+				Size:               sizeParam,
+				Quality:            qualityParam,
+				Refs:               refImages,
+				SiteID:             resolved.MultiviewSiteID,
+				ScopeType:          "project",
+				ProjectKey:         projectKey,
+				DisablePE:          true,
+				CreatedBy:          actorName,
+				OwnerSubject:       jdOwnerSubjectFromContext(ctx),
+				ClientIP:           clientIP,
+				AllowLocalRefPaths: true,
 			}
 			if isStrictSelfHost {
 				imgReq.SiteID = strictRoute.SiteID

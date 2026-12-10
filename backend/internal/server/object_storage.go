@@ -1,12 +1,15 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -917,6 +920,10 @@ func (s *Server) fetchJdObjectBytes(ctx context.Context, objectKey, remoteURL st
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("云端回源 HTTP 拉取失败: status=%d", resp.StatusCode)
 	}
+	headerCT := resp.Header.Get("Content-Type")
+	if err := validateSafeJdMediaHeaderContentType(headerCT); err != nil {
+		return nil, fmt.Errorf("云端回源媒体类型被拒绝: %w", err)
+	}
 	const maxFetchBytes = 64 << 20
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchBytes+1))
 	if err != nil {
@@ -928,7 +935,108 @@ func (s *Server) fetchJdObjectBytes(ctx context.Context, objectKey, remoteURL st
 	if len(data) > maxFetchBytes {
 		return nil, fmt.Errorf("云端回源对象超过 64MB 限制")
 	}
+	if err := validateSafeJdMediaResponse(headerCT, data); err != nil {
+		return nil, fmt.Errorf("云端回源内容非安全媒体文件: %w", err)
+	}
 	return data, nil
+}
+
+// validateSafeJdMediaHeaderContentType 校验远程媒体 HTTP 响应头 Content-Type：
+// 若提供且非 application/octet-stream，则必须是安全的 image/*（排除 SVG）或 video/*。
+func validateSafeJdMediaHeaderContentType(headerCT string) error {
+	raw := strings.TrimSpace(headerCT)
+	if raw == "" {
+		return nil
+	}
+	mt, _, err := mime.ParseMediaType(raw)
+	if err != nil {
+		mt = strings.TrimSpace(strings.SplitN(raw, ";", 2)[0])
+	}
+	mt = strings.ToLower(strings.TrimSpace(mt))
+	if mt == "" || mt == "application/octet-stream" || mt == "binary/octet-stream" {
+		return nil
+	}
+	if mt == "image/svg+xml" || (!strings.HasPrefix(mt, "image/") && !strings.HasPrefix(mt, "video/")) {
+		return fmt.Errorf("拒绝非安全媒体响应头 Content-Type=%s", mt)
+	}
+	return nil
+}
+
+// isSafeJdMediaMagicBytes 基于 http.DetectContentType 及 JPEG/PNG/GIF/WebP/MP4/MOV/WebM 二进制魔数校验，
+// 防止将 text/html、application/json、text/plain、image/svg+xml、application/xml 等非媒体载荷伪装入库或导出。
+func isSafeJdMediaMagicBytes(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	head := data
+	if len(head) > 512 {
+		head = head[:512]
+	}
+	detected := strings.ToLower(strings.TrimSpace(strings.SplitN(http.DetectContentType(head), ";", 2)[0]))
+	switch detected {
+	case "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp", "video/mp4", "video/webm":
+		return true
+	case "text/html", "text/plain", "text/xml", "application/xml", "application/json", "image/svg+xml":
+		return false
+	}
+	// 常见图片魔数兜底
+	if len(head) >= 3 && head[0] == 0xFF && head[1] == 0xD8 && head[2] == 0xFF {
+		return true // JPEG
+	}
+	if len(head) >= 8 && bytes.Equal(head[:8], []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}) {
+		return true // PNG
+	}
+	if len(head) >= 6 && (bytes.Equal(head[:6], []byte("GIF87a")) || bytes.Equal(head[:6], []byte("GIF89a"))) {
+		return true // GIF
+	}
+	if len(head) >= 12 && bytes.Equal(head[:4], []byte("RIFF")) && bytes.Equal(head[8:12], []byte("WEBP")) {
+		return true // WebP
+	}
+	// WebM / Matroska EBML header
+	if len(head) >= 4 && head[0] == 0x1A && head[1] == 0x45 && head[2] == 0xDF && head[3] == 0xA3 {
+		return true
+	}
+	// MP4 / MOV / M4V / AVIF / HEIC（ISO BMFF ftyp box）
+	if len(head) >= 12 && bytes.Equal(head[4:8], []byte("ftyp")) {
+		boxSize := binary.BigEndian.Uint32(head[0:4])
+		if boxSize == 0 || boxSize == 1 || (boxSize >= 12 && boxSize <= 4096) {
+			brandOK := true
+			for _, b := range head[8:12] {
+				if b < 0x20 || b > 0x7E {
+					brandOK = false
+					break
+				}
+			}
+			if brandOK {
+				return true
+			}
+		}
+	}
+	// 少量 QuickTime MOV 直接以 wide/moov/mdat/free 原子头开始（前 4 字节为大端长度且首位为 0，避免文本误判）
+	if len(head) >= 8 && head[0] == 0x00 &&
+		(bytes.Equal(head[4:8], []byte("wide")) || bytes.Equal(head[4:8], []byte("moov")) || bytes.Equal(head[4:8], []byte("mdat")) || bytes.Equal(head[4:8], []byte("free"))) {
+		boxSize := binary.BigEndian.Uint32(head[0:4])
+		if boxSize >= 8 {
+			return true
+		}
+	}
+	return false
+}
+
+// validateSafeJdMediaResponse 联合校验 HTTP 响应头 Content-Type 与响应字节魔数，拦截非媒体内容。
+func validateSafeJdMediaResponse(headerCT string, data []byte) error {
+	if err := validateSafeJdMediaHeaderContentType(headerCT); err != nil {
+		return err
+	}
+	if !isSafeJdMediaMagicBytes(data) {
+		head := data
+		if len(head) > 512 {
+			head = head[:512]
+		}
+		detected := strings.ToLower(strings.TrimSpace(strings.SplitN(http.DetectContentType(head), ";", 2)[0]))
+		return fmt.Errorf("字节魔数校验未通过（检测类型=%s），仅允许安全图片或视频文件", detected)
+	}
+	return nil
 }
 
 // resolveManagedObjectKeyFromURL 若 rawURL 指向当前平台对象存储桶内的已托管对象，则反解出规范化 objectKey；外部 URL 一律返回空串。

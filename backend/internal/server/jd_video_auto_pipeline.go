@@ -434,19 +434,20 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 			imgModel = "gpt-image-2.6-sunburst"
 		}
 		imgReq := aigateway.ImageInvokeRequest{
-			Model:        imgModel,
-			Prompt:       keyframePrompt,
-			AspectRatio:  "9:16",
-			Resolution:   "2K",
-			Quality:      "high",
-			Refs:         refs,
-			SiteID:       resolvedVid.ImageSiteID,
-			ScopeType:    "project",
-			ProjectKey:   "jd_video",
-			DisablePE:    true,
-			CreatedBy:    job.CreatorName,
-			OwnerSubject: ownerSubject,
-			ClientIP:     opts.ClientIP,
+			Model:              imgModel,
+			Prompt:             keyframePrompt,
+			AspectRatio:        "9:16",
+			Resolution:         "2K",
+			Quality:            "high",
+			Refs:               refs,
+			SiteID:             resolvedVid.ImageSiteID,
+			ScopeType:          "project",
+			ProjectKey:         "jd_video",
+			DisablePE:          true,
+			CreatedBy:          job.CreatorName,
+			OwnerSubject:       ownerSubject,
+			ClientIP:           opts.ClientIP,
+			AllowLocalRefPaths: true,
 		}
 		if isStrictSelfHost {
 			imgReq.SiteID = strictRoute.SiteID

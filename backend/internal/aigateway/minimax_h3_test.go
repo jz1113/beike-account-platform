@@ -235,14 +235,15 @@ func TestMiniMaxH3ProbeGenerateEditAndErrorHandling(t *testing.T) {
 
 	// 3. 多图编辑（@图片1/@图片2 自动转 <Picture 1>/<Picture 2>）
 	task3, err := SubmitImageGeneration(context.Background(), st, ImageInvokeRequest{
-		Model:       "minimax-h3-image",
-		Prompt:      "把 @图片1 中的人物替换成 @图片2 的角色",
-		Refs:        []string{task1.ResultURLs[0], task2.ResultURLs[0]},
-		AspectRatio: "16:9",
-		Resolution:  "2K",
-		Lora:        "character_swap",
-		SiteID:      siteID,
-		DisablePE:   true,
+		Model:              "minimax-h3-image",
+		Prompt:             "把 @图片1 中的人物替换成 @图片2 的角色",
+		Refs:               []string{task1.ResultURLs[0], task2.ResultURLs[0]},
+		AspectRatio:        "16:9",
+		Resolution:         "2K",
+		Lora:               "character_swap",
+		SiteID:             siteID,
+		DisablePE:          true,
+		AllowLocalRefPaths: true,
 	})
 	if err != nil || task3.Status != "SUCCEEDED" {
 		t.Fatalf("SubmitImageGeneration(edit) failed: %v", err)
@@ -736,7 +737,7 @@ func TestSelfHostDualPortAndSSRFValidation(t *testing.T) {
 		"https://10.0.0.1/secret.png",
 		"https://metadata.internal/img.png",
 	} {
-		if _, _, err := loadH3RefImageBytes(context.Background(), t.TempDir(), bad); err == nil {
+		if _, _, err := loadH3RefImageBytes(context.Background(), t.TempDir(), bad, false); err == nil {
 			t.Fatalf("期望 SSRF 校验拦截 %q，但未报错", bad)
 		}
 	}

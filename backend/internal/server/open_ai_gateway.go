@@ -256,6 +256,8 @@ func (s *Server) handleOpenImageGenerations(w http.ResponseWriter, r *http.Reque
 	req.CreatedBy = caller.label
 	req.OwnerSubject = caller.subject
 	req.ClientIP = extractClientIP(r)
+	// 外部 OpenAPI 网关强制禁止直接读取服务端本地磁盘/站内私有参考图路径
+	req.AllowLocalRefPaths = false
 	task, err := aigateway.SubmitImageGeneration(r.Context(), s.store, req)
 	if err != nil {
 		status := aiInvokeErrorStatus(err)

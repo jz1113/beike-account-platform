@@ -11,6 +11,7 @@ import (
 	"log"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,8 +24,10 @@ import (
 	"sync"
 	"time"
 
+	yuntuembed "beike.local/cloud/src/backend/embed"
 	"github.com/xuri/excelize/v2"
 
+	"meituan-novel-backend/internal/aigateway"
 	"meituan-novel-backend/internal/model"
 	"meituan-novel-backend/internal/store"
 )
@@ -518,6 +521,10 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "参数解析失败")
 		return
 	}
+	if err := validateJdItemMediaURLs(req.CoverURL, req.MediaFiles); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	req.ID = id
 	req.BizType = bizType
 	req.UploaderID = uid
@@ -592,6 +599,10 @@ func (s *Server) handleUpdateJdItemMedia(w http.ResponseWriter, r *http.Request)
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "参数解析失败")
+		return
+	}
+	if err := validateJdItemMediaURLs(req.CoverURL, req.MediaFiles); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if disp := strings.ToLower(strings.TrimSpace(req.PoseDisposition)); disp != "" && disp != "keep" {
@@ -1514,11 +1525,19 @@ func (s *Server) handleServeJdMediaFile(w http.ResponseWriter, r *http.Request) 
 			targetName := parts[0]
 			for _, mf := range item.MediaFiles {
 				if (mf.StoredName == targetName || mf.Name == targetName) && isHTTPURL(mf.URL) {
+					if !s.isTrustedJdMediaRedirectURL(mf.URL) {
+						writeErr(w, http.StatusForbidden, "不支持重定向至未受信任的外部媒体域名")
+						return
+					}
 					http.Redirect(w, r, mf.URL, http.StatusFound)
 					return
 				}
 			}
 			if strings.HasPrefix(strings.ToLower(targetName), "cover") && isHTTPURL(item.CoverURL) {
+				if !s.isTrustedJdMediaRedirectURL(item.CoverURL) {
+					writeErr(w, http.StatusForbidden, "不支持重定向至未受信任的外部媒体域名")
+					return
+				}
 				http.Redirect(w, r, item.CoverURL, http.StatusFound)
 				return
 			}
@@ -3201,9 +3220,19 @@ func (s *Server) handleJdExportSelectedZip(w http.ResponseWriter, r *http.Reques
 		targets = targets[:100]
 	}
 
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
+	fname := fmt.Sprintf("jd-%s-deliverables.zip", bizType)
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", formatContentDisposition("attachment", fname, "jd-deliverables.zip"))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+
+	zw := zip.NewWriter(w)
 	usedFolders := make(map[string]int, len(targets))
+	maxTotalBytes := jdZipExportMaxTotalBytes
+	if maxTotalBytes <= 0 {
+		maxTotalBytes = 1 << 30
+	}
+	var totalExportedBytes int64
 
 	for _, it := range targets {
 		baseName := fmt.Sprintf("%s_%s_槽位%d_%s",
@@ -3237,6 +3266,49 @@ func (s *Server) handleJdExportSelectedZip(w http.ResponseWriter, r *http.Reques
 		seenEntryName := make(map[string]bool)
 		var failedFiles []string
 
+		streamLocalFileToZip := func(localPath, entryName, rawURL string) (handled bool) {
+			f, oErr := os.Open(localPath)
+			if oErr != nil {
+				return false
+			}
+			defer f.Close()
+			st, sErr := f.Stat()
+			if sErr != nil || st.IsDir() || st.Size() <= 0 {
+				return false
+			}
+			headBuf := make([]byte, 512)
+			n, rErr := io.ReadFull(f, headBuf)
+			if rErr != nil && !errors.Is(rErr, io.EOF) && !errors.Is(rErr, io.ErrUnexpectedEOF) {
+				failedFiles = append(failedFiles, fmt.Sprintf("%s (%s): 读取本地文件失败", entryName, rawURL))
+				return true
+			}
+			head := headBuf[:n]
+			if err := validateJdExportEntryPayload(entryName, head); err != nil {
+				failedFiles = append(failedFiles, fmt.Sprintf("%s (%s): %s", entryName, rawURL, err.Error()))
+				return true
+			}
+			if totalExportedBytes+st.Size() > maxTotalBytes {
+				failedFiles = append(failedFiles, fmt.Sprintf("%s (%s): 超出单次导出总大小上限", entryName, rawURL))
+				return true
+			}
+			fw, cErr := zw.Create(folder + "/" + entryName)
+			if cErr != nil {
+				failedFiles = append(failedFiles, fmt.Sprintf("%s (%s): 写入压缩包失败", entryName, rawURL))
+				return true
+			}
+			nw, wErr := fw.Write(head)
+			totalExportedBytes += int64(nw)
+			if wErr != nil {
+				return true
+			}
+			remain := maxTotalBytes - totalExportedBytes
+			if remain > 0 {
+				copied, _ := io.Copy(fw, io.LimitReader(f, remain))
+				totalExportedBytes += copied
+			}
+			return true
+		}
+
 		appendMediaEntry := func(entryName string, rawURL string, storedName string) {
 			name := sanitizeZipEntrySegment(entryName)
 			if name == "" {
@@ -3250,33 +3322,47 @@ func (s *Server) handleJdExportSelectedZip(w http.ResponseWriter, r *http.Reques
 			}
 			seenEntryName[name] = true
 
-			var data []byte
 			if storedName != "" {
 				localPath := filepath.Join(itemDir, filepath.Base(storedName))
-				if b, rErr := os.ReadFile(localPath); rErr == nil && len(b) > 0 {
-					data = b
+				if streamLocalFileToZip(localPath, name, rawURL) {
+					return
 				}
 			}
-			if len(data) == 0 && strings.TrimSpace(rawURL) != "" {
-				if isHTTPURL(rawURL) {
-					if b, fErr := s.fetchJdObjectBytes(r.Context(), s.resolveManagedObjectKeyFromURL(rawURL), rawURL); fErr == nil && len(b) > 0 {
-						data = b
-					}
-				} else {
-					cleanPath := strings.SplitN(strings.TrimSpace(rawURL), "?", 2)[0]
-					localCandidate := filepath.Join(itemDir, filepath.Base(cleanPath))
-					if b, rErr := os.ReadFile(localCandidate); rErr == nil && len(b) > 0 {
-						data = b
-					}
-				}
-			}
-			if len(data) == 0 {
+			trimmedURL := strings.TrimSpace(rawURL)
+			if trimmedURL == "" {
 				failedFiles = append(failedFiles, fmt.Sprintf("%s (%s)", name, rawURL))
 				return
 			}
-			if fw, fErr := zw.Create(folder + "/" + name); fErr == nil {
-				_, _ = fw.Write(data)
+			if isHTTPURL(trimmedURL) {
+				b, fErr := s.fetchJdObjectBytes(r.Context(), s.resolveManagedObjectKeyFromURL(trimmedURL), trimmedURL)
+				if fErr != nil || len(b) == 0 {
+					reason := "拉取失败"
+					if fErr != nil {
+						reason = fErr.Error()
+					}
+					failedFiles = append(failedFiles, fmt.Sprintf("%s (%s): %s", name, rawURL, reason))
+					return
+				}
+				if vErr := validateJdExportEntryPayload(name, b); vErr != nil {
+					failedFiles = append(failedFiles, fmt.Sprintf("%s (%s): %s", name, rawURL, vErr.Error()))
+					return
+				}
+				if totalExportedBytes+int64(len(b)) > maxTotalBytes {
+					failedFiles = append(failedFiles, fmt.Sprintf("%s (%s): 超出单次导出总大小上限", name, rawURL))
+					return
+				}
+				if fw, fErr := zw.Create(folder + "/" + name); fErr == nil {
+					nw, _ := fw.Write(b)
+					totalExportedBytes += int64(nw)
+				}
+				return
 			}
+			cleanPath := strings.SplitN(trimmedURL, "?", 2)[0]
+			localCandidate := filepath.Join(itemDir, filepath.Base(cleanPath))
+			if streamLocalFileToZip(localCandidate, name, rawURL) {
+				return
+			}
+			failedFiles = append(failedFiles, fmt.Sprintf("%s (%s)", name, rawURL))
 		}
 
 		for idx, mf := range it.MediaFiles {
@@ -3309,11 +3395,200 @@ func (s *Server) handleJdExportSelectedZip(w http.ResponseWriter, r *http.Reques
 	}
 
 	if cErr := zw.Close(); cErr != nil {
-		writeErr(w, http.StatusInternalServerError, "生成打包 ZIP 失败")
-		return
+		log.Printf("[jd-export-zip] 流式写入打包 ZIP 结束失败: bizType=%s err=%v", bizType, cErr)
 	}
-	fname := fmt.Sprintf("jd-%s-deliverables.zip", bizType)
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
-	_, _ = w.Write(buf.Bytes())
+}
+
+// jdZipExportMaxTotalBytes 限制单次流式 ZIP 导出的媒体总字节上限（默认 1 GiB），防止资源与带宽滥用。
+var jdZipExportMaxTotalBytes int64 = 1 << 30
+
+var trustedJdMediaRedirectHostSuffixes = []string{
+	"360buyimg.com",
+	"jd.com",
+	"volces.com",
+	"volccdn.com",
+	"aliyuncs.com",
+	"myqcloud.com",
+	"qiniucdn.com",
+	"qbox.me",
+	"jcloudcs.com",
+}
+
+func normalizeHostCandidate(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil {
+			s = u.Hostname()
+		}
+	} else if u, err := url.Parse("https://" + s); err == nil {
+		s = u.Hostname()
+	}
+	s = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s), "."))
+	return s
+}
+
+func hostMatchesDomainSuffix(host, suffix string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	s := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(suffix), "*."), "."), "."))
+	if h == "" || s == "" {
+		return false
+	}
+	return h == s || strings.HasSuffix(h, "."+s)
+}
+
+// isTrustedJdMediaRedirectURL 校验外部媒体重定向目标是否合法、安全且命中可信域名白名单，
+// 防止通过 /api/jd/files/{id}/{name} 触发开放重定向钓鱼或跳往内网地址。
+func (s *Server) isTrustedJdMediaRedirectURL(rawURL string) bool {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n\x00\\") {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u == nil || u.Opaque != "" || u.User != nil {
+		return false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	if host == "" {
+		return false
+	}
+	// 阻断内网、回环、云元数据 IP 及本机/内网保留域名
+	if ip := net.ParseIP(host); ip != nil {
+		if aigateway.IsBlockedExternalIP(ip) {
+			return false
+		}
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return false
+	}
+
+	// 1. 当前已配置对象存储的公开域名与 Endpoint 域名（含桶子域名）
+	if s != nil {
+		obj, _, configured, source := s.ResolveEffectiveStorageConfig()
+		if configured || source != "none" || strings.TrimSpace(obj.PublicDomain) != "" {
+			bucket := strings.ToLower(strings.TrimSpace(obj.BucketName))
+			allowedExact := make(map[string]bool)
+			addHost := func(h string) {
+				if nh := normalizeHostCandidate(h); nh != "" {
+					allowedExact[nh] = true
+				}
+			}
+			addHost(obj.PublicDomain)
+			if epHost := normalizeHostCandidate(obj.Endpoint); epHost != "" {
+				allowedExact[epHost] = true
+				if bucket != "" && !strings.HasPrefix(epHost, bucket+".") {
+					allowedExact[bucket+"."+epHost] = true
+				}
+			}
+			if probe := yuntuembed.PermanentObjectURL(obj, "__PROBE_REDIRECT_KEY__"); probe != "" {
+				addHost(probe)
+			}
+			if strings.EqualFold(obj.Provider, "tos") && bucket != "" {
+				if s3Ep, pubHost, _, epErr := yuntuembed.ResolveTOSEndpoints(obj.Endpoint, obj.BucketName, obj.Region); epErr == nil {
+					addHost(pubHost)
+					if s3Host := normalizeHostCandidate(s3Ep); s3Host != "" {
+						allowedExact[s3Host] = true
+						if !strings.HasPrefix(s3Host, bucket+".") {
+							allowedExact[bucket+"."+s3Host] = true
+						}
+					}
+				}
+			}
+			if allowedExact[host] {
+				return true
+			}
+		}
+	}
+
+	// 2. 京东及平台可信图片/CDN 域名白名单
+	for _, suffix := range trustedJdMediaRedirectHostSuffixes {
+		if hostMatchesDomainSuffix(host, suffix) {
+			return true
+		}
+	}
+
+	// 3. 环境变量 BEIKE_TRUSTED_MEDIA_REDIRECT_HOSTS 额外白名单
+	if extra := strings.TrimSpace(os.Getenv("BEIKE_TRUSTED_MEDIA_REDIRECT_HOSTS")); extra != "" {
+		fields := strings.FieldsFunc(extra, func(r rune) bool {
+			return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n'
+		})
+		for _, rawEntry := range fields {
+			entry := strings.TrimSpace(rawEntry)
+			if entry == "" {
+				continue
+			}
+			if strings.Contains(entry, "://") {
+				entry = normalizeHostCandidate(entry)
+			}
+			if hostMatchesDomainSuffix(host, entry) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// validateJdMediaURLField 校验入库的封面或媒体 URL：允许空值、站内单斜杠相对路径或合法 http(s) URL。
+func validateJdMediaURLField(rawURL, fieldLabel string) error {
+	u := strings.TrimSpace(rawURL)
+	if u == "" {
+		return nil
+	}
+	if strings.ContainsAny(u, "\r\n\x00\\") {
+		return fmt.Errorf("%s包含非法字符", fieldLabel)
+	}
+	if strings.HasPrefix(u, "/") {
+		if strings.HasPrefix(u, "//") {
+			return fmt.Errorf("%s禁止使用协议相对 URL", fieldLabel)
+		}
+		return nil
+	}
+	parsed, err := url.Parse(u)
+	if err != nil || parsed == nil || parsed.Opaque != "" {
+		return fmt.Errorf("%s格式无效", fieldLabel)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("%s仅支持 http://、https:// 或站内相对路径", fieldLabel)
+	}
+	if parsed.User != nil {
+		return fmt.Errorf("%s禁止包含内嵌认证凭据", fieldLabel)
+	}
+	if strings.TrimSpace(parsed.Hostname()) == "" {
+		return fmt.Errorf("%s缺少有效域名", fieldLabel)
+	}
+	return nil
+}
+
+func validateJdItemMediaURLs(coverURL string, files []model.JdMediaFile) error {
+	if err := validateJdMediaURLField(coverURL, "封面地址"); err != nil {
+		return err
+	}
+	for i, mf := range files {
+		if err := validateJdMediaURLField(mf.URL, fmt.Sprintf("第 %d 个媒体地址", i+1)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateJdExportEntryPayload(entryName string, payload []byte) error {
+	if len(payload) == 0 {
+		return errors.New("空文件内容")
+	}
+	// 京东视频业务合法生成的字幕文件（.vtt）要求严格以 WEBVTT 开头且不含脚本标签
+	if strings.EqualFold(filepath.Ext(strings.TrimSpace(entryName)), ".vtt") {
+		trimmed := strings.TrimSpace(strings.TrimPrefix(string(payload), "\xef\xbb\xbf"))
+		if strings.HasPrefix(trimmed, "WEBVTT") && !strings.Contains(strings.ToLower(trimmed), "<script") {
+			return nil
+		}
+		return errors.New("字幕文件内容非有效 WEBVTT 格式")
+	}
+	return validateSafeJdMediaResponse("", payload)
 }

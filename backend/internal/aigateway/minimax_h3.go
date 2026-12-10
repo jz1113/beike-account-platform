@@ -1197,8 +1197,41 @@ func parseH3ErrorBody(status int, raw []byte) string {
 	return fmt.Sprintf("HTTP %d: %s", status, truncateString(string(raw), 240))
 }
 
-// loadH3RefImageBytes 读取本地或远端参考图字节流，供 /edit multipart 上传
-func loadH3RefImageBytes(ctx context.Context, dataDir, ref string) ([]byte, string, error) {
+// isLocalServerRefPath 判断参考图路径是否指向服务端站内私有路径或本机磁盘路径。
+func isLocalServerRefPath(ref string) bool {
+	s := strings.TrimSpace(ref)
+	if s == "" {
+		return false
+	}
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "data:") || strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return false
+	}
+	if strings.HasPrefix(s, "/api/open/v1/files/") ||
+		strings.HasPrefix(s, "/api/jd/files/") ||
+		strings.HasPrefix(s, "/api/jd/graphic/sku-files/") ||
+		strings.HasPrefix(lower, "file://") {
+		return true
+	}
+	assetLibDir := strings.TrimSpace(os.Getenv("JD_SEED_ASSET_LIB_DIR"))
+	if assetLibDir == "" {
+		assetLibDir = "/Volumes/H/运动户外_实拍资产库"
+	}
+	if assetBase := filepath.Clean(assetLibDir); assetBase != "" && assetBase != "." {
+		cleaned := filepath.Clean(s)
+		if cleaned == assetBase || strings.HasPrefix(cleaned, assetBase+string(filepath.Separator)) {
+			return true
+		}
+	}
+	if strings.HasPrefix(s, "/") || filepath.IsAbs(s) {
+		return true
+	}
+	return false
+}
+
+// loadH3RefImageBytes 读取本地或远端参考图字节流，供 /edit multipart 上传。
+// 仅当 allowLocal == true 时才允许解析服务端站内私有路径及受控本地资产目录，外部接口必须传 false。
+func loadH3RefImageBytes(ctx context.Context, dataDir, ref string, allowLocal bool) ([]byte, string, error) {
 	s := strings.TrimSpace(ref)
 	if strings.HasPrefix(s, "data:") {
 		head, body, ok := strings.Cut(s, ",")
@@ -1217,64 +1250,74 @@ func loadH3RefImageBytes(ctx context.Context, dataDir, ref string) ([]byte, stri
 		}
 		return raw, mime, nil
 	}
-	if strings.HasPrefix(s, "/api/open/v1/files/") && dataDir != "" {
-		rel := strings.TrimPrefix(s, "/api/open/v1/files/")
-		if idx := strings.IndexByte(rel, '?'); idx >= 0 {
-			rel = rel[:idx]
+	if isLocalServerRefPath(s) {
+		if !allowLocal {
+			return nil, "", ErrLocalRefPathForbidden
 		}
-		name := filepath.Base(strings.TrimSpace(rel))
-		raw, err := os.ReadFile(filepath.Join(dataDir, "ai-outputs", name))
-		if err != nil {
-			return nil, "", fmt.Errorf("读取站内生成图片失败: %w", err)
-		}
-		return raw, http.DetectContentType(raw), nil
-	}
-	if strings.HasPrefix(s, "/api/jd/files/") && dataDir != "" {
-		rel := strings.TrimPrefix(s, "/api/jd/files/")
-		if idx := strings.IndexByte(rel, '?'); idx >= 0 {
-			rel = rel[:idx]
-		}
-		jdRoot := filepath.Clean(filepath.Join(dataDir, "jd"))
-		full := filepath.Clean(filepath.Join(jdRoot, filepath.FromSlash(rel)))
-		if strings.HasPrefix(full, jdRoot+string(filepath.Separator)) {
-			raw, err := os.ReadFile(full)
+		if strings.HasPrefix(s, "/api/open/v1/files/") && dataDir != "" {
+			rel := strings.TrimPrefix(s, "/api/open/v1/files/")
+			if idx := strings.IndexByte(rel, '?'); idx >= 0 {
+				rel = rel[:idx]
+			}
+			rel = strings.TrimSpace(rel)
+			name := filepath.Base(rel)
+			if name == "" || name == "." || name == ".." || strings.ContainsAny(rel, "/\\") {
+				return nil, "", errors.New("无效的站内生成图片路径")
+			}
+			raw, err := os.ReadFile(filepath.Join(dataDir, "ai-outputs", name))
 			if err != nil {
-				return nil, "", fmt.Errorf("读取京东参考图片失败: %w", err)
+				return nil, "", fmt.Errorf("读取站内生成图片失败: %w", err)
 			}
 			return raw, http.DetectContentType(raw), nil
 		}
-	}
-	if strings.HasPrefix(s, "/api/jd/graphic/sku-files/") && dataDir != "" {
-		rel := strings.TrimPrefix(s, "/api/jd/graphic/sku-files/")
-		if idx := strings.IndexByte(rel, '?'); idx >= 0 {
-			rel = rel[:idx]
-		}
-		skuRoot := filepath.Clean(filepath.Join(dataDir, "jd_sku_pool"))
-		full := filepath.Clean(filepath.Join(skuRoot, filepath.FromSlash(rel)))
-		if strings.HasPrefix(full, skuRoot+string(filepath.Separator)) {
-			raw, err := os.ReadFile(full)
-			if err != nil && strings.HasSuffix(strings.ToLower(full), ".png") {
-				raw, err = os.ReadFile(full[:len(full)-4] + ".jpg")
+		if strings.HasPrefix(s, "/api/jd/files/") && dataDir != "" {
+			rel := strings.TrimPrefix(s, "/api/jd/files/")
+			if idx := strings.IndexByte(rel, '?'); idx >= 0 {
+				rel = rel[:idx]
 			}
-			if err != nil {
-				return nil, "", fmt.Errorf("读取京东商品池图片失败: %w", err)
+			jdRoot := filepath.Clean(filepath.Join(dataDir, "jd"))
+			full := filepath.Clean(filepath.Join(jdRoot, filepath.FromSlash(rel)))
+			if strings.HasPrefix(full, jdRoot+string(filepath.Separator)) {
+				raw, err := os.ReadFile(full)
+				if err != nil {
+					return nil, "", fmt.Errorf("读取京东参考图片失败: %w", err)
+				}
+				return raw, http.DetectContentType(raw), nil
 			}
-			return raw, http.DetectContentType(raw), nil
 		}
-	}
-	assetLibDir := strings.TrimSpace(os.Getenv("JD_SEED_ASSET_LIB_DIR"))
-	if assetLibDir == "" {
-		assetLibDir = "/Volumes/H/运动户外_实拍资产库"
-	}
-	if assetBase := filepath.Clean(assetLibDir); strings.HasPrefix(filepath.Clean(s), assetBase+string(filepath.Separator)) {
-		ext := strings.ToLower(filepath.Ext(s))
-		if ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" {
-			raw, err := os.ReadFile(filepath.Clean(s))
-			if err != nil {
-				return nil, "", fmt.Errorf("读取实拍资产库图片失败: %w", err)
+		if strings.HasPrefix(s, "/api/jd/graphic/sku-files/") && dataDir != "" {
+			rel := strings.TrimPrefix(s, "/api/jd/graphic/sku-files/")
+			if idx := strings.IndexByte(rel, '?'); idx >= 0 {
+				rel = rel[:idx]
 			}
-			return raw, http.DetectContentType(raw), nil
+			skuRoot := filepath.Clean(filepath.Join(dataDir, "jd_sku_pool"))
+			full := filepath.Clean(filepath.Join(skuRoot, filepath.FromSlash(rel)))
+			if strings.HasPrefix(full, skuRoot+string(filepath.Separator)) {
+				raw, err := os.ReadFile(full)
+				if err != nil && strings.HasSuffix(strings.ToLower(full), ".png") {
+					raw, err = os.ReadFile(full[:len(full)-4] + ".jpg")
+				}
+				if err != nil {
+					return nil, "", fmt.Errorf("读取京东商品池图片失败: %w", err)
+				}
+				return raw, http.DetectContentType(raw), nil
+			}
 		}
+		assetLibDir := strings.TrimSpace(os.Getenv("JD_SEED_ASSET_LIB_DIR"))
+		if assetLibDir == "" {
+			assetLibDir = "/Volumes/H/运动户外_实拍资产库"
+		}
+		if assetBase := filepath.Clean(assetLibDir); strings.HasPrefix(filepath.Clean(s), assetBase+string(filepath.Separator)) {
+			ext := strings.ToLower(filepath.Ext(s))
+			if ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" {
+				raw, err := os.ReadFile(filepath.Clean(s))
+				if err != nil {
+					return nil, "", fmt.Errorf("读取实拍资产库图片失败: %w", err)
+				}
+				return raw, http.DetectContentType(raw), nil
+			}
+		}
+		return nil, "", fmt.Errorf("不支持的参考图路径格式: %s", truncateString(s, 80))
 	}
 	if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
 		if err := ValidateSafeExternalEndpoint(s, false); err != nil {
@@ -1679,7 +1722,7 @@ func SubmitSelfHostImage(
 		loraForm = lora
 	}
 	for idx, ref := range refs {
-		imgBytes, mimeType, loadErr := loadH3RefImageBytes(ctx, st.DataDir(), ref)
+		imgBytes, mimeType, loadErr := loadH3RefImageBytes(ctx, st.DataDir(), ref, req.AllowLocalRefPaths)
 		if loadErr != nil {
 			return nil, "", "", root + "/v1/images/generations", nil, nil, 400, fmt.Errorf("第 %d 张参考图读取失败: %w", idx+1, loadErr)
 		}
@@ -1693,7 +1736,7 @@ func SubmitSelfHostImage(
 
 	var loadedMask *loadedRef
 	if maskRef != "" && len(loadedRefs) > 0 {
-		mBytes, mMime, mErr := loadH3RefImageBytes(ctx, st.DataDir(), maskRef)
+		mBytes, mMime, mErr := loadH3RefImageBytes(ctx, st.DataDir(), maskRef, req.AllowLocalRefPaths)
 		if mErr != nil {
 			return nil, "", "", root + "/v1/images/edits", nil, nil, 400, fmt.Errorf("蒙版图片读取失败: %w", mErr)
 		}

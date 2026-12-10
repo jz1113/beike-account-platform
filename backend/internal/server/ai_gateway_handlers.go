@@ -325,6 +325,9 @@ type techAiInvokeReq struct {
 }
 
 func aiInvokeErrorStatus(err error) int {
+	if errors.Is(err, aigateway.ErrLocalRefPathForbidden) {
+		return http.StatusForbidden
+	}
 	var accepted *aigateway.AcceptedTaskSaveError
 	if errors.As(err, &accepted) {
 		return http.StatusConflict
@@ -433,35 +436,36 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		task, err := aigateway.SubmitImageGeneration(r.Context(), s.store, aigateway.ImageInvokeRequest{
-			Model:             modelID,
-			Prompt:            req.Prompt,
-			AspectRatio:       aspectRatio,
-			Resolution:        resolution,
-			Size:              size,
-			Quality:           quality,
-			N:                 req.N,
-			OutputFormat:      req.OutputFormat,
-			Refs:              req.Refs,
-			Mask:              req.Mask,
-			NegativePrompt:    req.NegativePrompt,
-			GuidanceScale:     req.GuidanceScale,
-			NumInferenceSteps: req.NumInferenceSteps,
-			Lora:              req.Lora,
-			LoraScale:         req.LoraScale,
-			Seed:              req.Seed,
-			MinGenerationArea: req.MinGenerationArea,
-			TaskType:          req.TaskType,
-			Async:             req.Async,
-			Webhook:           req.Webhook,
-			SiteID:            siteID,
-			ExcludeSiteIDs:    req.ExcludeSiteIDs,
-			ScopeType:         req.ScopeType,
-			ProjectKey:        req.ProjectKey,
-			DisablePE:         req.DisablePE,
-			Extra:             req.Extra,
-			CreatedBy:         actor,
-			OwnerSubject:      ownerSubject,
-			ClientIP:          ip,
+			Model:              modelID,
+			Prompt:             req.Prompt,
+			AspectRatio:        aspectRatio,
+			Resolution:         resolution,
+			Size:               size,
+			Quality:            quality,
+			N:                  req.N,
+			OutputFormat:       req.OutputFormat,
+			Refs:               req.Refs,
+			Mask:               req.Mask,
+			NegativePrompt:     req.NegativePrompt,
+			GuidanceScale:      req.GuidanceScale,
+			NumInferenceSteps:  req.NumInferenceSteps,
+			Lora:               req.Lora,
+			LoraScale:          req.LoraScale,
+			Seed:               req.Seed,
+			MinGenerationArea:  req.MinGenerationArea,
+			TaskType:           req.TaskType,
+			Async:              req.Async,
+			Webhook:            req.Webhook,
+			SiteID:             siteID,
+			ExcludeSiteIDs:     req.ExcludeSiteIDs,
+			ScopeType:          req.ScopeType,
+			ProjectKey:         req.ProjectKey,
+			DisablePE:          req.DisablePE,
+			Extra:              req.Extra,
+			CreatedBy:          actor,
+			OwnerSubject:       ownerSubject,
+			ClientIP:           ip,
+			AllowLocalRefPaths: true,
 		})
 		if err != nil {
 			writeErr(w, aiInvokeErrorStatus(err), err.Error())

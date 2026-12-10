@@ -27,37 +27,41 @@ import (
 )
 
 type ImageInvokeRequest struct {
-	Model             string         `json:"model"`
-	Prompt            string         `json:"prompt"`
-	AspectRatio       string         `json:"aspectRatio"`
-	Resolution        string         `json:"resolution"`
-	Size              string         `json:"size"`
-	Quality           string         `json:"quality"`
-	N                 int            `json:"n,omitempty"`
-	OutputFormat      string         `json:"outputFormat,omitempty"`
-	Refs              []string       `json:"refs"`
-	Mask              string         `json:"mask,omitempty"`
-	NegativePrompt    string         `json:"negativePrompt,omitempty"`
-	GuidanceScale     *float64       `json:"guidanceScale,omitempty"`
-	NumInferenceSteps *int           `json:"numInferenceSteps,omitempty"`
-	Lora              string         `json:"lora"`
-	LoraScale         *float64       `json:"loraScale"`
-	Seed              *int64         `json:"seed"`
-	MinGenerationArea *int           `json:"minGenerationArea"`
-	TaskType          string         `json:"taskType"`
-	Async             *bool          `json:"async"`
-	Webhook           string         `json:"webhook,omitempty"`
-	SiteID            int64          `json:"siteId"`
-	ExcludeSiteIDs    []int64        `json:"excludeSiteIds,omitempty"`
-	StrictSelfHost    bool           `json:"strictSelfHost,omitempty"`
-	ScopeType         string         `json:"scopeType"`
-	ProjectKey        string         `json:"projectKey"`
-	DisablePE         bool           `json:"disablePe"`
-	Extra             map[string]any `json:"extra,omitempty"`
-	CreatedBy         string         `json:"createdBy"`
-	OwnerSubject      string         `json:"-"`
-	ClientIP          string         `json:"clientIp"`
+	Model              string         `json:"model"`
+	Prompt             string         `json:"prompt"`
+	AspectRatio        string         `json:"aspectRatio"`
+	Resolution         string         `json:"resolution"`
+	Size               string         `json:"size"`
+	Quality            string         `json:"quality"`
+	N                  int            `json:"n,omitempty"`
+	OutputFormat       string         `json:"outputFormat,omitempty"`
+	Refs               []string       `json:"refs"`
+	Mask               string         `json:"mask,omitempty"`
+	NegativePrompt     string         `json:"negativePrompt,omitempty"`
+	GuidanceScale      *float64       `json:"guidanceScale,omitempty"`
+	NumInferenceSteps  *int           `json:"numInferenceSteps,omitempty"`
+	Lora               string         `json:"lora"`
+	LoraScale          *float64       `json:"loraScale"`
+	Seed               *int64         `json:"seed"`
+	MinGenerationArea  *int           `json:"minGenerationArea"`
+	TaskType           string         `json:"taskType"`
+	Async              *bool          `json:"async"`
+	Webhook            string         `json:"webhook,omitempty"`
+	SiteID             int64          `json:"siteId"`
+	ExcludeSiteIDs     []int64        `json:"excludeSiteIds,omitempty"`
+	StrictSelfHost     bool           `json:"strictSelfHost,omitempty"`
+	ScopeType          string         `json:"scopeType"`
+	ProjectKey         string         `json:"projectKey"`
+	DisablePE          bool           `json:"disablePe"`
+	Extra              map[string]any `json:"extra,omitempty"`
+	CreatedBy          string         `json:"createdBy"`
+	OwnerSubject       string         `json:"-"`
+	ClientIP           string         `json:"clientIp"`
+	AllowLocalRefPaths bool           `json:"-"`
 }
+
+// ErrLocalRefPathForbidden 表示外部未授权调用尝试读取服务端本地参考图路径时返回权限拒绝。
+var ErrLocalRefPathForbidden = errors.New("外部接口禁止直接读取服务端本地参考图路径")
 
 func allCandidatesMiniMaxH3(sites []model.AiProviderSite) bool {
 	if len(sites) == 0 {
@@ -74,6 +78,22 @@ func allCandidatesMiniMaxH3(sites []model.AiProviderSite) bool {
 // SubmitImageGeneration 提交绘图任务（支持按项目/请求自定义 1K/2K/4K、尺寸与画质，并开启全局 PE）
 func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvokeRequest) (*model.AiTask, error) {
 	started := time.Now()
+	refs := cleanStringList(req.Refs)
+	if !req.AllowLocalRefPaths {
+		for _, ref := range refs {
+			if isLocalServerRefPath(ref) {
+				return nil, ErrLocalRefPathForbidden
+			}
+		}
+		maskRef := strings.TrimSpace(req.Mask)
+		if maskRef == "" {
+			maskRef = resolveSelfHostExtraString(req.Extra, "mask")
+		}
+		if isLocalServerRefPath(maskRef) {
+			return nil, ErrLocalRefPathForbidden
+		}
+	}
+
 	catalog, _ := st.ListAiModels()
 	canonical, modelMeta := CanonicalizeModelInput(req.Model, catalog)
 	if canonical == "" {
@@ -142,8 +162,6 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 		aspect = "1:1"
 	}
 
-	refs := cleanStringList(req.Refs)
-
 	peEnabled := !req.DisablePE
 	if modelMeta != nil && !modelMeta.PEEnabled {
 		peEnabled = false
@@ -187,7 +205,10 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 			directURLs, upTaskID, selfPollURL, acceptedURL, reqSummary, respSummary, acceptedStatus, h3Err := SubmitSelfHostImage(ctx, st, site, req, h3Prompt, aspect, wireModel)
 			dur := time.Since(started).Milliseconds()
 			if h3Err != nil {
-				lastErr = fmt.Errorf("[%s] %s", site.Name, h3Err.Error())
+				if errors.Is(h3Err, ErrLocalRefPathForbidden) {
+					return nil, h3Err
+				}
+				lastErr = fmt.Errorf("[%s] %w", site.Name, h3Err)
 				if respRaw, ok := respSummary["raw"].(string); ok {
 					lastRaw = respRaw
 				}
@@ -771,6 +792,9 @@ func loadMultipartImageRef(ctx context.Context, idx int, ref string) (multipartI
 			return multipartImageFile{}, fmt.Errorf("读取第 %d 张参考图失败：%w", idx+1, err)
 		}
 		return normalizeMultipartImageBytes(idx, raw)
+	}
+	if isLocalServerRefPath(trimmed) {
+		return multipartImageFile{}, ErrLocalRefPathForbidden
 	}
 	return multipartImageFile{}, fmt.Errorf("第 %d 张参考图地址不受支持", idx+1)
 }
