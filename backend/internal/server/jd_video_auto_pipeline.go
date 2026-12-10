@@ -275,6 +275,7 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 		ctx = withJdOwnerSubject(ctx, fmt.Sprintf("user:%d", job.CreatorID))
 	}
 	ownerSubject := jdOwnerSubjectFromContext(ctx)
+	strictRoute, isStrictSelfHost := jdStrictSelfHostRouteFromContext(ctx)
 
 	failJob := func(err error) (*model.JdVideoJob, error) {
 		job.Status = "FAILED"
@@ -432,7 +433,7 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 		if imgModel == "" {
 			imgModel = "gpt-image-2.6-sunburst"
 		}
-		imgTask, imgErr := aigateway.SubmitImageGeneration(ctx, s.store, aigateway.ImageInvokeRequest{
+		imgReq := aigateway.ImageInvokeRequest{
 			Model:        imgModel,
 			Prompt:       keyframePrompt,
 			AspectRatio:  "9:16",
@@ -446,7 +447,13 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 			CreatedBy:    job.CreatorName,
 			OwnerSubject: ownerSubject,
 			ClientIP:     opts.ClientIP,
-		})
+		}
+		if isStrictSelfHost {
+			imgReq.SiteID = strictRoute.SiteID
+			imgReq.StrictSelfHost = true
+			imgReq.ExcludeSiteIDs = strictRoute.ExcludeSiteIDs
+		}
+		imgTask, imgErr := aigateway.SubmitImageGeneration(ctx, s.store, imgReq)
 		if imgErr != nil {
 			return failJob(fmt.Errorf("提交 9:16 定妆首镜生图失败: %w", imgErr))
 		}
@@ -497,7 +504,7 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 				return failJob(chkErr)
 			}
 			genAudio := true
-			submitted, subErr := aigateway.SubmitVideoGeneration(ctx, s.store, aigateway.VideoInvokeRequest{
+			vidReq := aigateway.VideoInvokeRequest{
 				Model:         videoModel,
 				Prompt:        timelinePrompt,
 				AspectRatio:   "9:16",
@@ -512,7 +519,12 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 				CreatedBy:     job.CreatorName,
 				OwnerSubject:  ownerSubject,
 				ClientIP:      opts.ClientIP,
-			})
+			}
+			if isStrictSelfHost {
+				vidReq.SiteID = strictRoute.SiteID
+				vidReq.StrictSelfHost = true
+			}
+			submitted, subErr := aigateway.SubmitVideoGeneration(ctx, s.store, vidReq)
 			if subErr != nil {
 				return failJob(fmt.Errorf("提交 MAGI-2 视频生成失败: %w", subErr))
 			}
@@ -587,58 +599,64 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 	}
 
 	if effectiveAudioMode == "voiceover" {
-		segTexts := make([]string, 0, len(draft.VoiceoverSegments))
-		for _, seg := range draft.VoiceoverSegments {
-			if t := strings.TrimSpace(seg.Text); t != "" {
-				segTexts = append(segTexts, t)
-			}
-		}
-		chosenVoice := aigateway.SelectJdVideoVoice(orchOut.TargetGender, orchOut.TargetAgeGroup, sku.SkuID, job.SlotIndex, usedVoices, job.VoicePoolID)
-		job.VoicePoolID = chosenVoice.ID
-
-		ttsRes, err = aigateway.SynthesizeJdSpeech(ctx, s.store, aigateway.TTSInvokeRequest{
-			VoicePoolID:  chosenVoice.ID,
-			Text:         voiceoverText,
-			Segments:     segTexts,
-			Gender:       orchOut.TargetGender,
-			AgeGroup:     orchOut.TargetAgeGroup,
-			SkuID:        sku.SkuID,
-			SlotIndex:    job.SlotIndex,
-			UsedVoiceIDs: usedVoices,
-		})
-		if err != nil {
-			// TTS 全渠道不可用时自动平滑降级为无口播纯音乐模式，绝不让已付费的 MAGI-2 视频作废
+		if isStrictSelfHost {
+			// 0 额度严格自建模式下禁止穿透付费 TTS 网关，自动降级为纯实景同期声+BGM
 			effectiveAudioMode = "ambient_bgm"
-			auditNotes = append(auditNotes, "语音合成暂未连通已自动降级为纯实景同期声+BGM模式("+err.Error()+")")
+			auditNotes = append(auditNotes, "当前处于 0 额度严格自建算力模式，已自动降级为纯实景同期声+BGM模式")
 		} else {
-			// 超长口播防 15s 硬截断：若合成音频超过 14.4s，自动适度提速重合成一次，确保完整落入 15s 内
-			if ttsRes.DurationMs > 14400 {
-				baseSpd := chosenVoice.DefaultSpeed
-				if baseSpd <= 0 {
-					baseSpd = 1.0
-				}
-				boostSpeed := baseSpd * (float64(ttsRes.DurationMs) / 14000.0)
-				if boostSpeed < 1.08 {
-					boostSpeed = 1.08
-				}
-				if boostSpeed > 1.32 {
-					boostSpeed = 1.32
-				}
-				if retryRes, rErr := aigateway.SynthesizeJdSpeech(ctx, s.store, aigateway.TTSInvokeRequest{
-					VoicePoolID:  chosenVoice.ID,
-					Text:         voiceoverText,
-					Segments:     segTexts,
-					Gender:       orchOut.TargetGender,
-					AgeGroup:     orchOut.TargetAgeGroup,
-					SkuID:        sku.SkuID,
-					SlotIndex:    job.SlotIndex,
-					UsedVoiceIDs: usedVoices,
-					Speed:        boostSpeed,
-				}); rErr == nil && retryRes != nil && retryRes.DurationMs < ttsRes.DurationMs {
-					ttsRes = retryRes
+			segTexts := make([]string, 0, len(draft.VoiceoverSegments))
+			for _, seg := range draft.VoiceoverSegments {
+				if t := strings.TrimSpace(seg.Text); t != "" {
+					segTexts = append(segTexts, t)
 				}
 			}
-			job.EngineUsed = ttsRes.EngineUsed
+			chosenVoice := aigateway.SelectJdVideoVoice(orchOut.TargetGender, orchOut.TargetAgeGroup, sku.SkuID, job.SlotIndex, usedVoices, job.VoicePoolID)
+			job.VoicePoolID = chosenVoice.ID
+
+			ttsRes, err = aigateway.SynthesizeJdSpeech(ctx, s.store, aigateway.TTSInvokeRequest{
+				VoicePoolID:  chosenVoice.ID,
+				Text:         voiceoverText,
+				Segments:     segTexts,
+				Gender:       orchOut.TargetGender,
+				AgeGroup:     orchOut.TargetAgeGroup,
+				SkuID:        sku.SkuID,
+				SlotIndex:    job.SlotIndex,
+				UsedVoiceIDs: usedVoices,
+			})
+			if err != nil {
+				// TTS 全渠道不可用时自动平滑降级为无口播纯音乐模式，绝不让已付费的 MAGI-2 视频作废
+				effectiveAudioMode = "ambient_bgm"
+				auditNotes = append(auditNotes, "语音合成暂未连通已自动降级为纯实景同期声+BGM模式("+err.Error()+")")
+			} else {
+				// 超长口播防 15s 硬截断：若合成音频超过 14.4s，自动适度提速重合成一次，确保完整落入 15s 内
+				if ttsRes.DurationMs > 14400 {
+					baseSpd := chosenVoice.DefaultSpeed
+					if baseSpd <= 0 {
+						baseSpd = 1.0
+					}
+					boostSpeed := baseSpd * (float64(ttsRes.DurationMs) / 14000.0)
+					if boostSpeed < 1.08 {
+						boostSpeed = 1.08
+					}
+					if boostSpeed > 1.32 {
+						boostSpeed = 1.32
+					}
+					if retryRes, rErr := aigateway.SynthesizeJdSpeech(ctx, s.store, aigateway.TTSInvokeRequest{
+						VoicePoolID:  chosenVoice.ID,
+						Text:         voiceoverText,
+						Segments:     segTexts,
+						Gender:       orchOut.TargetGender,
+						AgeGroup:     orchOut.TargetAgeGroup,
+						SkuID:        sku.SkuID,
+						SlotIndex:    job.SlotIndex,
+						UsedVoiceIDs: usedVoices,
+						Speed:        boostSpeed,
+					}); rErr == nil && retryRes != nil && retryRes.DurationMs < ttsRes.DurationMs {
+						ttsRes = retryRes
+					}
+				}
+				job.EngineUsed = ttsRes.EngineUsed
+			}
 		}
 	}
 
@@ -1121,6 +1139,9 @@ func (s *Server) generateAndHealJdVideoCopy(
 	curPrompt := basePrompt
 
 	resolvedVid := s.resolveJdProjectAiConfig("jd_video")
+	if _, isStrictSelfHost := jdStrictSelfHostRouteFromContext(ctx); isStrictSelfHost {
+		return nil, nil, errQuotaInsufficient
+	}
 	for attempt := 0; attempt <= 2; attempt++ {
 		resp, err := aigateway.InvokeMultimodalChat(ctx, s.store, aigateway.ChatInvokeRequest{
 			Model:        copywritingModel,

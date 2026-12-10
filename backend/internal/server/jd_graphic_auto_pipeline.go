@@ -531,7 +531,7 @@ func (s *Server) GenerateOneJdSkuPost(
 			ReuseIfReady: true,
 		}, actorName, clientIP)
 		if mvErr != nil {
-			return nil, aiInvokeErrorStatus(mvErr), errors.New("自动补全 16:9 多视图失败：" + mvErr.Error())
+			return nil, quotaOrAiInvokeErrorStatus(mvErr), errors.New("自动补全 16:9 多视图失败：" + mvErr.Error())
 		}
 		mv = *built
 		sku.Multiview = built

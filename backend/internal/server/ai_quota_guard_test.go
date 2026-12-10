@@ -11,7 +11,9 @@ import (
 	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,7 +23,10 @@ import (
 	"meituan-novel-backend/internal/store"
 )
 
-var _ YuntuQuotaReserver = (*YuntuBridge)(nil)
+var (
+	_ YuntuQuotaReserver = (*YuntuBridge)(nil)
+	_ yuntuQuotaRebinder = (*YuntuBridge)(nil)
+)
 
 type mockQuotaSummaryHook struct {
 	syncErr  error
@@ -480,4 +485,678 @@ func TestJdAiEndpointsRejectZeroQuotaSupplier(t *testing.T) {
 	if got := upstreamHits.Load(); got != 0 {
 		t.Fatalf("0 额度供应商被拦截后上游网关应收到 0 次调用，实际=%d", got)
 	}
+}
+
+func TestAsyncSampleImageHoldsReservationUntilObserverTerminal(t *testing.T) {
+	t.Run("普通Hook异步在途持锁并在SUCCEEDED与FAILED终态自动释放", func(t *testing.T) {
+		srv, st, jwtSecret := setupTestServer(t)
+		handler := srv.Handler()
+		srv.estimateQuotaFn = func(string) int64 { return 600_000 }
+		srv.SetYuntuHook(&mockQuotaSummaryHook{used: 0, reserved: 0, ok: true})
+
+		var (
+			submitHits atomic.Int32
+			pollModeMu sync.Mutex
+			pollStatus = "RUNNING"
+		)
+		setPollStatus := func(s string) {
+			pollModeMu.Lock()
+			pollStatus = s
+			pollModeMu.Unlock()
+		}
+		getPollStatus := func() string {
+			pollModeMu.Lock()
+			defer pollModeMu.Unlock()
+			return pollStatus
+		}
+
+		mockAsyncGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/v1/images/generations"):
+				n := submitHits.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"task_id": fmt.Sprintf("up-async-%d", n),
+				})
+			case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/v1/images/tasks/"):
+				switch getPollStatus() {
+				case "SUCCEEDED":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"status": "SUCCEEDED",
+						"data":   []map[string]any{{"url": "https://example.invalid/async-ok.png"}},
+					})
+				case "FAILED":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"status": "FAILED",
+						"error":  map[string]any{"message": "mock upstream failure"},
+					})
+				default:
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"status": "RUNNING",
+					})
+				}
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer mockAsyncGW.Close()
+
+		if _, err := st.SaveAiProviderSite(model.AiProviderSite{
+			Name:            "mock-async-image-relay",
+			BaseURL:         mockAsyncGW.URL,
+			APIKey:          "sk-async-test",
+			ProtocolMode:    "openai_relay",
+			Region:          "relay",
+			SupportedModels: []string{"gpt-image-2", "gpt-image-2.6-sunburst"},
+			AllowAnyModel:   true,
+			Priority:        1,
+			Enabled:         true,
+		}); err != nil {
+			t.Fatalf("save async site failed: %v", err)
+		}
+
+		user := mustCreateTestUser(t, st, model.User{
+			Username:         "async_sample_user",
+			Nickname:         "异步打样用户",
+			Role:             "biz_uploader",
+			DeptCode:         "jd",
+			BizLine:          "jd_graphic",
+			AllowedProjects:  []string{"jd_graphic"},
+			OrgID:            1,
+			OrgName:          "平台内部",
+			HasExplicitYuntu: true,
+			YuntuEnabled:     true,
+			AiQuotaMicros:    1_000_000,
+			Status:           1,
+		}, "Pass1234!")
+		tok := mustSignToken(t, jwtSecret, user)
+
+		// 1. 首次提交异步 sample_image，HTTP 200 返回 RUNNING，预占不得在 HTTP 返回时提前释放
+		rec1 := doJSONRequest(t, handler, http.MethodPost, "/api/jd/graphic/ai-assist", tok, map[string]any{
+			"mode":        "sample_image",
+			"imagePrompt": "实拍防风外套通勤场景",
+		})
+		if rec1.Code != http.StatusOK {
+			t.Fatalf("首次异步 sample_image 期望 200，实际=%d body=%s", rec1.Code, rec1.Body.String())
+		}
+		var reply1 struct {
+			Success bool         `json:"success"`
+			Data    model.AiTask `json:"data"`
+		}
+		if err := json.Unmarshal(rec1.Body.Bytes(), &reply1); err != nil || !reply1.Success {
+			t.Fatalf("解析首次响应失败: err=%v body=%s", err, rec1.Body.String())
+		}
+		if reply1.Data.Status != "RUNNING" || reply1.Data.TaskID == "" {
+			t.Fatalf("期望返回 RUNNING 异步任务，实际 status=%q taskId=%q", reply1.Data.Status, reply1.Data.TaskID)
+		}
+		if gotPending := srv.getLocalPendingQuotaMicros(user.ID); gotPending != 600_000 {
+			t.Fatalf("异步 sample_image 返回后应持续持有 600,000 预占，实际=%d", gotPending)
+		}
+
+		// 2. 在首个异步任务仍为 RUNNING 期间，连续发起第 2 次请求必须被 402 拦断且不发上游请求
+		rec2 := doJSONRequest(t, handler, http.MethodPost, "/api/jd/graphic/ai-assist", tok, map[string]any{
+			"mode":        "sample_image",
+			"imagePrompt": "连续超支试探请求",
+		})
+		if rec2.Code != http.StatusPaymentRequired {
+			t.Fatalf("在途异步任务未终态前第 2 次请求应被 402 拦截，实际=%d body=%s", rec2.Code, rec2.Body.String())
+		}
+		if submitHits.Load() != 1 {
+			t.Fatalf("被拦截后上游生图接口不应收到第 2 次调用，实际=%d", submitHits.Load())
+		}
+
+		// 3. 推进任务至 SUCCEEDED，通过任务查询接口触发 RefreshAiTask -> InstallAiTaskBillingObserver 自动释放
+		setPollStatus("SUCCEEDED")
+		pollRec1 := doJSONRequest(t, handler, http.MethodGet, "/api/jd/graphic/ai-tasks/"+reply1.Data.TaskID, tok, nil)
+		if pollRec1.Code != http.StatusOK {
+			t.Fatalf("轮询异步任务失败: code=%d body=%s", pollRec1.Code, pollRec1.Body.String())
+		}
+		if gotPending := srv.getLocalPendingQuotaMicros(user.ID); gotPending != 0 {
+			t.Fatalf("任务进入 SUCCEEDED 后观察者应自动释放预占至 0，实际=%d", gotPending)
+		}
+
+		// 4. 释放后再次提交第 2 个异步任务，随后推进至 FAILED，同样验证观察者幂等释放
+		setPollStatus("RUNNING")
+		rec3 := doJSONRequest(t, handler, http.MethodPost, "/api/jd/graphic/ai-assist", tok, map[string]any{
+			"mode":        "sample_image",
+			"imagePrompt": "释放后再次打样",
+		})
+		if rec3.Code != http.StatusOK {
+			t.Fatalf("SUCCEEDED 释放后再次提交应成功，实际=%d body=%s", rec3.Code, rec3.Body.String())
+		}
+		var reply3 struct {
+			Data model.AiTask `json:"data"`
+		}
+		_ = json.Unmarshal(rec3.Body.Bytes(), &reply3)
+		if gotPending := srv.getLocalPendingQuotaMicros(user.ID); gotPending != 600_000 {
+			t.Fatalf("第 2 个异步任务在途应持有 600,000 预占，实际=%d", gotPending)
+		}
+
+		setPollStatus("FAILED")
+		pollRec3 := doJSONRequest(t, handler, http.MethodGet, "/api/jd/graphic/ai-tasks/"+reply3.Data.TaskID, tok, nil)
+		if pollRec3.Code != http.StatusOK {
+			t.Fatalf("轮询 FAILED 任务失败: code=%d body=%s", pollRec3.Code, pollRec3.Body.String())
+		}
+		if gotPending := srv.getLocalPendingQuotaMicros(user.ID); gotPending != 0 {
+			t.Fatalf("任务进入 FAILED 后观察者应自动释放预占至 0，实际=%d", gotPending)
+		}
+	})
+
+	t.Run("YuntuBridge异步重绑定与观察者终态释放", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := store.NewWithConfig(store.Config{DBPath: filepath.Join(dir, "async_bridge.db"), DataDir: dir})
+		if err != nil {
+			t.Fatalf("init store failed: %v", err)
+		}
+		defer st.Close()
+
+		const secret = "test-jwt-secret-async-bridge"
+		srv := New(st, secret, "")
+		srv.estimateQuotaFn = func(string) int64 { return 600_000 }
+		bridge := NewYuntuBridge(srv)
+		ctx := t.Context()
+		rt, err := yuntuembed.NewEmbeddedRuntime(ctx, yuntuembed.Options{
+			DataDir:        filepath.Join(dir, "yuntu"),
+			ProjectRoot:    filepath.Join("..", "..", "..", "creator"),
+			RelaySecretKey: "test-relay-secret-async-bridge",
+			Enterprise:     bridge,
+			Production:     false,
+		})
+		if err != nil {
+			t.Fatalf("init embedded runtime failed: %v", err)
+		}
+		defer rt.Shutdown(context.Background())
+		bridge.SetRuntime(rt)
+		srv.SetYuntuHook(bridge)
+		handler := srv.Handler()
+
+		var doneFlag atomic.Bool
+		mockAsyncGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/v1/images/generations") {
+				_ = json.NewEncoder(w).Encode(map[string]any{"task_id": "up-bridge-async-1"})
+				return
+			}
+			if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/v1/images/tasks/") {
+				if doneFlag.Load() {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"status": "FAILED",
+						"error":  map[string]any{"message": "async failed"},
+					})
+				} else {
+					_ = json.NewEncoder(w).Encode(map[string]any{"status": "RUNNING"})
+				}
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer mockAsyncGW.Close()
+
+		if _, err := st.SaveAiProviderSite(model.AiProviderSite{
+			Name:            "mock-bridge-async",
+			BaseURL:         mockAsyncGW.URL,
+			APIKey:          "sk-bridge-async",
+			ProtocolMode:    "openai_relay",
+			Region:          "relay",
+			SupportedModels: []string{"gpt-image-2", "gpt-image-2.6-sunburst"},
+			AllowAnyModel:   true,
+			Priority:        1,
+			Enabled:         true,
+		}); err != nil {
+			t.Fatalf("save site failed: %v", err)
+		}
+
+		op := mustCreateTestUser(t, st, model.User{
+			Username:         "bridge_async_user",
+			Nickname:         "桥接异步测试员",
+			Role:             "biz_uploader",
+			DeptCode:         "jd",
+			BizLine:          "jd_graphic",
+			AllowedProjects:  []string{"jd_graphic"},
+			OrgID:            1,
+			OrgName:          "平台内部",
+			HasExplicitYuntu: true,
+			YuntuEnabled:     true,
+			AiQuotaMicros:    1_000_000,
+			Status:           1,
+		}, "Pass1234!")
+		if err := bridge.SyncUserQuota(ctx, op); err != nil {
+			t.Fatalf("sync quota failed: %v", err)
+		}
+		tok := mustSignToken(t, secret, op)
+
+		rec1 := doJSONRequest(t, handler, http.MethodPost, "/api/jd/graphic/ai-assist", tok, map[string]any{
+			"mode":        "sample_image",
+			"imagePrompt": "桥接异步生图",
+		})
+		if rec1.Code != http.StatusOK {
+			t.Fatalf("桥接异步提交失败: code=%d body=%s", rec1.Code, rec1.Body.String())
+		}
+		var reply1 struct {
+			Data model.AiTask `json:"data"`
+		}
+		_ = json.Unmarshal(rec1.Body.Bytes(), &reply1)
+
+		_, reservedDuring, ok := bridge.GetUserQuotaSummary(ctx, op.ID)
+		if !ok || reservedDuring != 600_000 {
+			t.Fatalf("桥接异步在途期间 reserved 应保持 600,000，实际=%d ok=%v", reservedDuring, ok)
+		}
+
+		// 并发/连续第 2 次请求应返回 402
+		rec2 := doJSONRequest(t, handler, http.MethodPost, "/api/jd/graphic/ai-assist", tok, map[string]any{
+			"mode":        "sample_image",
+			"imagePrompt": "桥接并发拦截验证",
+		})
+		if rec2.Code != http.StatusPaymentRequired {
+			t.Fatalf("桥接在途期间第 2 次请求应返回 402，实际=%d body=%s", rec2.Code, rec2.Body.String())
+		}
+
+		// 推进终态并刷新，观察者应自动释放 YuntuBridge 预占
+		doneFlag.Store(true)
+		pollRec := doJSONRequest(t, handler, http.MethodGet, "/api/jd/graphic/ai-tasks/"+reply1.Data.TaskID, tok, nil)
+		if pollRec.Code != http.StatusOK {
+			t.Fatalf("轮询桥接异步任务失败: code=%d body=%s", pollRec.Code, pollRec.Body.String())
+		}
+		_, reservedAfter, ok := bridge.GetUserQuotaSummary(ctx, op.ID)
+		if !ok || reservedAfter != 0 {
+			t.Fatalf("桥接任务终态后观察者应释放 reserved 至 0，实际=%d ok=%v", reservedAfter, ok)
+		}
+	})
+}
+
+func TestStrictSelfHostPropagationAndAutoBuildMultiviewQuotaStatus(t *testing.T) {
+	makeSampleImgURI := func() string {
+		var buf bytes.Buffer
+		im := image.NewRGBA(image.Rect(0, 0, 120, 120))
+		for y := 0; y < 120; y++ {
+			for x := 0; x < 120; x++ {
+				im.SetRGBA(x, y, color.RGBA{R: 130, G: 160, B: 210, A: 255})
+			}
+		}
+		_ = jpeg.Encode(&buf, im, &jpeg.Options{Quality: 85})
+		return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+	}
+
+	t.Run("filterJdSkuImagesByBiz透传forcedSiteID不穿透高优先级商业付费站", func(t *testing.T) {
+		srv, st, jwtSecret := setupTestServer(t)
+		handler := srv.Handler()
+		srv.SetYuntuHook(&mockQuotaSummaryHook{used: 0, reserved: 0, ok: true})
+
+		var paidHits, selfHostHits atomic.Int32
+		paidGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			paidHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{"message": map[string]any{"content": `{"items":[{"index":1,"keep":true,"role":"primary","reason":"ok"}]}`}}},
+			})
+		}))
+		defer paidGW.Close()
+
+		selfHostGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/health" {
+				_, _ = w.Write([]byte(`{"status":"ok","model":"minimax-h3-image"}`))
+				return
+			}
+			selfHostHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{"message": map[string]any{"content": `{"items":[{"index":1,"keep":true,"role":"primary","reason":"自建核验通过"}],"summary":"ok"}`}}},
+			})
+		}))
+		defer selfHostGW.Close()
+
+		// 商业站优先级更低(数值更小=优先级更高=200 vs 100，按 MatchSitesForModel 降序取最大 Priority，故给自建站设为 150、商业站设 100 让自建站被 isSelfHostRouteLiveForModel 选中，
+		// 同时把项目默认 ImageFilterSiteID 指到商业付费站，验证 forcedSiteID 必须覆盖项目默认商业站点！)
+		paidSiteID, err := st.SaveAiProviderSite(model.AiProviderSite{
+			Name:            "商业付费筛图站",
+			BaseURL:         paidGW.URL,
+			APIKey:          "sk-paid-filter",
+			ProtocolMode:    "openai_relay",
+			Region:          "relay",
+			SupportedModels: []string{"minimax-h3-image"},
+			AllowAnyModel:   true,
+			Priority:        100,
+			Enabled:         true,
+		})
+		if err != nil {
+			t.Fatalf("save paid site failed: %v", err)
+		}
+		if _, err := st.SaveAiProviderSite(model.AiProviderSite{
+			Name:            "自建免费筛图站",
+			BaseURL:         selfHostGW.URL,
+			APIKey:          "none",
+			ProtocolMode:    "minimax_h3",
+			Region:          "cn",
+			SupportedModels: []string{"minimax-h3-image"},
+			Priority:        150,
+			Enabled:         true,
+		}); err != nil {
+			t.Fatalf("save self-host site failed: %v", err)
+		}
+
+		// 配置项目筛图模型指向 minimax-h3-image，默认绑定站点有意指向商业付费站（测试 0 额度能否通过 forcedSiteID 纠偏至自建站）
+		admin := mustCreateTestUser(t, st, model.User{
+			Username: "filter_cfg_admin", Nickname: "超管", Role: "admin", Status: 1,
+		}, "Pass1234!")
+		_, _ = callAs(t, srv.handleUpdateAiProject, admin, http.MethodPut, "/api/datacenter/projects/jd_graphic", map[string]any{
+			"aiEnabled":      true,
+			"aiCapabilities": []string{"multimodal", "image"},
+			"aiConfig": map[string]any{
+				"imageFilterModel":  "minimax-h3-image",
+				"imageFilterSiteId": paidSiteID,
+			},
+		}, map[string]string{"projectKey": "jd_graphic"})
+
+		zeroUser := mustCreateTestUser(t, st, model.User{
+			Username:         "zero_filter_selfhost",
+			Nickname:         "零额度自建筛图",
+			Role:             "biz_uploader",
+			DeptCode:         "jd",
+			BizLine:          "jd_graphic",
+			AllowedProjects:  []string{"jd_graphic"},
+			OrgID:            1,
+			OrgName:          "平台内部",
+			HasExplicitYuntu: true,
+			YuntuEnabled:     true,
+			AiQuotaMicros:    0,
+			Status:           1,
+		}, "Pass1234!")
+		if err := st.UpdateUserYuntuQuota(zeroUser.ID, true, 0); err != nil {
+			t.Fatalf("set zero quota failed: %v", err)
+		}
+		// 让自建站成为默认优先路由（preferredSiteID=0 匹配到 selfHost，因此将项目配置中的 imageFilterSiteId 清 0，而商业站设为更高优先级但非 preferred，
+		// 等等：为直接验证 filterJdSkuImagesByBiz 将 forcedSiteID 透传至 FilterOneJdSkuWithAIForProject，确保商业站绝不被命中）
+		_, _ = callAs(t, srv.handleUpdateAiProject, admin, http.MethodPut, "/api/datacenter/projects/jd_graphic", map[string]any{
+			"aiEnabled":      true,
+			"aiCapabilities": []string{"multimodal", "image"},
+			"aiConfig": map[string]any{
+				"imageFilterModel": "minimax-h3-image",
+			},
+		}, map[string]string{"projectKey": "jd_graphic"})
+
+		imgURI := makeSampleImgURI()
+		skuID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+			BizType:       "graphic",
+			SkuID:         "10077001122",
+			SkuName:       "自建筛图透传测试外套",
+			MaxCount:      2,
+			AssignDate:    "2026-12-10",
+			CollectStatus: "manual",
+			CoverURL:      imgURI,
+			MainImages:    []string{imgURI},
+			OrgID:         1,
+			OrgName:       "平台内部",
+		})
+		if err != nil {
+			t.Fatalf("save sku failed: %v", err)
+		}
+
+		tok := mustSignToken(t, jwtSecret, zeroUser)
+		rec := doJSONRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/filter-images", skuID), tok, map[string]any{"mode": "ai"})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("0 额度命中在线自建站筛图期望 200，实际=%d body=%s", rec.Code, rec.Body.String())
+		}
+		if paidHits.Load() != 0 {
+			t.Fatalf("商业付费站不应被 0 额度用户穿透，实际 paidHits=%d", paidHits.Load())
+		}
+		if selfHostHits.Load() == 0 {
+			t.Fatalf("期望路由命中自建站，实际 selfHostHits=%d", selfHostHits.Load())
+		}
+
+		// 进一步反向证明：将商业付费站设为更高优先级并绑定为项目默认 ImageFilterSiteID，
+		// 在已预占且注入 StrictSelfHostRoute(自建站) 的上下文中调用 FilterOneJdSkuWithAIForProject，
+		// 仍必须严格命中自建站且绝不穿透商业付费站。
+		highPaidSiteID, err := st.SaveAiProviderSite(model.AiProviderSite{
+			Name:            "更高优先级商业筛图站",
+			BaseURL:         paidGW.URL,
+			APIKey:          "sk-paid-high",
+			ProtocolMode:    "openai_relay",
+			Region:          "relay",
+			SupportedModels: []string{"minimax-h3-image"},
+			AllowAnyModel:   true,
+			Priority:        999,
+			Enabled:         true,
+		})
+		if err != nil {
+			t.Fatalf("save high priority paid site failed: %v", err)
+		}
+		_, _ = callAs(t, srv.handleUpdateAiProject, admin, http.MethodPut, "/api/datacenter/projects/jd_graphic", map[string]any{
+			"aiEnabled":      true,
+			"aiCapabilities": []string{"multimodal", "image"},
+			"aiConfig": map[string]any{
+				"imageFilterModel":  "minimax-h3-image",
+				"imageFilterSiteId": highPaidSiteID,
+			},
+		}, map[string]string{"projectKey": "jd_graphic"})
+
+		sitesAfter, _ := st.ListAiProviderSites(true)
+		var selfSiteID int64
+		for _, stItem := range sitesAfter {
+			if stItem.Name == "自建免费筛图站" {
+				selfSiteID = stItem.ID
+				break
+			}
+		}
+		skuFresh, _ := st.GetJdSkuPoolItem(skuID)
+		beforeSelf := selfHostHits.Load()
+		forcedCtx := withJdStrictSelfHostRoute(withJdQuotaAlreadyReserved(context.Background()), selfSiteID, srv.nonSelfHostSiteIDs())
+		if _, _, _, _, _, fErr := srv.FilterOneJdSkuWithAIForProject(forcedCtx, "jd_graphic", skuFresh, "minimax-h3-image", "tester", "127.0.0.1"); fErr != nil {
+			t.Fatalf("带 StrictSelfHostRoute 调用筛图失败: %v", fErr)
+		}
+		if paidHits.Load() != 0 {
+			t.Fatalf("StrictSelfHostRoute 应覆盖项目默认高优商业站，实际 paidHits=%d", paidHits.Load())
+		}
+		if selfHostHits.Load() <= beforeSelf {
+			t.Fatalf("期望继续命中自建站，before=%d after=%d", beforeSelf, selfHostHits.Load())
+		}
+	})
+
+	t.Run("ExecuteJdVideoJob读取StrictSelfHost阻断穿透商业付费站", func(t *testing.T) {
+		srv, st, _ := setupTestServer(t)
+
+		var paidHits atomic.Int32
+		paidGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			paidHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"url": "https://example.invalid/paid.png"}},
+			})
+		}))
+		defer paidGW.Close()
+
+		selfHostGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/health" {
+				_, _ = w.Write([]byte(`{"status":"ok","model":"minimax-h3-image"}`))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer selfHostGW.Close()
+
+		if _, err := st.SaveAiProviderSite(model.AiProviderSite{
+			Name:            "商业视频与首镜站",
+			BaseURL:         paidGW.URL,
+			APIKey:          "sk-paid-video",
+			ProtocolMode:    "openai_relay",
+			Region:          "relay",
+			SupportedModels: []string{"gpt-image-2.6-sunburst", "magi-2"},
+			AllowAnyModel:   true,
+			Priority:        100,
+			Enabled:         true,
+		}); err != nil {
+			t.Fatalf("save paid video site failed: %v", err)
+		}
+		selfHostSiteID, err := st.SaveAiProviderSite(model.AiProviderSite{
+			Name:            "自建H3站",
+			BaseURL:         selfHostGW.URL,
+			APIKey:          "none",
+			ProtocolMode:    "minimax_h3",
+			Region:          "cn",
+			SupportedModels: []string{"minimax-h3-image"},
+			Priority:        150,
+			Enabled:         true,
+		})
+		if err != nil {
+			t.Fatalf("save selfhost site failed: %v", err)
+		}
+
+		imgURI := makeSampleImgURI()
+		skuID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+			BizType:       "video",
+			SkuID:         "10077009988",
+			SkuName:       "StrictSelfHost视频隔离测试夹克",
+			CatL1:         "运动户外",
+			CatL2:         "户外服饰",
+			CatL3:         "冲锋衣裤",
+			MaxCount:      2,
+			AssignDate:    "2026-12-10",
+			CollectStatus: "manual",
+			CoverURL:      imgURI,
+			MainImages:    []string{imgURI},
+			OrgID:         1,
+			OrgName:       "平台内部",
+			Multiview: &model.JdSkuMultiview{
+				Status:        "ready",
+				LabelMode:     "none",
+				HasSide:       true,
+				HasBack:       false,
+				VerifiedViews: []string{"front", "side"},
+				Summary:       "测试夹克多视图",
+				URL:           imgURI,
+			},
+		})
+		if err != nil {
+			t.Fatalf("save video sku failed: %v", err)
+		}
+
+		jobID, err := st.CreateJdVideoJob(model.JdVideoJob{
+			JobCode:     "JDV-STRICT-1",
+			SkuPoolID:   skuID,
+			SkuID:       "10077009988",
+			OrgID:       1,
+			SlotIndex:   1,
+			Status:      "PENDING",
+			AudioMode:   "voiceover",
+			CreatorID:   1,
+			CreatorName: "tester",
+		})
+		if err != nil {
+			t.Fatalf("create video job failed: %v", err)
+		}
+
+		strictCtx := withJdStrictSelfHostRoute(context.Background(), selfHostSiteID, srv.nonSelfHostSiteIDs())
+		strictCtx = withJdQuotaAlreadyReserved(strictCtx)
+		_, execErr := srv.ExecuteJdVideoJob(strictCtx, jobID, JdVideoExecOptions{
+			ImageModel: "gpt-image-2.6-sunburst",
+			ClientIP:   "127.0.0.1",
+		})
+		if execErr == nil {
+			t.Fatal("StrictSelfHost 模式下商业模型请求必须失败拦截，但 ExecuteJdVideoJob 返回 nil")
+		}
+		if paidHits.Load() != 0 {
+			t.Fatalf("StrictSelfHost 模式下 ExecuteJdVideoJob Stage1 绝不能穿透调用商业付费站，实际 paidHits=%d", paidHits.Load())
+		}
+
+		// 预置 Stage 1 keyframe.png，直达 Stage 2 SubmitVideoGeneration，同样验证绝不穿透商业视频站
+		job2ID, err := st.CreateJdVideoJob(model.JdVideoJob{
+			JobCode:     "JDV-STRICT-2",
+			SkuPoolID:   skuID,
+			SkuID:       "10077009988",
+			OrgID:       1,
+			SlotIndex:   2,
+			Status:      "PENDING",
+			AudioMode:   "ambient_bgm",
+			CreatorID:   1,
+			CreatorName: "tester",
+		})
+		if err != nil {
+			t.Fatalf("create video job2 failed: %v", err)
+		}
+		job2Dir := filepath.Join(st.DataDir(), "jd_video_jobs", fmt.Sprintf("%d", job2ID))
+		if mkErr := os.MkdirAll(job2Dir, 0o755); mkErr != nil {
+			t.Fatalf("mkdir job2Dir failed: %v", mkErr)
+		}
+		rawKF, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(imgURI, "data:image/jpeg;base64,"))
+		if wErr := os.WriteFile(filepath.Join(job2Dir, "keyframe.png"), rawKF, 0o644); wErr != nil {
+			t.Fatalf("write keyframe failed: %v", wErr)
+		}
+		job2, _ := st.GetJdVideoJob(job2ID)
+		job2.KeyframeURL = fmt.Sprintf("/api/jd/video/jobs/%d/keyframes/keyframe.png", job2ID)
+		if uErr := st.UpdateJdVideoJob(*job2); uErr != nil {
+			t.Fatalf("update job2 keyframe failed: %v", uErr)
+		}
+		_, execErr2 := srv.ExecuteJdVideoJob(strictCtx, job2ID, JdVideoExecOptions{
+			ImageModel: "gpt-image-2.6-sunburst",
+			ClientIP:   "127.0.0.1",
+		})
+		if execErr2 == nil {
+			t.Fatal("StrictSelfHost 模式下 Stage 2 商业视频模型必须失败拦截，但 ExecuteJdVideoJob 返回 nil")
+		}
+		if paidHits.Load() != 0 {
+			t.Fatalf("StrictSelfHost 模式下 ExecuteJdVideoJob Stage2 绝不能穿透调用商业付费站，实际 paidHits=%d", paidHits.Load())
+		}
+	})
+
+	t.Run("GenerateOneJdSkuPost自动补全多视图保留402与503状态码", func(t *testing.T) {
+		srv, st, _ := setupTestServer(t)
+
+		user := mustCreateTestUser(t, st, model.User{
+			Username:         "post_mv_quota_user",
+			Nickname:         "补多视图额度测试",
+			Role:             "biz_uploader",
+			DeptCode:         "jd",
+			BizLine:          "jd_graphic",
+			AllowedProjects:  []string{"jd_graphic"},
+			OrgID:            1,
+			OrgName:          "平台内部",
+			HasExplicitYuntu: true,
+			YuntuEnabled:     true,
+			AiQuotaMicros:    0,
+			Status:           1,
+		}, "Pass1234!")
+		if err := st.UpdateUserYuntuQuota(user.ID, true, 0); err != nil {
+			t.Fatalf("set zero quota failed: %v", err)
+		}
+
+		imgURI := makeSampleImgURI()
+		skuID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+			BizType:       "graphic",
+			SkuID:         "10077005544",
+			SkuName:       "自动补全多视图状态码测试",
+			MaxCount:      3,
+			AssignDate:    "2026-12-10",
+			CollectStatus: "manual",
+			CoverURL:      imgURI,
+			MainImages:    []string{imgURI},
+			OrgID:         1,
+			OrgName:       "平台内部",
+		})
+		if err != nil {
+			t.Fatalf("save sku failed: %v", err)
+		}
+		sku, _ := st.GetJdSkuPoolItem(skuID)
+
+		// 场景 1：账本可用且 0 额度，传入预检 route 跳过外层直达 AutoBuildMultiview -> 必须返回 402 而非 502
+		srv.SetYuntuHook(&mockQuotaSummaryHook{used: 0, reserved: 0, ok: true})
+		ctx402 := withJdPostResolvedRoute(context.Background(), jdPostImageRoute{imageModel: "gpt-image-2"})
+		_, status402, err402 := srv.GenerateOneJdSkuPost(ctx402, *sku, JdAutoGeneratePostReq{
+			SlotIndex:          1,
+			AutoBuildMultiview: true,
+		}, user.ID, user.OrgID, user.OrgName, user.Nickname, "127.0.0.1", false)
+		if err402 == nil || status402 != http.StatusPaymentRequired {
+			t.Fatalf("AutoBuildMultiview 命中额度不足应返回 402，实际 status=%d err=%v", status402, err402)
+		}
+
+		// 场景 2：账本不可用（ok=false），传入预检 route 直达 AutoBuildMultiview -> 必须返回 503 而非 502
+		srv.SetYuntuHook(&mockQuotaSummaryHook{ok: false})
+		ctx503 := withJdPostResolvedRoute(context.Background(), jdPostImageRoute{imageModel: "gpt-image-2"})
+		_, status503, err503 := srv.GenerateOneJdSkuPost(ctx503, *sku, JdAutoGeneratePostReq{
+			SlotIndex:          2,
+			AutoBuildMultiview: true,
+		}, user.ID, user.OrgID, user.OrgName, user.Nickname, "127.0.0.1", false)
+		if err503 == nil || status503 != http.StatusServiceUnavailable {
+			t.Fatalf("AutoBuildMultiview 命中额度服务不可用应返回 503，实际 status=%d err=%v", status503, err503)
+		}
+	})
 }

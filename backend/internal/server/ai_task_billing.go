@@ -30,6 +30,15 @@ type jdStrictSelfHostRoute struct {
 	ExcludeSiteIDs []int64
 }
 
+type pendingQuotaOpEntry struct {
+	userID   int64
+	hookOpID string
+}
+
+type yuntuQuotaRebinder interface {
+	RebindQuota(userID int64, oldOpID, newOpID string) bool
+}
+
 func withJdQuotaAlreadyReserved(ctx context.Context) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
@@ -383,9 +392,9 @@ func (s *Server) trackPendingQuotaOp(userID int64, opID string) {
 	}
 	s.pendingQuotaMu.Lock()
 	if s.pendingQuotaOpMap == nil {
-		s.pendingQuotaOpMap = make(map[string]int64)
+		s.pendingQuotaOpMap = make(map[string]pendingQuotaOpEntry)
 	}
-	s.pendingQuotaOpMap[opID] = userID
+	s.pendingQuotaOpMap[opID] = pendingQuotaOpEntry{userID: userID, hookOpID: opID}
 	s.pendingQuotaMu.Unlock()
 }
 
@@ -419,28 +428,112 @@ func (s *Server) releaseLocalPendingQuota(userID int64, opID string) {
 	s.pendingQuotaMu.Unlock()
 }
 
+func (s *Server) releaseIfTaskAlreadyTerminal(taskID string) {
+	if s == nil || s.store == nil || strings.TrimSpace(taskID) == "" {
+		return
+	}
+	latest, err := s.store.GetAiTask(taskID)
+	if err != nil || latest == nil {
+		return
+	}
+	st := strings.ToUpper(strings.TrimSpace(latest.Status))
+	if st == "SUCCEEDED" || st == "FAILED" {
+		s.releasePendingQuotaByOp(taskID)
+	}
+}
+
+// rebindPendingQuotaOp 将异步任务提交前的临时预占键迁移至持久化 taskID，
+// 交由 InstallAiTaskBillingObserver 在任务进入 SUCCEEDED/FAILED 终态时幂等释放。
+func (s *Server) rebindPendingQuotaOp(userID int64, oldOpID, newTaskID string) bool {
+	oldOp := strings.TrimSpace(oldOpID)
+	newOp := strings.TrimSpace(newTaskID)
+	if s == nil || userID <= 0 || oldOp == "" || newOp == "" {
+		return false
+	}
+	if oldOp == newOp {
+		s.releaseIfTaskAlreadyTerminal(newOp)
+		return true
+	}
+
+	hookRebound := false
+	if s.yuntuHook != nil {
+		if rebinder, ok := s.yuntuHook.(yuntuQuotaRebinder); ok {
+			hookRebound = rebinder.RebindQuota(userID, oldOp, newOp)
+		}
+	}
+
+	rebound := false
+	s.pendingQuotaMu.Lock()
+	if s.pendingQuotas != nil {
+		if ops := s.pendingQuotas[userID]; ops != nil {
+			if micros, exists := ops[oldOp]; exists {
+				delete(ops, oldOp)
+				ops[newOp] = micros
+				if s.pendingQuotaOpMap == nil {
+					s.pendingQuotaOpMap = make(map[string]pendingQuotaOpEntry)
+				}
+				delete(s.pendingQuotaOpMap, oldOp)
+				s.pendingQuotaOpMap[newOp] = pendingQuotaOpEntry{userID: userID, hookOpID: newOp}
+				rebound = true
+			}
+		}
+	}
+	if !rebound && s.pendingQuotaOpMap != nil {
+		if entry, exists := s.pendingQuotaOpMap[oldOp]; exists && entry.userID == userID {
+			delete(s.pendingQuotaOpMap, oldOp)
+			nextHookOp := entry.hookOpID
+			if hookRebound {
+				nextHookOp = newOp
+			}
+			s.pendingQuotaOpMap[newOp] = pendingQuotaOpEntry{userID: userID, hookOpID: nextHookOp}
+			rebound = true
+		}
+	}
+	if !rebound && hookRebound {
+		if s.pendingQuotaOpMap == nil {
+			s.pendingQuotaOpMap = make(map[string]pendingQuotaOpEntry)
+		}
+		s.pendingQuotaOpMap[newOp] = pendingQuotaOpEntry{userID: userID, hookOpID: newOp}
+		rebound = true
+	}
+	s.pendingQuotaMu.Unlock()
+
+	if rebound {
+		// 兜底防竞态：若并发刷新已在重绑定完成前将任务推进至终态，立即触发幂等释放，杜绝永久残留预占。
+		s.releaseIfTaskAlreadyTerminal(newOp)
+	}
+	return rebound
+}
+
 func (s *Server) releasePendingQuotaByOp(opID string) {
 	op := strings.TrimSpace(opID)
 	if s == nil || op == "" {
 		return
 	}
+	var entry pendingQuotaOpEntry
 	s.pendingQuotaMu.Lock()
-	uid := s.pendingQuotaOpMap[op]
-	if uid > 0 {
-		if s.pendingQuotas != nil {
-			if ops := s.pendingQuotas[uid]; ops != nil {
-				delete(ops, op)
-				if len(ops) == 0 {
-					delete(s.pendingQuotas, uid)
+	if s.pendingQuotaOpMap != nil {
+		entry = s.pendingQuotaOpMap[op]
+		if entry.userID > 0 {
+			if s.pendingQuotas != nil {
+				if ops := s.pendingQuotas[entry.userID]; ops != nil {
+					delete(ops, op)
+					if len(ops) == 0 {
+						delete(s.pendingQuotas, entry.userID)
+					}
 				}
 			}
+			delete(s.pendingQuotaOpMap, op)
 		}
-		delete(s.pendingQuotaOpMap, op)
 	}
 	s.pendingQuotaMu.Unlock()
-	if uid > 0 && s.yuntuHook != nil {
+	if entry.userID > 0 && s.yuntuHook != nil {
 		if reserver, ok := s.yuntuHook.(YuntuQuotaReserver); ok {
-			_ = reserver.ReleaseQuota(context.Background(), uid, op)
+			hookOp := strings.TrimSpace(entry.hookOpID)
+			if hookOp == "" {
+				hookOp = op
+			}
+			_ = reserver.ReleaseQuota(context.Background(), entry.userID, hookOp)
 		}
 	}
 }
@@ -648,9 +741,9 @@ func (s *Server) reserveActorAiQuota(
 	}
 	s.pendingQuotas[user.ID][op] = estimatedMicros
 	if s.pendingQuotaOpMap == nil {
-		s.pendingQuotaOpMap = make(map[string]int64)
+		s.pendingQuotaOpMap = make(map[string]pendingQuotaOpEntry)
 	}
-	s.pendingQuotaOpMap[op] = user.ID
+	s.pendingQuotaOpMap[op] = pendingQuotaOpEntry{userID: user.ID, hookOpID: op}
 	s.pendingQuotaMu.Unlock()
 
 	var once sync.Once

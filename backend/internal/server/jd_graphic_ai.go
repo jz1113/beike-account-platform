@@ -1082,12 +1082,21 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		imgModel := resolved.ImageModel
-		qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(r.Context(), actorUser, imgModel, resolved.ImageSiteID, nil, "")
+		quotaOpID := ""
+		if actorUser != nil {
+			quotaOpID = s.nextPendingQuotaOpID(actorUser.ID)
+		}
+		qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(r.Context(), actorUser, imgModel, resolved.ImageSiteID, nil, quotaOpID)
 		if qCode != 0 {
 			writeErr(w, qCode, qMsg)
 			return
 		}
-		defer releaseQuota()
+		handedOffToObserver := false
+		defer func() {
+			if !handedOffToObserver {
+				releaseQuota()
+			}
+		}()
 
 		imgRatio := resolved.ImageRatio
 		imgRes := resolved.ImageResolution
@@ -1127,6 +1136,15 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			writeErr(w, aiInvokeErrorStatus(err), err.Error())
 			return
+		}
+		// 异步生图（PENDING/RUNNING）将预占释放权移交 InstallAiTaskBillingObserver，待终态 SUCCEEDED/FAILED 时幂等释放。
+		if task != nil && actorUser != nil && forcedSiteID == 0 {
+			st := strings.ToUpper(strings.TrimSpace(task.Status))
+			if (st == "PENDING" || st == "RUNNING") && strings.TrimSpace(task.TaskID) != "" {
+				if s.rebindPendingQuotaOp(actorUser.ID, quotaOpID, task.TaskID) {
+					handedOffToObserver = true
+				}
+			}
 		}
 		s.store.RecordBizLog("jd_graphic", orgID, orgName, uid, actorName, "AI概念打样生图", req.DirectionTag, "TaskID="+task.TaskID)
 		writeOK(w, task)

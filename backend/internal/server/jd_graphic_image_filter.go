@@ -1291,6 +1291,9 @@ func (s *Server) FilterOneJdSkuWithAIForProject(ctx context.Context, projectKey 
 	}
 	ownerSubject := jdOwnerSubjectFromContext(ctx)
 	targetSiteID := resolved.ImageFilterSiteID
+	if strictRoute, isStrictSelfHost := jdStrictSelfHostRouteFromContext(ctx); isStrictSelfHost {
+		targetSiteID = strictRoute.SiteID
+	}
 	if !isJdQuotaAlreadyReserved(ctx) {
 		if actorUser := s.resolveUserFromOwnerSubject(ownerSubject); actorUser != nil {
 			qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(ctx, actorUser, targetModel, targetSiteID, nil, "")
@@ -1506,7 +1509,7 @@ func (s *Server) filterJdSkuImagesByBiz(w http.ResponseWriter, r *http.Request, 
 			targetModel = defaultJdImageFilterModel
 		}
 		actorUser := s.resolveRequestQuotaUser(r, uid)
-		qCode, qMsg, _, releaseQuota := s.reserveActorAiQuota(r.Context(), actorUser, targetModel, resolved.ImageFilterSiteID, nil, "")
+		qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(r.Context(), actorUser, targetModel, resolved.ImageFilterSiteID, nil, "")
 		if qCode != 0 {
 			writeErr(w, qCode, qMsg)
 			return
@@ -1516,6 +1519,9 @@ func (s *Server) filterJdSkuImagesByBiz(w http.ResponseWriter, r *http.Request, 
 		filterCtx := withJdQuotaAlreadyReserved(r.Context())
 		if uid > 0 {
 			filterCtx = withJdOwnerSubject(filterCtx, fmt.Sprintf("user:%d", uid))
+		}
+		if forcedSiteID > 0 {
+			filterCtx = withJdStrictSelfHostRoute(filterCtx, forcedSiteID, s.nonSelfHostSiteIDs())
 		}
 		var fErr error
 		filter, nextCover, keptCnt, rejectedCnt, durationMs, fErr = s.FilterOneJdSkuWithAIForProject(filterCtx, projectKey, sku, resolved.ImageFilterModel, actorName, extractClientIP(r))

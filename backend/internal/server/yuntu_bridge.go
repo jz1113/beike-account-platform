@@ -256,6 +256,31 @@ func (b *YuntuBridge) ReleaseQuota(_ context.Context, userID int64, opID string)
 	return nil
 }
 
+// RebindQuota 将桥接层内的在途微积分预占从临时操作号原子迁移至持久化 taskID（供观察者在任务终态幂等释放）。
+func (b *YuntuBridge) RebindQuota(userID int64, oldOpID, newOpID string) bool {
+	oldOp := strings.TrimSpace(oldOpID)
+	newOp := strings.TrimSpace(newOpID)
+	if b == nil || userID <= 0 || oldOp == "" || newOp == "" {
+		return false
+	}
+	b.pendingQuotaMu.Lock()
+	defer b.pendingQuotaMu.Unlock()
+	if b.pendingQuotas == nil {
+		return false
+	}
+	ops := b.pendingQuotas[userID]
+	if ops == nil {
+		return false
+	}
+	micros, exists := ops[oldOp]
+	if !exists {
+		return false
+	}
+	delete(ops, oldOp)
+	ops[newOp] = micros
+	return true
+}
+
 // SyncChannels 实现 server.YuntuSyncHook。
 func (b *YuntuBridge) SyncChannels(ctx context.Context) error {
 	if b == nil || b.runtime == nil {

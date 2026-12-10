@@ -176,7 +176,7 @@ type Server struct {
 	hostUserResolverExp   time.Time
 	pendingQuotaMu        sync.Mutex
 	pendingQuotas         map[int64]map[string]int64
-	pendingQuotaOpMap     map[string]int64
+	pendingQuotaOpMap     map[string]pendingQuotaOpEntry
 	pendingQuotaSeq       atomic.Uint64
 	estimateQuotaFn       func(modelID string) int64
 }
