@@ -148,6 +148,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/channels/{id}/models/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["post_api_admin_channels_id_models_discover"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/channels/{id}/recharge": {
         parameters: {
             query?: never;
@@ -3505,6 +3521,83 @@ export interface operations {
             };
             /** @description 会话无效或需要登录 */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationError"];
+                };
+            };
+            /** @description 上游渠道拉取模型目录失败 */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationError"];
+                };
+            };
+        };
+    };
+    post_api_admin_channels_id_models_discover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    channelId?: string;
+                    name?: string;
+                    protocol?: string;
+                    baseUrl?: string;
+                    keys?: string[] | null;
+                    dryRun?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description 实时拉取或无副作用探测（_probe / dryRun）算力渠道上游可用模型清单 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        success: true;
+                        channelId: string;
+                        channelName: string;
+                        protocol: string;
+                        baseUrl: string;
+                        models: components["schemas"]["DiscoveredChannelModel"][];
+                    };
+                };
+            };
+            /** @description 探测参数无效或渠道地址未通过安全校验 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationError"];
+                };
+            };
+            /** @description 会话无效或需要登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationError"];
+                };
+            };
+            /** @description 找不到指定算力渠道 */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

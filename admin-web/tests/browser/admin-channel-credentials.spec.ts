@@ -138,3 +138,56 @@ test('editing a channel clears credential drafts and requests new credentials fo
   await expect(keys).toHaveValue('');
   await expect(token).toHaveValue('');
 });
+
+test('新增渠道弹窗点击拉取可用模型仅触发 _probe 探测，取消后不创建幽灵渠道', async ({
+  page,
+}) => {
+  let createCalls = 0;
+  let probeBody: Record<string, unknown> | undefined;
+  await page.route('**/api/tech/ai/sites', (route) =>
+    route.fulfill({ json: { success: true, data: [] } }),
+  );
+  await page.route('**/api/system/config', (route) =>
+    route.fulfill({ json: { success: true, data: {} } }),
+  );
+  await page.route('**/api/admin/channels', (route) => {
+    if (route.request().method() === 'POST') {
+      createCalls++;
+    }
+    return route.fulfill({ json: { channels: [] } });
+  });
+  await page.route('**/api/admin/channels/_probe/models/discover', (route) => {
+    probeBody = route.request().postDataJSON();
+    return route.fulfill({
+      json: {
+        success: true,
+        channelId: '_probe',
+        channelName: '探测草稿渠道',
+        protocol: 'openai',
+        baseUrl: 'https://probe.example.test',
+        models: [
+          { modelId: 'probe-img-v1', name: 'Probe Image V1', modality: 'image' },
+        ],
+      },
+    });
+  });
+
+  await page.goto('/manage/ai/channels');
+  await page.getByRole('button', { name: /新增 AI 渠道/ }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('#relay-name').fill('探测草稿渠道');
+  await dialog.locator('#relay-address').fill('https://probe.example.test');
+  await dialog.locator('#relay-keys').fill('fixture-probe-key');
+  await dialog.getByRole('button', { name: '拉取可用模型' }).click();
+  await expect(dialog.getByText('已从上游拉取 1 个可用模型')).toBeVisible();
+  expect(probeBody).toMatchObject({
+    name: '探测草稿渠道',
+    protocol: 'openai',
+    baseUrl: 'https://probe.example.test',
+    keys: ['fixture-probe-key'],
+    dryRun: true,
+  });
+  await dialog.getByRole('button', { name: /^取\s*消$/ }).click();
+  await expect(dialog).toBeHidden();
+  expect(createCalls).toBe(0);
+});

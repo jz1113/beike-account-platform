@@ -520,6 +520,93 @@ paths:
           required: true
           schema:
             type: string
+  '/api/admin/channels/{id}/models/discover':
+    post:
+      operationId: post_api_admin_channels_id_models_discover
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                channelId:
+                  type: string
+                name:
+                  type: string
+                protocol:
+                  type: string
+                baseUrl:
+                  type: string
+                keys:
+                  type: array
+                  writeOnly: true
+                  nullable: true
+                  items:
+                    type: string
+                dryRun:
+                  type: boolean
+      responses:
+        '200':
+          description: 实时拉取或无副作用探测（_probe / dryRun）算力渠道上游可用模型清单
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  channelId:
+                    type: string
+                  channelName:
+                    type: string
+                  protocol:
+                    type: string
+                  baseUrl:
+                    type: string
+                  models:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DiscoveredChannelModel'
+                required:
+                  - success
+                  - channelId
+                  - channelName
+                  - protocol
+                  - baseUrl
+                  - models
+        '400':
+          description: 探测参数无效或渠道地址未通过安全校验
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationError'
+        '401':
+          description: 会话无效或需要登录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationError'
+        '404':
+          description: 找不到指定算力渠道
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationError'
+        '502':
+          description: 上游渠道拉取模型目录失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationError'
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
   '/api/admin/channels/{id}/recharge':
     post:
       operationId: post_api_admin_channels_id_recharge

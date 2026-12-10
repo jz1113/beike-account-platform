@@ -98,16 +98,26 @@ func (s adminService) deleteChannel(ctx context.Context, id string) adminResult 
 	return adminResult{body: map[string]any{"success": true}}
 }
 
-func (s adminService) discoverChannelModels(ctx context.Context, channelID string) adminResult {
+func (s adminService) discoverChannelModels(ctx context.Context, channelID string, in ChannelDiscoveryProbeInput) adminResult {
 	db, err := s.open()
 	if err != nil {
 		return adminResult{code: apperrors.Internal, body: map[string]any{"success": false, "error": "读取数据库失败"}}
 	}
 	defer db.Close()
 
-	result, err := DiscoverChannelModels(ctx, db, s.cfg, gateway.ModelHTTP(ctx), channelID)
+	var result ChannelDiscoveryResult
+	if channelID == "_probe" || in.DryRun {
+		result, err = ProbeChannelModels(ctx, db, s.cfg, gateway.ModelHTTP(ctx), channelID, in)
+	} else {
+		result, err = DiscoverChannelModels(ctx, db, s.cfg, gateway.ModelHTTP(ctx), channelID)
+	}
 	if err != nil {
-		return adminResult{code: apperrors.Upstream, body: map[string]any{"success": false, "error": err.Error()}}
+		code := apperrors.Upstream
+		var appErr *apperrors.Error
+		if errors.As(err, &appErr) && appErr.Code != "" {
+			code = appErr.Code
+		}
+		return adminResult{code: code, body: map[string]any{"success": false, "error": err.Error()}}
 	}
 	return adminResult{body: map[string]any{
 		"success":     true,

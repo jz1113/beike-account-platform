@@ -14,6 +14,11 @@ func DiscoverChannelModels(ctx context.Context, db *sql.DB, cfg config.Config, c
 	return discoverChannelModels(ctx, relayStore{db: db}, cfg, client, channelID)
 }
 
+// ProbeChannelModels 无副作用探测表单草稿或已有渠道的上游可用模型清单，不写入数据库。
+func ProbeChannelModels(ctx context.Context, db *sql.DB, cfg config.Config, client *channelHTTPClient, channelID string, in ChannelDiscoveryProbeInput) (ChannelDiscoveryResult, error) {
+	return probeChannelModels(ctx, relayStore{db: db}, cfg, client, channelID, in)
+}
+
 // VerifyChannelBinding 对指定（渠道 × 模态 × 模型）绑定执行模态级探活探测并持久化状态。
 func VerifyChannelBinding(ctx context.Context, db *sql.DB, cfg config.Config, client *channelHTTPClient, channelID, bindingID string) (ChannelModelBinding, error) {
 	return verifyChannelBinding(ctx, relayStore{db: db}, cfg, client, channelID, bindingID)

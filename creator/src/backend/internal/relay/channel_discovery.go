@@ -87,8 +87,28 @@ func discoverChannelModels(ctx context.Context, store relayStore, cfg config.Con
 		}
 	}
 
-	plazaState := store.discoveryPlazaState(ctx)
-	boundSet := store.discoveryBoundModels(ctx, channelID)
+	return classifyDiscoveredModels(ctx, store, cfg, channelID, channelID, chName, proto, baseURL, rawModels), nil
+}
+
+func classifyDiscoveredModels(
+	ctx context.Context,
+	store relayStore,
+	cfg config.Config,
+	resultChannelID string,
+	boundChannelID string,
+	chName string,
+	proto string,
+	baseURL string,
+	rawModels []upstreamRawModel,
+) ChannelDiscoveryResult {
+	plazaState := map[string]discoveryModel{}
+	boundSet := map[string]bool{}
+	if store.available() {
+		plazaState = store.discoveryPlazaState(ctx)
+		if boundChannelID != "" {
+			boundSet = store.discoveryBoundModels(ctx, boundChannelID)
+		}
+	}
 
 	_, catalogByID, _ := LoadCatalog(cfg.Root)
 	comflyPresets := ComflyPresetByID()
@@ -195,12 +215,12 @@ func discoverChannelModels(ctx context.Context, store relayStore, cfg config.Con
 	})
 
 	return ChannelDiscoveryResult{
-		ChannelID:   channelID,
+		ChannelID:   resultChannelID,
 		ChannelName: chName,
 		Protocol:    proto,
 		BaseURL:     baseURL,
 		Models:      models,
-	}, nil
+	}
 }
 
 type upstreamRawModel struct {

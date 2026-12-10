@@ -133,12 +133,26 @@ func AdminChannelsSyncAll(cfg config.Config) http.Handler {
 	})
 }
 
-// AdminChannelDiscoverModels 从算力渠道实时拉取上游可用模型并做分类整理。
+// AdminChannelDiscoverModels 从算力渠道实时拉取上游可用模型并做分类整理（支持 _probe / dryRun 无副作用探测）。
 func AdminChannelDiscoverModels(cfg config.Config) http.Handler {
 	service := adminService{cfg: cfg}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		channelID := strings.TrimSpace(r.PathValue("id"))
-		writeAdminReply(w, http.StatusOK, service.discoverChannelModels(r.Context(), channelID))
+		var probe ChannelDiscoveryProbeInput
+		if r.Body != nil {
+			raw, err := io.ReadAll(io.LimitReader(r.Body, 256*1024))
+			if err != nil {
+				httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": "读取请求体失败"})
+				return
+			}
+			if len(bytes.TrimSpace(raw)) > 0 {
+				if err := json.Unmarshal(raw, &probe); err != nil {
+					httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": "请求参数格式不正确"})
+					return
+				}
+			}
+		}
+		writeAdminReply(w, http.StatusOK, service.discoverChannelModels(r.Context(), channelID, probe))
 	})
 }
 

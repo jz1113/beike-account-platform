@@ -62,6 +62,7 @@ func nativeRoutes(cfg config.Config) []route {
 		{"POST /api/admin/channels/{id}/sync-balance", false, auth.RequireAdmin(cfg, relay.AdminChannelSyncBalance(cfg))},
 		{"POST /api/admin/channels/sync-balances", false, auth.RequireAdmin(cfg, relay.AdminChannelsSyncAll(cfg))},
 		{"GET /api/admin/channels/{id}/models", false, auth.RequireAdmin(cfg, relay.AdminChannelDiscoverModels(cfg))},
+		{"POST /api/admin/channels/{id}/models/discover", false, auth.RequireAdmin(cfg, relay.AdminChannelDiscoverModels(cfg))},
 		{"GET /api/admin/pricing", false, auth.RequireAdmin(cfg, relay.AdminPricingGet(cfg))},
 		{"PUT /api/admin/pricing/setting", false, auth.RequireAdmin(cfg, relay.AdminPricingSettingUpdate(cfg))},
 		{"POST /api/admin/pricing/models", false, auth.RequireAdmin(cfg, relay.AdminPricingModelCreate(cfg))},

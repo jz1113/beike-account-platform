@@ -150,6 +150,14 @@ export function RelayChannelEditor({
   );
   const [errorText, setErrorText] = useState('');
   const workingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const origin = channelOrigin(address);
   const changedOrigin = Boolean(
@@ -221,6 +229,24 @@ export function RelayChannelEditor({
     setAddress(next);
   }
 
+  function applyDiscoveredModels(
+    res: DiscoveredModelResponse,
+    silent: boolean,
+  ) {
+    const list = (res.models || [])
+      .filter((item) => Boolean(item.modelId?.trim()))
+      .map((item) => ({
+        id: item.modelId.trim(),
+        name: item.name?.trim() || undefined,
+        modality: item.modality?.trim() || 'image',
+      }));
+    setDiscoveredModels(list);
+    setDiscoveryHint(`已从上游拉取 ${list.length} 个可用模型`);
+    if (!silent) {
+      message.success(`已拉取 ${list.length} 个可用模型`);
+    }
+  }
+
   async function discoverModels(
     channelId: string,
     silent: boolean,
@@ -234,18 +260,7 @@ export function RelayChannelEditor({
         `/api/admin/channels/${encodeURIComponent(channelId)}/models`,
       );
       if (isCancelled?.()) return;
-      const list = (res.models || [])
-        .filter((item) => Boolean(item.modelId?.trim()))
-        .map((item) => ({
-          id: item.modelId.trim(),
-          name: item.name?.trim() || undefined,
-          modality: item.modality?.trim() || 'image',
-        }));
-      setDiscoveredModels(list);
-      setDiscoveryHint(`已从上游拉取 ${list.length} 个可用模型`);
-      if (!silent) {
-        message.success(`已拉取 ${list.length} 个可用模型`);
-      }
+      applyDiscoveredModels(res, silent);
     } catch (err) {
       if (isCancelled?.()) return;
       if (!silent) {
@@ -270,44 +285,43 @@ export function RelayChannelEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function ensureChannelCreated(): Promise<RelayChannel> {
-    if (savedChannel) return savedChannel;
-    const score = Number.isFinite(priority) && priority > 0 ? priority : 100;
-    const { channel: created } = await requestCreatorAdminJson<{
-      channel: RelayChannel;
-    }>('/api/admin/channels', {
-      method: 'POST',
-      body: JSON.stringify({
-        name: name.trim() || preset?.name || '自定义渠道',
-        protocol,
-        baseUrl: address.trim(),
-        apiKeys,
-        priority: score,
-        weight: score,
-        status: enabled ? 'enabled' : 'disabled',
-        systemToken: systemToken.trim(),
-      }),
-    });
-    setSavedChannel(created);
-    setKeys('');
-    refresh();
-    return created;
-  }
-
   async function handleDiscoverClick() {
-    if (workingRef.current || discovering) return;
-    if (!savedChannel && !apiKeys.length) {
+    if (workingRef.current || discovering || isFalChannel) return;
+    if (!origin) {
+      setErrorText('请先填写有效的接口地址 (Base URL) 后再拉取可用模型');
+      return;
+    }
+    if ((!savedChannel || changedOrigin) && !apiKeys.length) {
       setErrorText('请先填写 API 密钥后再拉取可用模型');
       return;
     }
     workingRef.current = true;
+    setDiscovering(true);
     setErrorText('');
     try {
-      const record = await ensureChannelCreated();
-      await discoverModels(record.id, false);
+      const res = await requestCreatorAdminJson<DiscoveredModelResponse>(
+        '/api/admin/channels/_probe/models/discover',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            channelId: savedChannel?.id || undefined,
+            name: name.trim() || savedChannel?.name || preset?.name || '',
+            protocol,
+            baseUrl: address.trim(),
+            keys: apiKeys.length > 0 ? apiKeys : undefined,
+            dryRun: true,
+          }),
+        },
+      );
+      if (!mountedRef.current) return;
+      applyDiscoveredModels(res, false);
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorText(err instanceof Error ? err.message : '拉取可用模型失败');
     } finally {
+      if (mountedRef.current) {
+        setDiscovering(false);
+      }
       workingRef.current = false;
     }
   }
@@ -472,7 +486,24 @@ export function RelayChannelEditor({
         setClearToken(false);
         persistedChannel = true;
       } else {
-        record = await ensureChannelCreated();
+        const { channel: created } = await requestCreatorAdminJson<{
+          channel: RelayChannel;
+        }>('/api/admin/channels', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: name.trim() || preset?.name || '自定义渠道',
+            protocol,
+            baseUrl: trimmedAddress,
+            apiKeys,
+            priority: score,
+            weight: score,
+            status: enabled ? 'enabled' : 'disabled',
+            systemToken: systemToken.trim(),
+          }),
+        });
+        record = created;
+        setSavedChannel(created);
+        setKeys('');
         setSystemToken('');
         setClearToken(false);
         persistedChannel = true;
@@ -764,7 +795,10 @@ export function RelayChannelEditor({
                     style={{ padding: 0, height: 'auto', fontSize: 12 }}
                     loading={discovering}
                     disabled={
-                      saving || verifying || (!savedChannel && !apiKeys.length)
+                      saving ||
+                      verifying ||
+                      !origin ||
+                      ((!savedChannel || changedOrigin) && !apiKeys.length)
                     }
                     onClick={() => void handleDiscoverClick()}
                   >
