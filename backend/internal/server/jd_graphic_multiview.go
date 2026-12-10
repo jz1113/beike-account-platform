@@ -171,6 +171,7 @@ type jdMultiviewJobFailure struct {
 
 type jdMultiviewJobStatus struct {
 	JobID                string                  `json:"jobId"`
+	OrgID                int64                   `json:"orgId,omitempty"`
 	Running              bool                    `json:"running"`
 	ScopeLabel           string                  `json:"scopeLabel"`
 	CategoryLevel        string                  `json:"categoryLevel"`
@@ -442,6 +443,17 @@ func (st *jdMultiviewJobState) snapshot() jdMultiviewJobStatus {
 	cp.CurrentSkus = append([]string(nil), st.status.CurrentSkus...)
 	cp.Failures = append([]jdMultiviewJobFailure(nil), st.status.Failures...)
 	return cp
+}
+
+// filterJdMultiviewJobSnapshotForOrg 按租户归属过滤批量多视图任务快照，避免供应商窥探他机构商品名称、SKU 与报错详情。
+func filterJdMultiviewJobSnapshotForOrg(snap jdMultiviewJobStatus, orgID int64, isSupplier bool) jdMultiviewJobStatus {
+	if !isSupplier || jdBatchJobOwnedByOrg(snap.OrgID, orgID, isSupplier) {
+		return snap
+	}
+	return jdMultiviewJobStatus{
+		CurrentSkus: make([]string, 0),
+		Failures:    make([]jdMultiviewJobFailure, 0),
+	}
 }
 
 func normalizeJdMultiviewLabelMode(raw string) string {
@@ -2744,7 +2756,8 @@ func (s *Server) handlePlanJdSkuMultiview(w http.ResponseWriter, r *http.Request
 
 // GET /api/jd/graphic/skus/multiview-job
 func (s *Server) handleGetJdMultiviewJob(w http.ResponseWriter, r *http.Request) {
-	writeOK(w, s.getJdMultiviewJobState().snapshot())
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
+	writeOK(w, filterJdMultiviewJobSnapshotForOrg(s.getJdMultiviewJobState().snapshot(), orgID, isSupplier))
 }
 
 // POST /api/jd/graphic/skus/multiview-job/stop
@@ -2752,17 +2765,25 @@ func (s *Server) handleStopJdMultiviewJob(w http.ResponseWriter, r *http.Request
 	s.stopJdMultiviewJobByBiz(w, r, "graphic")
 }
 
-func (s *Server) stopJdMultiviewJobByBiz(w http.ResponseWriter, _ *http.Request, bizType string) {
+func (s *Server) stopJdMultiviewJobByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
 	st := s.getJdMultiviewJobStateByBiz(bizType)
 	st.mu.Lock()
-	if st.status.Running && st.cancel != nil {
-		if st.status.StopReason == "" {
-			st.status.StopReason = "操作员手动停止批量生成多视图"
+	if st.status.Running {
+		if !jdBatchJobOwnedByOrg(st.status.OrgID, orgID, isSupplier) {
+			st.mu.Unlock()
+			writeErr(w, http.StatusForbidden, "无权停止其他机构的批量多视图任务")
+			return
 		}
-		st.cancel()
+		if st.cancel != nil {
+			if st.status.StopReason == "" {
+				st.status.StopReason = "操作员手动停止批量生成多视图"
+			}
+			st.cancel()
+		}
 	}
 	st.mu.Unlock()
-	writeOK(w, st.snapshot())
+	writeOK(w, filterJdMultiviewJobSnapshotForOrg(st.snapshot(), orgID, isSupplier))
 }
 
 // POST /api/jd/graphic/skus/multiview-job
@@ -2778,7 +2799,7 @@ func (s *Server) startJdMultiviewJobByBiz(w http.ResponseWriter, r *http.Request
 	}
 	var req jdMultiviewJobStartReq
 	_ = decodeJSON(r, &req)
-	uid, orgID, orgName, actorName, _ := s.actorOrgScope(r)
+	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
 
 	resolved := s.resolveJdProjectAiConfig(projectKey)
 	if resolved.HasRecord && !resolved.AiEnabled {
@@ -2831,6 +2852,9 @@ func (s *Server) startJdMultiviewJobByBiz(w http.ResponseWriter, r *http.Request
 			return
 		}
 		for _, it := range list {
+			if isSupplier && (orgID <= 0 || it.OrgID != orgID) {
+				continue
+			}
 			if idSet[it.ID] && len(store.EffectiveJdSkuImages(&it)) > 0 && !store.IsJdSkuImageFilterSalvage(it) {
 				if !req.ForceRegeneratePrompt && isJdSkuMultiviewReady(it) {
 					continue
@@ -2860,6 +2884,15 @@ func (s *Server) startJdMultiviewJobByBiz(w http.ResponseWriter, r *http.Request
 			writeErr(w, http.StatusInternalServerError, "查询已采集 SKU 列表失败")
 			return
 		}
+		if isSupplier {
+			filteredList := make([]model.JdSkuPoolItem, 0, len(list))
+			for _, it := range list {
+				if orgID > 0 && it.OrgID == orgID {
+					filteredList = append(filteredList, it)
+				}
+			}
+			list = filteredList
+		}
 		plan := buildJdMultiviewPlan(list, catLevel, perLimit, onlyFiltered)
 		categoriesCount = plan.CategoriesCount
 		byID := make(map[int64]model.JdSkuPoolItem, len(list))
@@ -2881,6 +2914,11 @@ func (s *Server) startJdMultiviewJobByBiz(w http.ResponseWriter, r *http.Request
 	st := s.getJdMultiviewJobStateByBiz(bizType)
 	st.mu.Lock()
 	if st.status.Running {
+		if !jdBatchJobOwnedByOrg(st.status.OrgID, orgID, isSupplier) {
+			st.mu.Unlock()
+			writeErr(w, http.StatusConflict, "当前系统已有其他批量多视图任务正在运行，请稍后再试")
+			return
+		}
 		snap := st.status
 		snap.CurrentSkus = append([]string(nil), st.status.CurrentSkus...)
 		snap.Failures = append([]jdMultiviewJobFailure(nil), st.status.Failures...)
@@ -2904,6 +2942,7 @@ func (s *Server) startJdMultiviewJobByBiz(w http.ResponseWriter, r *http.Request
 	st.activeSkus = make(map[string]bool)
 	st.status = jdMultiviewJobStatus{
 		JobID:                fmt.Sprintf("mv_%d", now),
+		OrgID:                orgID,
 		Running:              true,
 		ScopeLabel:           strings.Join(scopeParts, " / "),
 		CategoryLevel:        catLevel,
@@ -2920,6 +2959,8 @@ func (s *Server) startJdMultiviewJobByBiz(w http.ResponseWriter, r *http.Request
 		Failures:             make([]jdMultiviewJobFailure, 0),
 	}
 	initialSnap := st.status
+	initialSnap.CurrentSkus = append([]string(nil), st.status.CurrentSkus...)
+	initialSnap.Failures = append([]jdMultiviewJobFailure(nil), st.status.Failures...)
 	st.mu.Unlock()
 
 	clientIP := extractClientIP(r)

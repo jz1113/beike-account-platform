@@ -21,6 +21,7 @@ import (
 )
 
 type jdVideoBatchJobStatus struct {
+	OrgID         int64    `json:"orgId,omitempty"`
 	Running       bool     `json:"running"`
 	StopRequested bool     `json:"stopRequested"`
 	Total         int      `json:"total"`
@@ -40,7 +41,26 @@ type jdVideoBatchJobState struct {
 	cancel context.CancelFunc
 }
 
-var globalJdVideoBatchState = &jdVideoBatchJobState{}
+var (
+	jdVideoBatchStatesMu sync.Mutex
+	jdVideoBatchStates   = make(map[*Server]*jdVideoBatchJobState)
+)
+
+func (s *Server) getJdVideoBatchJobState() *jdVideoBatchJobState {
+	jdVideoBatchStatesMu.Lock()
+	defer jdVideoBatchStatesMu.Unlock()
+	st, ok := jdVideoBatchStates[s]
+	if !ok {
+		st = &jdVideoBatchJobState{
+			status: jdVideoBatchJobStatus{
+				CurrentSkuIDs: []string{},
+				RecentJobIDs:  []int64{},
+			},
+		}
+		jdVideoBatchStates[s] = st
+	}
+	return st
+}
 
 var (
 	jdVideoInFlightMu    sync.Mutex
@@ -289,6 +309,17 @@ func (st *jdVideoBatchJobState) snapshot() jdVideoBatchJobStatus {
 	return cp
 }
 
+// filterJdVideoBatchJobSnapshotForOrg 按租户归属过滤批量视频任务快照，避免供应商窥探他机构 SKU、作业 ID 或报错详情。
+func filterJdVideoBatchJobSnapshotForOrg(snap jdVideoBatchJobStatus, orgID int64, isSupplier bool) jdVideoBatchJobStatus {
+	if !isSupplier || jdBatchJobOwnedByOrg(snap.OrgID, orgID, isSupplier) {
+		return snap
+	}
+	return jdVideoBatchJobStatus{
+		CurrentSkuIDs: []string{},
+		RecentJobIDs:  []int64{},
+	}
+}
+
 // GET /api/jd/video/skus 返回视频独立商品 SKU 池（与图文池物理隔离），对齐 JdSkuPoolListResponse 全量契约。
 func (s *Server) handleListJdVideoSkus(w http.ResponseWriter, r *http.Request) {
 	s.listJdSkusByBiz(w, r, "video")
@@ -360,8 +391,9 @@ func (s *Server) handleAcceptJdVideoSkuMultiview(w http.ResponseWriter, r *http.
 }
 
 // GET /api/jd/video/skus/multiview-job 获取视频池批量 16:9 多视图后台任务进度。
-func (s *Server) handleGetJdVideoMultiviewJob(w http.ResponseWriter, _ *http.Request) {
-	writeOK(w, s.getJdMultiviewJobStateByBiz("video").snapshot())
+func (s *Server) handleGetJdVideoMultiviewJob(w http.ResponseWriter, r *http.Request) {
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
+	writeOK(w, filterJdMultiviewJobSnapshotForOrg(s.getJdMultiviewJobStateByBiz("video").snapshot(), orgID, isSupplier))
 }
 
 // POST /api/jd/video/skus/multiview-job/stop 停止视频池批量多视图后台任务。
@@ -678,7 +710,7 @@ func (s *Server) handleStartJdVideoBatchJob(w http.ResponseWriter, r *http.Reque
 	invalidSkuCount := 0
 	for _, sid := range req.SkuPoolIDs {
 		sku, sErr := s.store.GetJdSkuPoolItem(sid)
-		if sErr != nil || sku == nil || store.NormalizeJdSkuBizType(sku.BizType) != "video" || (isSupplier && sku.OrgID != orgID) {
+		if sErr != nil || sku == nil || store.NormalizeJdSkuBizType(sku.BizType) != "video" || (isSupplier && (orgID <= 0 || sku.OrgID != orgID)) {
 			invalidSkuCount++
 			continue
 		}
@@ -699,14 +731,20 @@ func (s *Server) handleStartJdVideoBatchJob(w http.ResponseWriter, r *http.Reque
 		totalPlannedSlots += remaining
 	}
 
-	globalJdVideoBatchState.mu.Lock()
-	if globalJdVideoBatchState.status.Running {
-		globalJdVideoBatchState.mu.Unlock()
+	batchState := s.getJdVideoBatchJobState()
+	batchState.mu.Lock()
+	if batchState.status.Running {
+		ownerOrg := batchState.status.OrgID
+		batchState.mu.Unlock()
+		if !jdBatchJobOwnedByOrg(ownerOrg, orgID, isSupplier) {
+			writeErr(w, http.StatusConflict, "当前系统已有其他批量视频任务正在运行，请稍后再试")
+			return
+		}
 		writeErr(w, http.StatusConflict, "当前已有批量视频任务正在运行，请等待完成或先停止")
 		return
 	}
 	if totalPlannedSlots == 0 && invalidSkuCount == 0 {
-		globalJdVideoBatchState.mu.Unlock()
+		batchState.mu.Unlock()
 		writeOK(w, jdVideoBatchJobStatus{
 			Running:       false,
 			Total:         0,
@@ -717,8 +755,9 @@ func (s *Server) handleStartJdVideoBatchJob(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	globalJdVideoBatchState.cancel = cancel
-	globalJdVideoBatchState.status = jdVideoBatchJobStatus{
+	batchState.cancel = cancel
+	batchState.status = jdVideoBatchJobStatus{
+		OrgID:         orgID,
 		Running:       true,
 		Total:         totalPlannedSlots + invalidSkuCount,
 		Done:          invalidSkuCount,
@@ -728,19 +767,19 @@ func (s *Server) handleStartJdVideoBatchJob(w http.ResponseWriter, r *http.Reque
 		StartedAt:     time.Now().UnixMilli(),
 	}
 	if invalidSkuCount > 0 {
-		globalJdVideoBatchState.status.LastError = "部分视频商品不存在、属图文池或无权限"
+		batchState.status.LastError = "部分视频商品不存在、属图文池或无权限"
 	}
-	globalJdVideoBatchState.mu.Unlock()
+	batchState.mu.Unlock()
 
 	go func() {
 		defer cancel()
 		defer func() {
-			globalJdVideoBatchState.mu.Lock()
-			globalJdVideoBatchState.status.Running = false
-			globalJdVideoBatchState.status.CurrentSkuIDs = []string{}
-			globalJdVideoBatchState.status.FinishedAt = time.Now().UnixMilli()
-			globalJdVideoBatchState.cancel = nil
-			globalJdVideoBatchState.mu.Unlock()
+			batchState.mu.Lock()
+			batchState.status.Running = false
+			batchState.status.CurrentSkuIDs = []string{}
+			batchState.status.FinishedAt = time.Now().UnixMilli()
+			batchState.cancel = nil
+			batchState.mu.Unlock()
 		}()
 
 		sem := make(chan struct{}, req.Concurrency)
@@ -756,9 +795,9 @@ func (s *Server) handleStartJdVideoBatchJob(w http.ResponseWriter, r *http.Reque
 				defer func() { <-sem }()
 
 				sku := p.sku
-				globalJdVideoBatchState.mu.Lock()
-				globalJdVideoBatchState.status.CurrentSkuIDs = append(globalJdVideoBatchState.status.CurrentSkuIDs, sku.SkuID)
-				globalJdVideoBatchState.mu.Unlock()
+				batchState.mu.Lock()
+				batchState.status.CurrentSkuIDs = append(batchState.status.CurrentSkuIDs, sku.SkuID)
+				batchState.mu.Unlock()
 
 				for i := 0; i < p.remaining; i++ {
 					if ctx.Err() != nil {
@@ -770,11 +809,11 @@ func (s *Server) handleStartJdVideoBatchJob(w http.ResponseWriter, r *http.Reque
 						slotCtx = withJdOwnerSubject(slotCtx, fmt.Sprintf("user:%d", uid))
 						qCode, qMsg, forcedSiteID, rel := s.reserveActorAiQuotaForRequest(slotCtx, nil, uid, videoModel, resolvedVid.VideoSiteID, nil, "")
 						if qCode != 0 {
-							globalJdVideoBatchState.mu.Lock()
-							globalJdVideoBatchState.status.Done++
-							globalJdVideoBatchState.status.Failed++
-							globalJdVideoBatchState.status.LastError = qMsg
-							globalJdVideoBatchState.mu.Unlock()
+							batchState.mu.Lock()
+							batchState.status.Done++
+							batchState.status.Failed++
+							batchState.status.LastError = qMsg
+							batchState.mu.Unlock()
 							cancel()
 							return
 						}
@@ -787,11 +826,11 @@ func (s *Server) handleStartJdVideoBatchJob(w http.ResponseWriter, r *http.Reque
 					slotIdx, _, allocErr := s.allocateAndMarkJdVideoSlot(sku, 0)
 					if allocErr != nil {
 						releaseSlotQuota()
-						globalJdVideoBatchState.mu.Lock()
-						globalJdVideoBatchState.status.Done++
-						globalJdVideoBatchState.status.Failed++
-						globalJdVideoBatchState.status.LastError = allocErr.Error()
-						globalJdVideoBatchState.mu.Unlock()
+						batchState.mu.Lock()
+						batchState.status.Done++
+						batchState.status.Failed++
+						batchState.status.LastError = allocErr.Error()
+						batchState.mu.Unlock()
 						continue
 					}
 
@@ -814,9 +853,9 @@ func (s *Server) handleStartJdVideoBatchJob(w http.ResponseWriter, r *http.Reque
 					}
 					jdVideoReconcileMu.RUnlock()
 					if cErr == nil && jobID > 0 {
-						globalJdVideoBatchState.mu.Lock()
-						globalJdVideoBatchState.status.RecentJobIDs = append(globalJdVideoBatchState.status.RecentJobIDs, jobID)
-						globalJdVideoBatchState.mu.Unlock()
+						batchState.mu.Lock()
+						batchState.status.RecentJobIDs = append(batchState.status.RecentJobIDs, jobID)
+						batchState.mu.Unlock()
 						_, runErr := s.ExecuteJdVideoJob(slotCtx, jobID, JdVideoExecOptions{
 							AutoMultiview:    req.AutoMultiview,
 							ImageModel:       req.ImageModel,
@@ -826,25 +865,25 @@ func (s *Server) handleStartJdVideoBatchJob(w http.ResponseWriter, r *http.Reque
 						releaseSlotQuota()
 						unmarkJdVideoJobInFlight(jobID)
 						releaseVideoSlotInFlight(sku.ID, slotIdx)
-						globalJdVideoBatchState.mu.Lock()
-						globalJdVideoBatchState.status.Done++
+						batchState.mu.Lock()
+						batchState.status.Done++
 						if runErr != nil {
-							globalJdVideoBatchState.status.Failed++
-							globalJdVideoBatchState.status.LastError = runErr.Error()
+							batchState.status.Failed++
+							batchState.status.LastError = runErr.Error()
 						} else {
-							globalJdVideoBatchState.status.Succeeded++
+							batchState.status.Succeeded++
 						}
-						globalJdVideoBatchState.mu.Unlock()
+						batchState.mu.Unlock()
 					} else {
 						releaseSlotQuota()
 						releaseVideoSlotInFlight(sku.ID, slotIdx)
-						globalJdVideoBatchState.mu.Lock()
-						globalJdVideoBatchState.status.Done++
-						globalJdVideoBatchState.status.Failed++
+						batchState.mu.Lock()
+						batchState.status.Done++
+						batchState.status.Failed++
 						if cErr != nil {
-							globalJdVideoBatchState.status.LastError = cErr.Error()
+							batchState.status.LastError = cErr.Error()
 						}
-						globalJdVideoBatchState.mu.Unlock()
+						batchState.mu.Unlock()
 					}
 				}
 			}(plan)
@@ -852,23 +891,33 @@ func (s *Server) handleStartJdVideoBatchJob(w http.ResponseWriter, r *http.Reque
 		wg.Wait()
 	}()
 
-	writeOK(w, globalJdVideoBatchState.snapshot())
+	writeOK(w, batchState.snapshot())
 }
 
 // GET /api/jd/video/batch-job 查询批量视频任务状态。
 func (s *Server) handleGetJdVideoBatchJob(w http.ResponseWriter, r *http.Request) {
-	writeOK(w, globalJdVideoBatchState.snapshot())
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
+	writeOK(w, filterJdVideoBatchJobSnapshotForOrg(s.getJdVideoBatchJobState().snapshot(), orgID, isSupplier))
 }
 
 // POST /api/jd/video/batch-job/stop 停止批量视频任务队列。
 func (s *Server) handleStopJdVideoBatchJob(w http.ResponseWriter, r *http.Request) {
-	globalJdVideoBatchState.mu.Lock()
-	if globalJdVideoBatchState.status.Running && globalJdVideoBatchState.cancel != nil {
-		globalJdVideoBatchState.status.StopRequested = true
-		globalJdVideoBatchState.cancel()
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
+	batchState := s.getJdVideoBatchJobState()
+	batchState.mu.Lock()
+	if batchState.status.Running {
+		if !jdBatchJobOwnedByOrg(batchState.status.OrgID, orgID, isSupplier) {
+			batchState.mu.Unlock()
+			writeErr(w, http.StatusForbidden, "无权停止其他机构的批量视频任务")
+			return
+		}
+		if batchState.cancel != nil {
+			batchState.status.StopRequested = true
+			batchState.cancel()
+		}
 	}
-	globalJdVideoBatchState.mu.Unlock()
-	writeOK(w, globalJdVideoBatchState.snapshot())
+	batchState.mu.Unlock()
+	writeOK(w, filterJdVideoBatchJobSnapshotForOrg(batchState.snapshot(), orgID, isSupplier))
 }
 
 // GET /api/jd/video/jobs 查询视频生产作业列表。

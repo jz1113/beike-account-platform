@@ -265,6 +265,7 @@ type jdCollectJobFailure struct {
 
 type jdCollectJobStatus struct {
 	JobID            string                `json:"jobId"`
+	OrgID            int64                 `json:"orgId,omitempty"`
 	Running          bool                  `json:"running"`
 	ScopeLabel       string                `json:"scopeLabel"`
 	Concurrency      int                   `json:"concurrency"`
@@ -382,6 +383,27 @@ func (st *jdCollectJobState) snapshot() jdCollectJobStatus {
 	cp.Failures = append([]jdCollectJobFailure(nil), st.status.Failures...)
 	computeJdCollectMetrics(&cp, int(st.totalRetries.Load()), int(st.rateLimitedCount.Load()))
 	return cp
+}
+
+// jdBatchJobOwnedByOrg 判断请求方是否有权查看或操作归属 jobOrgID 的批量任务：
+// 平台内部人员（!isSupplier）保留全局视图与管控权限；
+// 外部供应商（isSupplier）仅在自身 orgID > 0 且任务归属本机构（jobOrgID == actorOrgID）时允许访问或停止。
+func jdBatchJobOwnedByOrg(jobOrgID, actorOrgID int64, isSupplier bool) bool {
+	if !isSupplier {
+		return true
+	}
+	return actorOrgID > 0 && jobOrgID == actorOrgID
+}
+
+// filterJdCollectJobSnapshotForOrg 按租户归属过滤批量采集任务快照，避免供应商读取他机构 SKU、范围或报错明细。
+func filterJdCollectJobSnapshotForOrg(snap jdCollectJobStatus, orgID int64, isSupplier bool) jdCollectJobStatus {
+	if !isSupplier || jdBatchJobOwnedByOrg(snap.OrgID, orgID, isSupplier) {
+		return snap
+	}
+	return jdCollectJobStatus{
+		CurrentSkus: make([]string, 0),
+		Failures:    make([]jdCollectJobFailure, 0),
+	}
 }
 
 func isWanbangQuotaStopError(msg string) bool {
@@ -908,32 +930,42 @@ func buildDemoClean100And5Plan(pool []model.JdSkuPoolItem) ([]*jdCollectBucket, 
 }
 
 func (s *Server) handleGetJdCollectJob(w http.ResponseWriter, r *http.Request) {
-	writeOK(w, s.getJdCollectJobStateForBiz("graphic").snapshot())
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
+	writeOK(w, filterJdCollectJobSnapshotForOrg(s.getJdCollectJobStateForBiz("graphic").snapshot(), orgID, isSupplier))
 }
 
 func (s *Server) handleGetJdVideoCollectJob(w http.ResponseWriter, r *http.Request) {
-	writeOK(w, s.getJdCollectJobStateForBiz("video").snapshot())
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
+	writeOK(w, filterJdCollectJobSnapshotForOrg(s.getJdCollectJobStateForBiz("video").snapshot(), orgID, isSupplier))
 }
 
 func (s *Server) handleStopJdCollectJob(w http.ResponseWriter, r *http.Request) {
-	s.stopJdCollectJobByBiz(w, "graphic")
+	s.stopJdCollectJobByBiz(w, r, "graphic")
 }
 
 func (s *Server) handleStopJdVideoCollectJob(w http.ResponseWriter, r *http.Request) {
-	s.stopJdCollectJobByBiz(w, "video")
+	s.stopJdCollectJobByBiz(w, r, "video")
 }
 
-func (s *Server) stopJdCollectJobByBiz(w http.ResponseWriter, bizType string) {
+func (s *Server) stopJdCollectJobByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
 	st := s.getJdCollectJobStateForBiz(bizType)
 	st.mu.Lock()
-	if st.status.Running && st.cancel != nil {
-		if st.status.StopReason == "" {
-			st.status.StopReason = "操作员手动停止批量采集"
+	if st.status.Running {
+		if !jdBatchJobOwnedByOrg(st.status.OrgID, orgID, isSupplier) {
+			st.mu.Unlock()
+			writeErr(w, http.StatusForbidden, "无权停止其他机构的批量采集任务")
+			return
 		}
-		st.cancel()
+		if st.cancel != nil {
+			if st.status.StopReason == "" {
+				st.status.StopReason = "操作员手动停止批量采集"
+			}
+			st.cancel()
+		}
 	}
 	st.mu.Unlock()
-	writeOK(w, st.snapshot())
+	writeOK(w, filterJdCollectJobSnapshotForOrg(st.snapshot(), orgID, isSupplier))
 }
 
 func (s *Server) handleStartJdCollectJob(w http.ResponseWriter, r *http.Request) {
@@ -1093,7 +1125,7 @@ func (s *Server) StartJdCollectJobByBizInternal(
 			if gErr != nil || item == nil || store.NormalizeJdSkuBizType(item.BizType) != bizType {
 				continue
 			}
-			if isSupplier && item.OrgID != orgID {
+			if isSupplier && (orgID <= 0 || item.OrgID != orgID) {
 				continue
 			}
 			if item.CollectStatus == "failed" || item.CollectAttempts >= store.MaxJdSkuCollectAttempts {
@@ -1172,10 +1204,14 @@ func (s *Server) StartJdCollectJobByBizInternal(
 	if st.status.Running {
 		snap := st.status
 		st.mu.Unlock()
+		if !jdBatchJobOwnedByOrg(snap.OrgID, orgID, isSupplier) {
+			return jdCollectJobStatus{}, http.StatusConflict, "当前系统已有其他批量采集任务正在运行，请稍后再试"
+		}
 		return jdCollectJobStatus{}, http.StatusConflict, fmt.Sprintf("已有批量采集任务正在运行（%s：%d/%d），请等待完成或先停止", snap.ScopeLabel, snap.Done, snap.Total)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	jobID := fmt.Sprintf("jdcol-%d", time.Now().UnixMilli())
+	scopeLabel := buildJdCollectScopeLabel(req)
 	st.cancel = cancel
 	st.activeSkus = make(map[string]bool)
 	st.totalRetries.Store(0)
@@ -1184,8 +1220,9 @@ func (s *Server) StartJdCollectJobByBizInternal(
 	st.cooldownUntilMs.Store(0)
 	st.status = jdCollectJobStatus{
 		JobID:       jobID,
+		OrgID:       orgID,
 		Running:     true,
-		ScopeLabel:  buildJdCollectScopeLabel(req),
+		ScopeLabel:  scopeLabel,
 		Concurrency: concurrency,
 		MaxAttempts: maxAttempts,
 		Total:       totalSlots,
@@ -1220,7 +1257,7 @@ func (s *Server) StartJdCollectJobByBizInternal(
 			}
 		}
 	}
-	s.store.RecordBizLog(projectKey, orgID, orgName, uid, actorName, "启动后台批量采集", st.status.ScopeLabel, fmt.Sprintf("共 %d 条 · 并发=%d · 失败最多采集=%d次", totalSlots, concurrency, maxAttempts))
+	s.store.RecordBizLog(projectKey, orgID, orgName, uid, actorName, "启动后台批量采集", scopeLabel, fmt.Sprintf("共 %d 条 · 并发=%d · 失败最多采集=%d次", totalSlots, concurrency, maxAttempts))
 
 	coord := newJdCollectCoordinator(buckets, replenishOnFail)
 	go s.runJdCollectJob(ctx, cancel, st, coord, req.ForceRefresh, req.PruneUncollectedOnFinish, concurrency, maxAttempts, wbKey, wbSecret, authHeader, cookieHeader, uid, orgID, orgName, actorName)

@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1533,10 +1534,13 @@ func (s *Server) GenerateOneJdSkuPost(
 const (
 	defaultJdAutoProduceGraphicConcurrency = defaultJdMultiviewConcurrency
 	defaultJdAutoProduceVideoConcurrency   = 4
+	maxJdAutoProduceRecentItems            = 200
 )
 
 type jdAutoProduceReq struct {
 	skuPoolID  int64
+	skuID      string
+	skuName    string
 	bizType    string
 	stage      string
 	uid        int64
@@ -1545,6 +1549,243 @@ type jdAutoProduceReq struct {
 	actorName  string
 	clientIP   string
 	isSupplier bool
+	tracked    bool
+}
+
+type jdAutoProduceItemStatus struct {
+	SkuPoolID  int64  `json:"skuPoolId"`
+	SkuID      string `json:"skuId,omitempty"`
+	SkuName    string `json:"skuName,omitempty"`
+	BizType    string `json:"bizType"`
+	Stage      string `json:"stage"`
+	OrgID      int64  `json:"orgId,omitempty"`
+	Status     string `json:"status"` // queued | running | succeeded | failed | canceled
+	Error      string `json:"error,omitempty"`
+	EnqueuedAt int64  `json:"enqueuedAt,omitempty"`
+	StartedAt  int64  `json:"startedAt,omitempty"`
+	FinishedAt int64  `json:"finishedAt,omitempty"`
+}
+
+type jdAutoProduceSnapshot struct {
+	BizType        string                    `json:"bizType"`
+	Running        bool                      `json:"running"`
+	QueuedCount    int                       `json:"queuedCount"`
+	RunningCount   int                       `json:"runningCount"`
+	SucceededCount int                       `json:"succeededCount"`
+	FailedCount    int                       `json:"failedCount"`
+	QueuedItems    []jdAutoProduceItemStatus `json:"queuedItems"`
+	RunningItems   []jdAutoProduceItemStatus `json:"runningItems"`
+	RecentItems    []jdAutoProduceItemStatus `json:"recentItems"`
+}
+
+type jdAutoProduceActiveItem struct {
+	req    jdAutoProduceReq
+	status jdAutoProduceItemStatus
+	cancel context.CancelFunc
+}
+
+type jdAutoProduceBizRuntime struct {
+	queued  map[int64]*jdAutoProduceActiveItem
+	running map[int64]*jdAutoProduceActiveItem
+	recent  []jdAutoProduceItemStatus
+}
+
+var (
+	jdAutoProduceRuntimesMu sync.Mutex
+	jdAutoProduceRuntimes   = make(map[*Server]map[string]*jdAutoProduceBizRuntime)
+)
+
+func (s *Server) getJdAutoProduceBizRuntime(bizType string) *jdAutoProduceBizRuntime {
+	bizType = store.NormalizeJdSkuBizType(bizType)
+	jdAutoProduceRuntimesMu.Lock()
+	defer jdAutoProduceRuntimesMu.Unlock()
+	byBiz, ok := jdAutoProduceRuntimes[s]
+	if !ok {
+		byBiz = make(map[string]*jdAutoProduceBizRuntime)
+		jdAutoProduceRuntimes[s] = byBiz
+	}
+	rt, ok := byBiz[bizType]
+	if !ok {
+		rt = &jdAutoProduceBizRuntime{
+			queued:  make(map[int64]*jdAutoProduceActiveItem),
+			running: make(map[int64]*jdAutoProduceActiveItem),
+			recent:  make([]jdAutoProduceItemStatus, 0),
+		}
+		byBiz[bizType] = rt
+	}
+	return rt
+}
+
+func (s *Server) snapshotJdAutoProduceByBiz(bizType string) jdAutoProduceSnapshot {
+	bizType = store.NormalizeJdSkuBizType(bizType)
+	s.jdAutoProduceMu.Lock()
+	defer s.jdAutoProduceMu.Unlock()
+
+	rt := s.getJdAutoProduceBizRuntime(bizType)
+	queuedItems := make([]jdAutoProduceItemStatus, 0, len(rt.queued))
+	for id, entry := range rt.queued {
+		if _, ok := s.jdAutoProduceQueued.Load(id); !ok {
+			delete(rt.queued, id)
+			continue
+		}
+		queuedItems = append(queuedItems, entry.status)
+	}
+	sort.Slice(queuedItems, func(i, j int) bool {
+		return queuedItems[i].SkuPoolID < queuedItems[j].SkuPoolID
+	})
+
+	runningItems := make([]jdAutoProduceItemStatus, 0, len(rt.running))
+	for _, entry := range rt.running {
+		runningItems = append(runningItems, entry.status)
+	}
+	sort.Slice(runningItems, func(i, j int) bool {
+		return runningItems[i].SkuPoolID < runningItems[j].SkuPoolID
+	})
+
+	recentItems := append([]jdAutoProduceItemStatus(nil), rt.recent...)
+	succeededCnt := 0
+	failedCnt := 0
+	for _, it := range recentItems {
+		switch it.Status {
+		case "succeeded":
+			succeededCnt++
+		case "failed":
+			failedCnt++
+		}
+	}
+
+	return jdAutoProduceSnapshot{
+		BizType:        bizType,
+		Running:        len(queuedItems) > 0 || len(runningItems) > 0,
+		QueuedCount:    len(queuedItems),
+		RunningCount:   len(runningItems),
+		SucceededCount: succeededCnt,
+		FailedCount:    failedCnt,
+		QueuedItems:    queuedItems,
+		RunningItems:   runningItems,
+		RecentItems:    recentItems,
+	}
+}
+
+// filterJdAutoProduceSnapshotForOrg 按租户归属过滤自动成片队列快照：
+// 平台内部人员保留全量视图，供应商仅统计并展示本机构（item.OrgID == orgID）的排队/执行/完成/失败条目。
+func filterJdAutoProduceSnapshotForOrg(snap jdAutoProduceSnapshot, orgID int64, isSupplier bool) jdAutoProduceSnapshot {
+	if !isSupplier {
+		return snap
+	}
+	queued := make([]jdAutoProduceItemStatus, 0, len(snap.QueuedItems))
+	for _, it := range snap.QueuedItems {
+		if jdBatchJobOwnedByOrg(it.OrgID, orgID, true) {
+			queued = append(queued, it)
+		}
+	}
+	running := make([]jdAutoProduceItemStatus, 0, len(snap.RunningItems))
+	for _, it := range snap.RunningItems {
+		if jdBatchJobOwnedByOrg(it.OrgID, orgID, true) {
+			running = append(running, it)
+		}
+	}
+	recent := make([]jdAutoProduceItemStatus, 0, len(snap.RecentItems))
+	succeededCnt := 0
+	failedCnt := 0
+	for _, it := range snap.RecentItems {
+		if !jdBatchJobOwnedByOrg(it.OrgID, orgID, true) {
+			continue
+		}
+		recent = append(recent, it)
+		switch it.Status {
+		case "succeeded":
+			succeededCnt++
+		case "failed":
+			failedCnt++
+		}
+	}
+	return jdAutoProduceSnapshot{
+		BizType:        snap.BizType,
+		Running:        len(queued) > 0 || len(running) > 0,
+		QueuedCount:    len(queued),
+		RunningCount:   len(running),
+		SucceededCount: succeededCnt,
+		FailedCount:    failedCnt,
+		QueuedItems:    queued,
+		RunningItems:   running,
+		RecentItems:    recent,
+	}
+}
+
+func (s *Server) beginJdAutoProduceExecution(parentCtx context.Context, bizType string, req jdAutoProduceReq) (context.Context, *jdAutoProduceActiveItem, bool) {
+	bizType = store.NormalizeJdSkuBizType(bizType)
+	s.jdAutoProduceMu.Lock()
+	defer s.jdAutoProduceMu.Unlock()
+
+	rt := s.getJdAutoProduceBizRuntime(bizType)
+	entry, inQueued := rt.queued[req.skuPoolID]
+	if req.tracked && !inQueued {
+		return nil, nil, false
+	}
+	if inQueued {
+		delete(rt.queued, req.skuPoolID)
+	} else {
+		entry = &jdAutoProduceActiveItem{
+			req: req,
+			status: jdAutoProduceItemStatus{
+				SkuPoolID: req.skuPoolID,
+				SkuID:     req.skuID,
+				SkuName:   req.skuName,
+				BizType:   bizType,
+				Stage:     normalizeJdAutoProduceStage(req.stage),
+				OrgID:     req.orgID,
+			},
+		}
+	}
+	var batchCtx context.Context
+	if bizType == "video" {
+		batchCtx = s.jdAutoProduceVideoCtx
+	} else {
+		batchCtx = s.jdAutoProduceGraphicCtx
+	}
+	if batchCtx == nil {
+		batchCtx = parentCtx
+	}
+	itemCtx, itemCancel := context.WithCancel(batchCtx)
+	entry.cancel = itemCancel
+	entry.status.Status = "running"
+	entry.status.StartedAt = time.Now().UnixMilli()
+	rt.running[req.skuPoolID] = entry
+	return itemCtx, entry, true
+}
+
+func (s *Server) finishJdAutoProduceExecution(bizType string, entry *jdAutoProduceActiveItem, runErr error) {
+	if entry == nil {
+		return
+	}
+	if entry.cancel != nil {
+		entry.cancel()
+	}
+	bizType = store.NormalizeJdSkuBizType(bizType)
+	s.jdAutoProduceMu.Lock()
+	defer s.jdAutoProduceMu.Unlock()
+
+	rt := s.getJdAutoProduceBizRuntime(bizType)
+	if cur, ok := rt.running[entry.req.skuPoolID]; ok && cur == entry {
+		delete(rt.running, entry.req.skuPoolID)
+	}
+	doneStatus := entry.status
+	doneStatus.FinishedAt = time.Now().UnixMilli()
+	switch {
+	case runErr == nil:
+		doneStatus.Status = "succeeded"
+	case errors.Is(runErr, context.Canceled):
+		doneStatus.Status = "canceled"
+		doneStatus.Error = runErr.Error()
+	default:
+		doneStatus.Status = "failed"
+		doneStatus.Error = runErr.Error()
+	}
+	rt.recent = append(rt.recent, doneStatus)
+	if len(rt.recent) > maxJdAutoProduceRecentItems {
+		rt.recent = append([]jdAutoProduceItemStatus(nil), rt.recent[len(rt.recent)-maxJdAutoProduceRecentItems:]...)
+	}
 }
 
 func normalizeJdAutoProduceStage(raw string) string {
@@ -1585,22 +1826,22 @@ func (s *Server) StartJdAutoProduceWorker(ctx context.Context) {
 					case <-ctx.Done():
 						return
 					case req := <-s.jdAutoProduceGraphic:
-						s.jdAutoProduceMu.Lock()
-						batchCtx := s.jdAutoProduceGraphicCtx
-						s.jdAutoProduceMu.Unlock()
-						if batchCtx == nil {
-							batchCtx = ctx
+						itemCtx, entry, ok := s.beginJdAutoProduceExecution(ctx, "graphic", req)
+						if !ok {
+							continue
 						}
-						if graphicGate.Acquire(batchCtx) {
-							pErr := s.runOneJdAutoProduce(batchCtx, req)
+						if graphicGate.Acquire(itemCtx) {
+							pErr := s.runOneJdAutoProduce(itemCtx, req)
 							graphicGate.Release()
-							if pErr != nil {
+							s.finishJdAutoProduceExecution("graphic", entry, pErr)
+							if pErr != nil && !errors.Is(pErr, context.Canceled) {
 								graphicGate.OnProblem(pErr)
-							} else {
+							} else if pErr == nil {
 								graphicGate.OnSuccess()
 							}
 						} else {
 							s.jdAutoProduceQueued.Delete(req.skuPoolID)
+							s.finishJdAutoProduceExecution("graphic", entry, itemCtx.Err())
 						}
 					}
 				}
@@ -1613,13 +1854,12 @@ func (s *Server) StartJdAutoProduceWorker(ctx context.Context) {
 					case <-ctx.Done():
 						return
 					case req := <-s.jdAutoProduceVideo:
-						s.jdAutoProduceMu.Lock()
-						batchCtx := s.jdAutoProduceVideoCtx
-						s.jdAutoProduceMu.Unlock()
-						if batchCtx == nil {
-							batchCtx = ctx
+						itemCtx, entry, ok := s.beginJdAutoProduceExecution(ctx, "video", req)
+						if !ok {
+							continue
 						}
-						_ = s.runOneJdAutoProduce(batchCtx, req)
+						pErr := s.runOneJdAutoProduce(itemCtx, req)
+						s.finishJdAutoProduceExecution("video", entry, pErr)
 					}
 				}
 			}()
@@ -1693,6 +1933,19 @@ func (s *Server) isJdSkuAutoProducing(it model.JdSkuPoolItem) bool {
 		return hasAnyVideoSlotInFlight(it.ID)
 	}
 	return hasAnyAutoSlotInFlight(it.ID)
+}
+
+func (s *Server) handleGetJdGraphicAutoProduce(w http.ResponseWriter, r *http.Request) {
+	s.handleGetJdAutoProduceByBiz(w, r, "graphic")
+}
+
+func (s *Server) handleGetJdVideoAutoProduce(w http.ResponseWriter, r *http.Request) {
+	s.handleGetJdAutoProduceByBiz(w, r, "video")
+}
+
+func (s *Server) handleGetJdAutoProduceByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
+	writeOK(w, filterJdAutoProduceSnapshotForOrg(s.snapshotJdAutoProduceByBiz(bizType), orgID, isSupplier))
 }
 
 func (s *Server) handleEnqueueJdGraphicAutoProduce(w http.ResponseWriter, r *http.Request) {
@@ -1777,7 +2030,7 @@ func (s *Server) handleEnqueueJdAutoProduceByBiz(w http.ResponseWriter, r *http.
 		if err != nil || sku == nil || store.NormalizeJdSkuBizType(sku.BizType) != bizType {
 			continue
 		}
-		if isSupplier && sku.OrgID != orgID {
+		if isSupplier && (orgID <= 0 || sku.OrgID != orgID) {
 			continue
 		}
 		if store.IsJdSkuImageFilterSalvage(*sku) {
@@ -1837,39 +2090,128 @@ func (s *Server) handleEnqueueJdAutoProduceByBiz(w http.ResponseWriter, r *http.
 	})
 }
 
-func (s *Server) handleStopJdAutoProduceByBiz(w http.ResponseWriter, _ *http.Request, bizType string) {
+func (s *Server) handleStopJdAutoProduceByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
 	bizType = store.NormalizeJdSkuBizType(bizType)
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
+
 	s.jdAutoProduceMu.Lock()
+	rt := s.getJdAutoProduceBizRuntime(bizType)
 	var ch chan jdAutoProduceReq
 	if bizType == "video" {
-		if s.jdAutoProduceVideoCancel != nil {
-			s.jdAutoProduceVideoCancel()
-		}
-		s.jdAutoProduceVideoCtx, s.jdAutoProduceVideoCancel = context.WithCancel(s.baseLifecycleContext())
 		ch = s.jdAutoProduceVideo
 	} else {
-		if s.jdAutoProduceGraphicCancel != nil {
-			s.jdAutoProduceGraphicCancel()
-		}
-		s.jdAutoProduceGraphicCtx, s.jdAutoProduceGraphicCancel = context.WithCancel(s.baseLifecycleContext())
 		ch = s.jdAutoProduceGraphic
 	}
+
+	if !isSupplier {
+		// 平台内部人员/超管保留全局停止与批次上下文重建能力
+		if bizType == "video" {
+			if s.jdAutoProduceVideoCancel != nil {
+				s.jdAutoProduceVideoCancel()
+			}
+			s.jdAutoProduceVideoCtx, s.jdAutoProduceVideoCancel = context.WithCancel(s.baseLifecycleContext())
+		} else {
+			if s.jdAutoProduceGraphicCancel != nil {
+				s.jdAutoProduceGraphicCancel()
+			}
+			s.jdAutoProduceGraphicCtx, s.jdAutoProduceGraphicCancel = context.WithCancel(s.baseLifecycleContext())
+		}
+		canceled := 0
+		for _, entry := range rt.running {
+			if entry.cancel != nil {
+				entry.cancel()
+			}
+			canceled++
+		}
+		drained := 0
+		if ch != nil {
+			for {
+				select {
+				case item := <-ch:
+					s.jdAutoProduceQueued.Delete(item.skuPoolID)
+					delete(rt.queued, item.skuPoolID)
+					drained++
+				default:
+					goto doneDrainAll
+				}
+			}
+		}
+	doneDrainAll:
+		for id := range rt.queued {
+			delete(rt.queued, id)
+			if _, ok := s.jdAutoProduceQueued.LoadAndDelete(id); ok {
+				drained++
+			}
+		}
+		s.jdAutoProduceMu.Unlock()
+		writeOK(w, map[string]int{"drained": drained, "canceled": canceled})
+		return
+	}
+
+	// 外部供应商仅移除/取消本机构队列项与当前执行项，绝不干扰他机构正在排队或执行的任务
 	drained := 0
+	canceled := 0
+	hasOtherActive := false
+
 	if ch != nil {
+		var others []jdAutoProduceReq
 		for {
 			select {
 			case item := <-ch:
-				s.jdAutoProduceQueued.Delete(item.skuPoolID)
-				drained++
+				if jdBatchJobOwnedByOrg(item.orgID, orgID, true) {
+					s.jdAutoProduceQueued.Delete(item.skuPoolID)
+					delete(rt.queued, item.skuPoolID)
+					drained++
+				} else {
+					others = append(others, item)
+					hasOtherActive = true
+				}
 			default:
-				s.jdAutoProduceMu.Unlock()
-				writeOK(w, map[string]int{"drained": drained})
-				return
+				goto donePartition
+			}
+		}
+	donePartition:
+		for _, item := range others {
+			select {
+			case ch <- item:
+			default:
 			}
 		}
 	}
+
+	for id, entry := range rt.queued {
+		if _, ok := s.jdAutoProduceQueued.Load(id); !ok {
+			delete(rt.queued, id)
+			continue
+		}
+		if jdBatchJobOwnedByOrg(entry.req.orgID, orgID, true) {
+			delete(rt.queued, id)
+			s.jdAutoProduceQueued.Delete(id)
+			drained++
+		} else {
+			hasOtherActive = true
+		}
+	}
+
+	for _, entry := range rt.running {
+		if jdBatchJobOwnedByOrg(entry.req.orgID, orgID, true) {
+			if entry.cancel != nil {
+				entry.cancel()
+			}
+			canceled++
+		} else {
+			hasOtherActive = true
+		}
+	}
+
+	if drained == 0 && canceled == 0 && hasOtherActive {
+		s.jdAutoProduceMu.Unlock()
+		writeErr(w, http.StatusForbidden, "无权停止其他机构的自动成片队列任务")
+		return
+	}
+
 	s.jdAutoProduceMu.Unlock()
-	writeOK(w, map[string]int{"drained": drained})
+	writeOK(w, map[string]int{"drained": drained, "canceled": canceled})
 }
 
 func hasJdSkuUsableImage(item *model.JdSkuPoolItem) bool {
@@ -1916,27 +2258,48 @@ func (s *Server) enqueueJdAutoProduceWithStage(item *model.JdSkuPoolItem, uid, o
 	}
 	req := jdAutoProduceReq{
 		skuPoolID:  item.ID,
+		skuID:      item.SkuID,
+		skuName:    item.SkuName,
 		bizType:    bizType,
-		stage:      normalizeJdAutoProduceStage(stage),
+		stage:      normalizedStage,
 		uid:        uid,
 		orgID:      orgID,
 		orgName:    orgName,
 		actorName:  actorName,
 		clientIP:   clientIP,
 		isSupplier: isSupplier,
+		tracked:    true,
 	}
+	s.jdAutoProduceMu.Lock()
 	ch := s.jdAutoProduceGraphic
 	if bizType == "video" {
 		ch = s.jdAutoProduceVideo
 	}
 	if ch == nil {
+		s.jdAutoProduceMu.Unlock()
 		s.jdAutoProduceQueued.Delete(item.ID)
 		return false
 	}
 	select {
 	case ch <- req:
+		rt := s.getJdAutoProduceBizRuntime(bizType)
+		rt.queued[item.ID] = &jdAutoProduceActiveItem{
+			req: req,
+			status: jdAutoProduceItemStatus{
+				SkuPoolID:  item.ID,
+				SkuID:      item.SkuID,
+				SkuName:    item.SkuName,
+				BizType:    bizType,
+				Stage:      normalizedStage,
+				OrgID:      orgID,
+				Status:     "queued",
+				EnqueuedAt: time.Now().UnixMilli(),
+			},
+		}
+		s.jdAutoProduceMu.Unlock()
 		return true
 	default:
+		s.jdAutoProduceMu.Unlock()
 		s.jdAutoProduceQueued.Delete(item.ID)
 		return false
 	}

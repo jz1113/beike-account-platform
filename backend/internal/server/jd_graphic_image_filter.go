@@ -56,6 +56,7 @@ type jdFilterJobFailure struct {
 
 type jdFilterJobStatus struct {
 	JobID                string               `json:"jobId"`
+	OrgID                int64                `json:"orgId,omitempty"`
 	Running              bool                 `json:"running"`
 	ScopeLabel           string               `json:"scopeLabel"`
 	Mode                 string               `json:"mode"` // ai | rule
@@ -144,6 +145,17 @@ func (st *jdFilterJobState) snapshot() jdFilterJobStatus {
 	cp.CurrentSkus = append([]string(nil), st.status.CurrentSkus...)
 	cp.Failures = append([]jdFilterJobFailure(nil), st.status.Failures...)
 	return cp
+}
+
+// filterJdFilterJobSnapshotForOrg 按租户归属过滤批量筛图任务快照，防止供应商读取他机构 SKU、模型或报错日志。
+func filterJdFilterJobSnapshotForOrg(snap jdFilterJobStatus, orgID int64, isSupplier bool) jdFilterJobStatus {
+	if !isSupplier || jdBatchJobOwnedByOrg(snap.OrgID, orgID, isSupplier) {
+		return snap
+	}
+	return jdFilterJobStatus{
+		CurrentSkus: make([]string, 0),
+		Failures:    make([]jdFilterJobFailure, 0),
+	}
 }
 
 // computeImageDHash64 计算 9×8 灰度差异感知哈希（64-bit dHash），用于识别同图异 URL 或轻微裁剪压缩的重复商品图。
@@ -1780,32 +1792,42 @@ func (s *Server) updateJdSkuImageFilterByBiz(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handleGetJdFilterJob(w http.ResponseWriter, r *http.Request) {
-	writeOK(w, s.getJdFilterJobStateForBiz("graphic").snapshot())
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
+	writeOK(w, filterJdFilterJobSnapshotForOrg(s.getJdFilterJobStateForBiz("graphic").snapshot(), orgID, isSupplier))
 }
 
 func (s *Server) handleGetJdVideoFilterJob(w http.ResponseWriter, r *http.Request) {
-	writeOK(w, s.getJdFilterJobStateForBiz("video").snapshot())
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
+	writeOK(w, filterJdFilterJobSnapshotForOrg(s.getJdFilterJobStateForBiz("video").snapshot(), orgID, isSupplier))
 }
 
 func (s *Server) handleStopJdFilterJob(w http.ResponseWriter, r *http.Request) {
-	s.stopJdFilterJobByBiz(w, "graphic")
+	s.stopJdFilterJobByBiz(w, r, "graphic")
 }
 
 func (s *Server) handleStopJdVideoFilterJob(w http.ResponseWriter, r *http.Request) {
-	s.stopJdFilterJobByBiz(w, "video")
+	s.stopJdFilterJobByBiz(w, r, "video")
 }
 
-func (s *Server) stopJdFilterJobByBiz(w http.ResponseWriter, bizType string) {
+func (s *Server) stopJdFilterJobByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
 	st := s.getJdFilterJobStateForBiz(bizType)
 	st.mu.Lock()
-	if st.status.Running && st.cancel != nil {
-		if st.status.StopReason == "" {
-			st.status.StopReason = "操作员手动停止批量筛图"
+	if st.status.Running {
+		if !jdBatchJobOwnedByOrg(st.status.OrgID, orgID, isSupplier) {
+			st.mu.Unlock()
+			writeErr(w, http.StatusForbidden, "无权停止其他机构的批量筛图任务")
+			return
 		}
-		st.cancel()
+		if st.cancel != nil {
+			if st.status.StopReason == "" {
+				st.status.StopReason = "操作员手动停止批量筛图"
+			}
+			st.cancel()
+		}
 	}
 	st.mu.Unlock()
-	writeOK(w, st.snapshot())
+	writeOK(w, filterJdFilterJobSnapshotForOrg(st.snapshot(), orgID, isSupplier))
 }
 
 func (s *Server) handleStartJdFilterJob(w http.ResponseWriter, r *http.Request) {
@@ -1826,7 +1848,7 @@ func (s *Server) startJdFilterJobByBiz(w http.ResponseWriter, r *http.Request, b
 	}
 	var req jdFilterJobStartReq
 	_ = decodeJSON(r, &req)
-	uid, orgID, orgName, actorName, _ := s.actorOrgScope(r)
+	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
 
 	onlyUnfiltered := true
 	if req.OnlyUnfiltered != nil {
@@ -1880,6 +1902,9 @@ func (s *Server) startJdFilterJobByBiz(w http.ResponseWriter, r *http.Request, b
 			if !idSet[it.ID] {
 				continue
 			}
+			if isSupplier && (orgID <= 0 || it.OrgID != orgID) {
+				continue
+			}
 			if !hasValidJdSkuImages(it) {
 				continue
 			}
@@ -1907,6 +1932,9 @@ func (s *Server) startJdFilterJobByBiz(w http.ResponseWriter, r *http.Request, b
 			return
 		}
 		for _, it := range list {
+			if isSupplier && (orgID <= 0 || it.OrgID != orgID) {
+				continue
+			}
 			if !hasValidJdSkuImages(it) {
 				continue
 			}
@@ -1940,6 +1968,10 @@ func (s *Server) startJdFilterJobByBiz(w http.ResponseWriter, r *http.Request, b
 	if st.status.Running {
 		snap := st.status
 		st.mu.Unlock()
+		if !jdBatchJobOwnedByOrg(snap.OrgID, orgID, isSupplier) {
+			writeErr(w, http.StatusConflict, "当前系统已有其他批量筛图任务正在运行，请稍后再试")
+			return
+		}
 		writeErr(w, http.StatusConflict, fmt.Sprintf("已有批量筛图任务正在运行（%s：%d/%d）", snap.ScopeLabel, snap.Done, snap.Total))
 		return
 	}
@@ -1965,6 +1997,7 @@ func (s *Server) startJdFilterJobByBiz(w http.ResponseWriter, r *http.Request, b
 	st.activeSkus = make(map[string]bool)
 	st.status = jdFilterJobStatus{
 		JobID:                fmt.Sprintf("jdflt-%d", time.Now().UnixMilli()),
+		OrgID:                orgID,
 		Running:              true,
 		ScopeLabel:           scopeLabel,
 		Mode:                 mode,
