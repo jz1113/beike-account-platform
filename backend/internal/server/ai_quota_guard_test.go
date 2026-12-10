@@ -1760,8 +1760,9 @@ func TestCodeReviewHardeningChecks(t *testing.T) {
 		if rErr2 != nil || status2 != http.StatusOK {
 			t.Fatalf("命中在线自建站期望成功返回，实际 status=%d err=%v", status2, rErr2)
 		}
-		if !route.strictSelfHost || route.targetSiteID != selfSiteID {
-			t.Fatalf("期望无条件覆写 targetSiteID=%d 且 strictSelfHost=true，实际 targetSiteID=%d strict=%v", selfSiteID, route.targetSiteID, route.strictSelfHost)
+		if !route.strictSelfHost || !route.quotaForcedSelfHost || route.targetSiteID != selfSiteID {
+			t.Fatalf("期望无条件覆写 targetSiteID=%d 且 strictSelfHost=true、quotaForcedSelfHost=true，实际 targetSiteID=%d strict=%v quotaForced=%v",
+				selfSiteID, route.targetSiteID, route.strictSelfHost, route.quotaForcedSelfHost)
 		}
 	})
 
@@ -1930,4 +1931,222 @@ func TestCodeReviewHardeningChecks(t *testing.T) {
 			t.Fatal("0 额度供应商采集不应绕过额度门禁入队自动流水线")
 		}
 	})
+}
+
+func TestGeneratePostStrictSelfHostDistinguishesExplicitFlagFromZeroQuota(t *testing.T) {
+	srv, st, jwtSecret := setupTestServer(t)
+	handler := srv.Handler()
+	srv.SetYuntuHook(&mockQuotaSummaryHook{used: 0, reserved: 0, ok: true})
+
+	var gridBuf bytes.Buffer
+	gridImg := image.NewRGBA(image.Rect(0, 0, 120, 160))
+	for y := 0; y < 160; y++ {
+		for x := 0; x < 120; x++ {
+			gridImg.SetRGBA(x, y, color.RGBA{R: 150, G: 175, B: 205, A: 255})
+		}
+	}
+	_ = jpeg.Encode(&gridBuf, gridImg, &jpeg.Options{Quality: 90})
+	imgBytes := gridBuf.Bytes()
+	b64Img := base64.StdEncoding.EncodeToString(imgBytes)
+	mvURI := "data:image/jpeg;base64," + b64Img
+
+	var paidChatHits, selfImgHits atomic.Int32
+	mockCopyDrafts := []string{
+		`{"title":"早晚通勤常穿，这件灰蓝夹克真省心","body_text":"　　早上出门赶地铁遇到起风降温，随手抓起这件灰蓝色立领外套配深色长裤就很利落。\n　　高领拉起来挡风不勒脖子，两侧口袋拉链顺滑不卡顿，哑光面料日常穿也不容易显皱。\n　　连续穿了一周上下班都很顺眼，算是衣柜里留用率很高的一件通勤外套。","overlay_headline":"灰蓝通勤夹克","overlay_tags":["通勤穿搭"]}`,
+		`{"title":"周末城郊徒步穿它挡风又不闷汗","body_text":"　　周六去郊外公园走步道遇到阵风，这件灰蓝防风夹克穿在身上轻便顺滑，走快了也不会觉得闷热。\n　　袖口收边利落不灌风，手机和门禁卡放进拉链袋里很稳当，微凉天气单穿叠穿都合身。\n　　回来简单抖一抖表面灰尘就干净了，日常换季穿确实很省事。","overlay_headline":"城郊防风实测","overlay_tags":["周末出游"]}`,
+		`{"title":"微凉阴天出差带这件外套够利落","body_text":"　　临时跨城出差早晚温差大，把这件灰蓝立领外套叠进登机包几乎不占地方，拿出来抖开挺括有型。\n　　赶高铁和小雨天行走时外层挡风够用，内搭卫衣或针织衫都不会显得臃肿，整体版型简洁大方。\n　　从候车室到街头步行穿了一整天都自在，是换季出行的实用常备款。","overlay_headline":"出差轻量外套","overlay_tags":["轻装出行"]}`,
+	}
+	paidChatGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := paidChatHits.Add(1)
+		draftJSON := mockCopyDrafts[(int(n)-1)%len(mockCopyDrafts)]
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{
+					"content": draftJSON,
+				},
+			}},
+		})
+	}))
+	defer paidChatGW.Close()
+
+	selfHostGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"status":"ok","model":"minimax-h3-image"}`))
+		case "/v1/images/generations":
+			selfImgHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"b64_json": b64Img}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer selfHostGW.Close()
+
+	if _, err := st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "商业文案站",
+		BaseURL:         paidChatGW.URL,
+		APIKey:          "sk-paid-copy",
+		ProtocolMode:    "openai_relay",
+		Region:          "relay",
+		SupportedModels: []string{"glm-5.3-flash", "claude-fable-5-2", "gemini-4-neon"},
+		AllowAnyModel:   true,
+		Priority:        100,
+		Enabled:         true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "自建免费生图站",
+		BaseURL:         selfHostGW.URL,
+		APIKey:          "none",
+		ProtocolMode:    "minimax_h3",
+		Region:          "cn",
+		SupportedModels: []string{"minimax-h3-image"},
+		Priority:        150,
+		Enabled:         true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	skuID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		BizType:       "graphic",
+		SkuID:         "10088997766",
+		SkuName:       "灰蓝防风通勤夹克",
+		CatL1:         "运动户外",
+		CatL2:         "户外服饰",
+		CatL3:         "冲锋衣裤",
+		MaxCount:      5,
+		AssignDate:    "2026-12-10",
+		CollectStatus: "manual",
+		CoverURL:      mvURI,
+		MainImages:    []string{mvURI},
+		OrgID:         1,
+		OrgName:       "平台内部",
+		Multiview: &model.JdSkuMultiview{
+			Status:        "ready",
+			LabelMode:     "none",
+			HasSide:       true,
+			HasBack:       false,
+			VerifiedViews: []string{"front", "side"},
+			Summary:       "灰蓝防风立领夹克",
+			URL:           mvURI,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 有额度用户显式携带 strictSelfHost=true 应正常完成自建生图 + 商业文案成篇（200）
+	richUser := mustCreateTestUser(t, st, model.User{
+		Username:         "explicit_selfhost_rich",
+		Nickname:         "有额度自建用户",
+		Role:             "biz_uploader",
+		DeptCode:         "jd",
+		BizLine:          "jd_graphic",
+		AllowedProjects:  []string{"jd_graphic"},
+		OrgID:            1,
+		OrgName:          "平台内部",
+		HasExplicitYuntu: true,
+		YuntuEnabled:     true,
+		AiQuotaMicros:    50_000_000,
+		Status:           1,
+	}, "Pass1234!")
+	richTok := mustSignToken(t, jwtSecret, richUser)
+
+	recRich := doJSONRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/generate-post", skuID), richTok, map[string]any{
+		"slotIndex":       1,
+		"mode":            "grid",
+		"useVisualAssets": false,
+		"strictSelfHost":  true,
+	})
+	if recRich.Code != http.StatusOK {
+		t.Fatalf("有额度用户显式 strictSelfHost=true 成篇应返回 200，实际=%d body=%s", recRich.Code, recRich.Body.String())
+	}
+	if selfImgHits.Load() == 0 || paidChatHits.Load() == 0 {
+		t.Fatalf("有额度用户显式 strictSelfHost=true 应走自建生图并正常调用商业文案，selfImgHits=%d paidChatHits=%d", selfImgHits.Load(), paidChatHits.Load())
+	}
+
+	// 2. 无限额度用户（AiQuotaMicros < 0）显式携带 strictSelfHost=true 同样应正常返回 200
+	unlimUser := mustCreateTestUser(t, st, model.User{
+		Username:        "explicit_selfhost_admin",
+		Nickname:        "无限额度超管",
+		Role:            "admin",
+		DeptCode:        "admin",
+		BizLine:         "jd_graphic",
+		AllowedProjects: []string{"jd_graphic"},
+		OrgID:           1,
+		OrgName:         "平台内部",
+		Status:          1,
+	}, "Pass1234!")
+	unlimCopy := *unlimUser
+	unlimCopy.AiQuotaMicros = -1
+	recUnlim, _ := callAs(t, srv.handleGenerateJdSkuPost, &unlimCopy, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/generate-post", skuID), map[string]any{
+		"slotIndex":       2,
+		"mode":            "grid",
+		"useVisualAssets": false,
+		"strictSelfHost":  true,
+	}, map[string]string{"id": fmt.Sprintf("%d", skuID)})
+	if recUnlim.Code != http.StatusOK {
+		t.Fatalf("无限额度用户显式 strictSelfHost=true 成篇应返回 200，实际=%d body=%s", recUnlim.Code, recUnlim.Body.String())
+	}
+
+	// 2b. CLI / 无 yuntuHook 模式下显式 strictSelfHost=true 同样应正常返回 200
+	srv.SetYuntuHook(nil)
+	skuObj, _ := st.GetJdSkuPoolItem(skuID)
+	_, cliStatus, cliErr := srv.GenerateOneJdSkuPost(context.Background(), *skuObj, JdAutoGeneratePostReq{
+		SlotIndex:       3,
+		Mode:            "grid",
+		UseVisualAssets: func() *bool { b := false; return &b }(),
+		StrictSelfHost:  true,
+	}, 0, 1, "平台内部", "cli-runner", "127.0.0.1", false)
+	if cliErr != nil || cliStatus != http.StatusOK {
+		t.Fatalf("CLI/无 yuntuHook 模式显式 strictSelfHost=true 成篇应返回 200，实际 status=%d err=%v", cliStatus, cliErr)
+	}
+	srv.SetYuntuHook(&mockQuotaSummaryHook{used: 0, reserved: 0, ok: true})
+
+	// 3. 0 额度用户无论携带或不携带 strictSelfHost=true，仍严格拦截商业 VLM/文案返回 402 且 0 次新增商业对话调用
+	zeroUser := mustCreateTestUser(t, st, model.User{
+		Username:         "explicit_selfhost_zero",
+		Nickname:         "零额度成篇拦截",
+		Role:             "biz_uploader",
+		DeptCode:         "jd",
+		BizLine:          "jd_graphic",
+		AllowedProjects:  []string{"jd_graphic"},
+		OrgID:            1,
+		OrgName:          "平台内部",
+		HasExplicitYuntu: true,
+		YuntuEnabled:     true,
+		AiQuotaMicros:    0,
+		Status:           1,
+	}, "Pass1234!")
+	_ = st.UpdateUserYuntuQuota(zeroUser.ID, true, 0)
+	zeroTok := mustSignToken(t, jwtSecret, zeroUser)
+
+	beforePaid := paidChatHits.Load()
+	recZeroExplicit := doJSONRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/generate-post", skuID), zeroTok, map[string]any{
+		"slotIndex":       4,
+		"mode":            "grid",
+		"useVisualAssets": false,
+		"strictSelfHost":  true,
+	})
+	if recZeroExplicit.Code != http.StatusPaymentRequired {
+		t.Fatalf("0 额度用户携带 strictSelfHost=true 应在商业文案阶段返回 402，实际=%d body=%s", recZeroExplicit.Code, recZeroExplicit.Body.String())
+	}
+
+	recZeroImplicit := doJSONRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/generate-post", skuID), zeroTok, map[string]any{
+		"slotIndex":       5,
+		"mode":            "grid",
+		"useVisualAssets": false,
+		"imageModel":      "minimax-h3-image",
+	})
+	if recZeroImplicit.Code != http.StatusPaymentRequired {
+		t.Fatalf("0 额度用户不带 strictSelfHost 但命中自建生图应在商业文案阶段返回 402，实际=%d body=%s", recZeroImplicit.Code, recZeroImplicit.Body.String())
+	}
+	if paidChatHits.Load() != beforePaid {
+		t.Fatalf("0 额度用户调用成篇期间商业文案站不得收到新增调用，before=%d after=%d", beforePaid, paidChatHits.Load())
+	}
 }

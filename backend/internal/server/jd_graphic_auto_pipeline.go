@@ -53,11 +53,12 @@ type jdOwnerSubjectCtxKey struct{}
 type jdPostResolvedRouteCtxKey struct{}
 
 type jdPostImageRoute struct {
-	imageModel        string
-	targetSiteID      int64
-	minGenArea        *int
-	strictSelfHost    bool
-	baseExcludedSites []int64
+	imageModel          string
+	targetSiteID        int64
+	minGenArea          *int
+	strictSelfHost      bool // 生图阶段锁定自建站点（包含用户显式 req.StrictSelfHost 或 0 额度强切）
+	quotaForcedSelfHost bool // 仅因 0 额度触发配额门禁强切自建时为 true，用于阻断下游商业 VLM/文案穿透
+	baseExcludedSites   []int64
 }
 
 func withJdOwnerSubject(ctx context.Context, ownerSubject string) context.Context {
@@ -172,9 +173,10 @@ func (s *Server) prepareJdPostImageRouteAndQuota(
 			return jdPostImageRoute{}, noop, qCode, quotaErrorForCode(qCode, qMsg)
 		}
 		if forcedSiteID > 0 {
-			// 0 额度用户仅放行实时连通的自建站点，强制覆写目标站点并封堵后续重试回退至付费站点的穿透扣费路径
+			// 0 额度用户仅放行实时连通的自建站点，强制覆写目标站点并封堵后续重试与下游商业 VLM/文案的穿透扣费路径
 			route.targetSiteID = forcedSiteID
 			route.strictSelfHost = true
+			route.quotaForcedSelfHost = true
 			route.baseExcludedSites = s.nonSelfHostSiteIDs()
 		}
 		return route, releaseQuota, http.StatusOK, nil
@@ -383,7 +385,7 @@ func (s *Server) handleGenerateJdSkuPost(w http.ResponseWriter, r *http.Request)
 		}
 		defer releaseQuota()
 		ctx = withJdQuotaAlreadyReserved(ctx)
-		if route.strictSelfHost && route.targetSiteID > 0 {
+		if route.quotaForcedSelfHost && route.targetSiteID > 0 {
 			ctx = withJdStrictSelfHostRoute(ctx, route.targetSiteID, route.baseExcludedSites)
 		}
 		ctx = withJdPostResolvedRoute(ctx, route)
@@ -431,7 +433,7 @@ func (s *Server) GenerateOneJdSkuPost(
 		}
 		defer releaseQuota()
 		ctx = withJdQuotaAlreadyReserved(ctx)
-		if route.strictSelfHost && route.targetSiteID > 0 {
+		if route.quotaForcedSelfHost && route.targetSiteID > 0 {
 			ctx = withJdStrictSelfHostRoute(ctx, route.targetSiteID, route.baseExcludedSites)
 		}
 	}
