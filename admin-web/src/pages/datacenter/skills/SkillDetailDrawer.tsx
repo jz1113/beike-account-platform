@@ -25,7 +25,7 @@ import {
   downloadTextAsFile,
 } from '@/components/MarkdownDocViewer';
 import { aiCenterApi } from '@/services/manage/aiCenter';
-import { buildAuthedDownloadUrl } from '@/services/manage/transport';
+import { openAuthedUrlWithTicket } from '@/services/manage/transport';
 import type { CenterMaterial, CenterSkill } from '@/services/manage/types';
 import { AiScopeTagGroup } from '../components/useAiCenterScope';
 import {
@@ -297,12 +297,8 @@ export const SkillDetailDrawer: React.FC<SkillDetailDrawerProps> = ({
               type="primary"
               icon={<DownloadOutlined />}
               onClick={() =>
-                window.open(
-                  buildAuthedDownloadUrl(
-                    `/api/datacenter/skills/${skill.id}/download`,
-                  ),
-                  '_blank',
-                  'noopener,noreferrer',
+                void openAuthedUrlWithTicket(
+                  `/api/datacenter/skills/${skill.id}/download`,
                 )
               }
             >

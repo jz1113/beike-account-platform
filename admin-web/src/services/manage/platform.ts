@@ -86,7 +86,7 @@ export const platformApi = {
   listTechKeys: () => unwrap(request<ApiRes<TechApiKey[]>>('/api/tech/keys')),
   saveTechKey: (payload: Partial<TechApiKey>) =>
     unwrap(
-      request<ApiRes<null>>(
+      request<ApiRes<TechApiKey>>(
         payload.id ? `/api/tech/keys/${payload.id}` : '/api/tech/keys',
         { method: payload.id ? 'PUT' : 'POST', data: payload },
       ),

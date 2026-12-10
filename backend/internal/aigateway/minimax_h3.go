@@ -1218,7 +1218,11 @@ func loadH3RefImageBytes(ctx context.Context, dataDir, ref string) ([]byte, stri
 		return raw, mime, nil
 	}
 	if strings.HasPrefix(s, "/api/open/v1/files/") && dataDir != "" {
-		name := filepath.Base(strings.TrimPrefix(s, "/api/open/v1/files/"))
+		rel := strings.TrimPrefix(s, "/api/open/v1/files/")
+		if idx := strings.IndexByte(rel, '?'); idx >= 0 {
+			rel = rel[:idx]
+		}
+		name := filepath.Base(strings.TrimSpace(rel))
 		raw, err := os.ReadFile(filepath.Join(dataDir, "ai-outputs", name))
 		if err != nil {
 			return nil, "", fmt.Errorf("读取站内生成图片失败: %w", err)

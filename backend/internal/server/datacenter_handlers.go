@@ -1486,6 +1486,11 @@ func (s *Server) handleListTechKeys(w http.ResponseWriter, _ *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "查询 API 密钥列表失败")
 		return
 	}
+	for i := range list {
+		rawSecret := strings.TrimSpace(list[i].AppSecret)
+		list[i].HasSecret = rawSecret != ""
+		list[i].AppSecret = store.MaskTechApiSecret(rawSecret)
+	}
 	writeOK(w, list)
 }
 
@@ -1498,16 +1503,24 @@ func (s *Server) handleSaveTechKey(w http.ResponseWriter, r *http.Request) {
 	if idStr := r.PathValue("id"); idStr != "" {
 		k.ID, _ = strconv.ParseInt(idStr, 10, 64)
 	}
-	if err := s.store.SaveTechApiKey(k); err != nil {
+	isCreate := k.ID == 0
+	secretRotated := !store.IsMaskedOrEmptyTechSecret(k.AppSecret)
+	saved, err := s.store.SaveTechApiKeyReturning(k)
+	if err != nil {
 		writeErr(w, http.StatusBadRequest, "保存密钥失败: "+err.Error())
 		return
 	}
-	act := "新增平台接口凭证：" + k.Name
-	if k.ID > 0 {
-		act = "更新平台接口凭证：" + k.Name
+	act := "新增平台接口凭证：" + saved.Name
+	if !isCreate {
+		act = "更新平台接口凭证：" + saved.Name
 	}
-	s.store.RecordBizLog("platform_api", 1, "平台管理部", 0, s.actorNameForLog(r), "config", act, k.Channel+" · "+k.Endpoint)
-	writeOK(w, nil)
+	s.store.RecordBizLog("platform_api", 1, "平台管理部", 0, s.actorNameForLog(r), "config", act, saved.Channel+" · "+saved.Endpoint)
+	w.Header().Set("Cache-Control", "no-store")
+	// 仅在新建或显式轮换新明文密钥时单次返回明文；未改密钥的更新响应继续返回脱敏掩码，防止回泄历史明文
+	if !isCreate && !secretRotated {
+		saved.AppSecret = store.MaskTechApiSecret(saved.AppSecret)
+	}
+	writeOK(w, saved)
 }
 
 func (s *Server) handleDeleteTechKey(w http.ResponseWriter, r *http.Request) {

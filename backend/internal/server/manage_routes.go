@@ -38,6 +38,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/auth/profile", s.requireAuth(s.handleGetMe))
 	mux.HandleFunc("GET /api/auth/sso-status", s.handleGetSSOStatus)
 	mux.HandleFunc("POST /api/auth/sso-ticket", s.requireAuth(s.handleCreateSSOTicket))
+	mux.HandleFunc("POST /api/auth/download-ticket", s.requireAuth(s.handleCreateDownloadTicket))
 	mux.HandleFunc("PUT /api/auth/profile", s.requireAuth(s.handleUpdateProfile))
 	mux.HandleFunc("PUT /api/auth/password", s.requireAuth(s.handleChangePassword))
 

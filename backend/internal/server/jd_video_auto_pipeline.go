@@ -942,7 +942,10 @@ func (s *Server) downloadVideoToPath(ctx context.Context, rawURL, dstPath string
 	}
 	if strings.HasPrefix(rawURL, "/api/open/v1/files/") {
 		rel := strings.TrimPrefix(rawURL, "/api/open/v1/files/")
-		safeName := filepath.Base(rel)
+		if qIdx := strings.IndexByte(rel, '?'); qIdx >= 0 {
+			rel = rel[:qIdx]
+		}
+		safeName := filepath.Base(strings.TrimSpace(rel))
 		b, err := os.ReadFile(filepath.Join(s.store.DataDir(), "ai-outputs", safeName))
 		if err != nil {
 			return err

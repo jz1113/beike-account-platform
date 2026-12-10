@@ -467,7 +467,7 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, aiInvokeErrorStatus(err), err.Error())
 			return
 		}
-		writeOK(w, task)
+		writeOK(w, s.signAiTaskForResponse(task))
 	case "video":
 		modelID := strings.TrimSpace(req.Model)
 		resolution := strings.TrimSpace(req.Resolution)
@@ -520,7 +520,7 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, aiInvokeErrorStatus(err), err.Error())
 			return
 		}
-		writeOK(w, task)
+		writeOK(w, s.signAiTaskForResponse(task))
 	default:
 		writeErr(w, http.StatusBadRequest, "不支持的模态类型，请传入 multimodal / image / video")
 	}
@@ -533,6 +533,11 @@ func (s *Server) handleListAiTasks(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "查询异步任务列表失败")
 		return
+	}
+	for i := range tasks {
+		if signed := s.signAiTaskForResponse(&tasks[i]); signed != nil {
+			tasks[i] = *signed
+		}
 	}
 	writeOK(w, tasks)
 }
@@ -550,7 +555,7 @@ func (s *Server) handleGetAiTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeOK(w, task)
+	writeOK(w, s.signAiTaskForResponse(task))
 }
 
 func (s *Server) handleGenerateOpenApiToken(w http.ResponseWriter, r *http.Request) {
@@ -598,6 +603,7 @@ func (s *Server) handleGenerateOpenApiToken(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusInternalServerError, "签发 OpenAPI 令牌失败")
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeOK(w, map[string]any{"appKey": appKey, "appSecret": secret, "name": name})
 }
 

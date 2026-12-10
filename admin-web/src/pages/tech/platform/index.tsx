@@ -3,8 +3,6 @@ import {
   BellOutlined,
   BugOutlined,
   CopyOutlined,
-  EyeInvisibleOutlined,
-  EyeOutlined,
   FileTextOutlined,
   LinkOutlined,
   PlusOutlined,
@@ -21,6 +19,7 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { history, useSearchParams } from '@umijs/max';
 import {
+  Alert,
   App,
   Button,
   Card,
@@ -28,6 +27,7 @@ import {
   ConfigProvider,
   Empty,
   Flex,
+  Modal,
   Popconfirm,
   Row,
   Select,
@@ -89,12 +89,6 @@ function isValidPlatformBiz(raw: string | null): raw is PlatformPullBizKey {
   return Boolean(raw && PLATFORM_BIZ_ORDER.includes(raw as PlatformPullBizKey));
 }
 
-function maskSecret(s: string): string {
-  if (!s) return '-';
-  if (s.length <= 8) return '••••••••';
-  return `${s.slice(0, 4)}••••••••••••${s.slice(-4)}`;
-}
-
 function getBrandKey(
   pk: string,
 ): 'quark' | 'meituan_novel' | 'jd_graphic' | 'jd_video' {
@@ -144,7 +138,12 @@ const TechPlatformPage: React.FC = () => {
   >('all');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<TechApiKey | null>(null);
-  const [revealedIds, setRevealedIds] = useState<Record<number, boolean>>({});
+  const [createdSecretInfo, setCreatedSecretInfo] = useState<{
+    name: string;
+    appKey: string;
+    appSecret: string;
+    isRotation: boolean;
+  } | null>(null);
 
   const currentMeta = PLATFORM_BIZ_META[currentBiz];
 
@@ -315,10 +314,6 @@ const TechPlatformPage: React.FC = () => {
     ]);
   };
 
-  const toggleReveal = (id: number) => {
-    setRevealedIds((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
   const registryColumns: ColumnsType<TechApiKey> = [
     {
       title: '所属业务平台',
@@ -371,30 +366,15 @@ const TechPlatformPage: React.FC = () => {
     {
       title: '接口密钥 / AppSecret',
       dataIndex: 'appSecret',
-      width: 235,
-      render: (_, r) => {
-        const shown = Boolean(revealedIds[r.id]);
-        return (
-          <Space size={6}>
-            <Text code>{shown ? r.appSecret : maskSecret(r.appSecret)}</Text>
-            <a onClick={() => toggleReveal(r.id)}>
-              {shown ? <EyeInvisibleOutlined /> : <EyeOutlined />}
-            </a>
-            <a
-              onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(r.appSecret);
-                  message.success('密钥已复制到剪贴板');
-                } catch {
-                  message.warning('剪贴板受限，请手动选择复制');
-                }
-              }}
-            >
-              <CopyOutlined />
-            </a>
-          </Space>
-        );
-      },
+      width: 220,
+      render: (_, r) =>
+        r.appSecret ? (
+          <Text code>{r.appSecret}</Text>
+        ) : r.hasSecret ? (
+          <Text type="secondary">已配置（已脱敏）</Text>
+        ) : (
+          '-'
+        ),
     },
     {
       title: '启用',
@@ -406,7 +386,11 @@ const TechPlatformPage: React.FC = () => {
           checkedChildren="启用"
           unCheckedChildren="停用"
           onChange={async (checked) => {
-            await platformApi.saveTechKey({ ...r, enabled: checked });
+            await platformApi.saveTechKey({
+              ...r,
+              appSecret: '',
+              enabled: checked,
+            });
             message.success(checked ? '接口已启用' : '接口已停用');
             await refreshAllConfigs();
           }}
@@ -720,22 +704,38 @@ const TechPlatformPage: React.FC = () => {
           width={600}
           modalProps={{ centered: true, destroyOnHidden: true }}
           initialValues={
-            editing || {
-              direction: 'outbound',
-              channel: currentMeta.channelName,
-              enabled: true,
-            }
+            editing
+              ? { ...editing, appSecret: '' }
+              : {
+                  direction: 'outbound',
+                  channel: currentMeta.channelName,
+                  enabled: true,
+                }
           }
           onFinish={async (values) => {
-            await platformApi.saveTechKey({
+            const trimmedSecret = (values.appSecret ?? '').trim();
+            const saved = await platformApi.saveTechKey({
               ...editing,
               ...values,
+              appSecret: trimmedSecret,
               scopeType: editing?.scopeType || 'project',
               projectKeys: editing?.projectKeys || [],
               extraConfig: editing?.extraConfig || '',
             });
             message.success('平台接口配置已保存');
             await refreshAllConfigs();
+            if (
+              saved?.appSecret &&
+              !saved.appSecret.includes('••••') &&
+              (!editing || trimmedSecret !== '')
+            ) {
+              setCreatedSecretInfo({
+                name: saved.name || values.name || '接口凭证',
+                appKey: saved.appKey || values.appKey || '',
+                appSecret: saved.appSecret,
+                isRotation: Boolean(editing),
+              });
+            }
             return true;
           }}
         >
@@ -788,7 +788,19 @@ const TechPlatformPage: React.FC = () => {
               <ProFormText.Password
                 name="appSecret"
                 label="接口密钥 / AppSecret"
-                rules={[{ required: true, message: '请输入 AppSecret' }]}
+                placeholder={
+                  editing ? '留空则保持原密钥不变' : '请输入 AppSecret'
+                }
+                extra={
+                  editing?.hasSecret
+                    ? '已配置密钥；留空不修改原密钥，输入新值将覆盖保存'
+                    : undefined
+                }
+                rules={
+                  editing
+                    ? []
+                    : [{ required: true, message: '请输入 AppSecret' }]
+                }
               />
             </Col>
             <Col span={4}>
@@ -797,6 +809,76 @@ const TechPlatformPage: React.FC = () => {
           </Row>
           <ProFormText name="remark" label="备注说明" />
         </ModalForm>
+
+        <Modal
+          title={
+            createdSecretInfo?.isRotation
+              ? '接口密钥已更新（仅本次展示明文）'
+              : '接口凭证创建成功（仅本次展示明文）'
+          }
+          open={Boolean(createdSecretInfo)}
+          centered
+          destroyOnHidden
+          mask={{ closable: false }}
+          onCancel={() => setCreatedSecretInfo(null)}
+          footer={[
+            <Button
+              key="copy"
+              type="primary"
+              icon={<CopyOutlined />}
+              onClick={async () => {
+                if (!createdSecretInfo?.appSecret) return;
+                try {
+                  await navigator.clipboard.writeText(
+                    createdSecretInfo.appSecret,
+                  );
+                  message.success('明文密钥已复制到剪贴板');
+                } catch {
+                  message.warning('剪贴板受限，请手动选择复制');
+                }
+              }}
+            >
+              复制明文密钥
+            </Button>,
+            <Button key="close" onClick={() => setCreatedSecretInfo(null)}>
+              我已保存并关闭
+            </Button>,
+          ]}
+        >
+          {createdSecretInfo && (
+            <Flex vertical gap={12}>
+              <Alert
+                type="warning"
+                showIcon
+                title="出于安全合规要求，列表页仅展示脱敏掩码。关闭此弹窗后系统不再回显该明文密钥，请立即复制并妥善保管。"
+              />
+              <div>
+                <Text type="secondary">接口名称：</Text>
+                <Text strong>{createdSecretInfo.name}</Text>
+              </div>
+              {createdSecretInfo.appKey && (
+                <div>
+                  <Text type="secondary">AppKey：</Text>
+                  <Text code copyable={{ text: createdSecretInfo.appKey }}>
+                    {createdSecretInfo.appKey}
+                  </Text>
+                </div>
+              )}
+              <div>
+                <Text type="secondary">AppSecret（完整明文）：</Text>
+                <div style={{ marginTop: 6 }}>
+                  <Text
+                    code
+                    copyable={{ text: createdSecretInfo.appSecret }}
+                    style={{ wordBreak: 'break-all' }}
+                  >
+                    {createdSecretInfo.appSecret}
+                  </Text>
+                </div>
+              </div>
+            </Flex>
+          )}
+        </Modal>
       </PageContainer>
     </ConfigProvider>
   );

@@ -1332,6 +1332,7 @@ type TechApiKey struct {
 	Endpoint    string   `json:"endpoint"`
 	AppKey      string   `json:"appKey"`
 	AppSecret   string   `json:"appSecret"`
+	HasSecret   bool     `json:"hasSecret"`
 	ExtraConfig string   `json:"extraConfig"`
 	Enabled     bool     `json:"enabled"`
 	Remark      string   `json:"remark"`

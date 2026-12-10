@@ -217,6 +217,92 @@ export async function downloadWithAuth(path: string, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function isSameOriginApiPath(path: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const url = new URL(path, window.location.href);
+    return (
+      url.origin === window.location.origin && url.pathname.startsWith('/api/')
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** 向后端申请 60 秒单次有效的文件下载/预览票据，避免将长效 JWT 拼接进 URL 查询参数 */
+export async function requestDownloadTicket(): Promise<string> {
+  let res: Response;
+  try {
+    res = await fetch('/api/auth/download-ticket', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: authHeaders(),
+    });
+  } catch {
+    const msg = '网络请求异常，获取下载票据失败';
+    showFetchErrorOnce(msg);
+    throw new Error(msg);
+  }
+  if (!res.ok) {
+    return parseFetchError(res, '获取下载票据失败');
+  }
+  const rawText = await res.text().catch(() => '');
+  let json: ApiRes<{ ticket?: string; expiresInSec?: number }>;
+  try {
+    json = JSON.parse(rawText) as ApiRes<{
+      ticket?: string;
+      expiresInSec?: number;
+    }>;
+  } catch {
+    const msg = '服务端返回票据格式异常，请稍后重试';
+    showFetchErrorOnce(msg);
+    throw new Error(msg);
+  }
+  const ticket = json.data?.ticket?.trim() || '';
+  if (!json.success || !ticket) {
+    const msg = json.errorMessage || json.msg || '获取下载票据失败';
+    showFetchErrorOnce(msg);
+    throw new Error(msg);
+  }
+  return ticket;
+}
+
+/** 仅为同源 /api/* 路径附加短时单次 ?ticket=，并清理可能残留的长效 ?token= */
+export function buildTicketedDownloadUrl(path: string, ticket: string): string {
+  const safeTicket = ticket.trim();
+  if (!safeTicket || typeof window === 'undefined') return path;
+  try {
+    const url = new URL(path, window.location.href);
+    if (
+      url.origin !== window.location.origin ||
+      !url.pathname.startsWith('/api/')
+    ) {
+      return path;
+    }
+    url.searchParams.delete('token');
+    url.searchParams.set('ticket', safeTicket);
+    return url.href;
+  } catch {
+    return path;
+  }
+}
+
+/** 新窗口打开受保护的导出/下载/预览接口时，优先换取短时单次 ?ticket= 替代长效 ?token= */
+export async function openAuthedUrlWithTicket(
+  path: string,
+  target = '_blank',
+): Promise<string> {
+  if (typeof window === 'undefined') return path;
+  if (!isSameOriginApiPath(path)) {
+    window.open(path, target, 'noopener,noreferrer');
+    return path;
+  }
+  const ticket = await requestDownloadTicket();
+  const ticketedUrl = buildTicketedDownloadUrl(path, ticket);
+  window.open(ticketedUrl, target, 'noopener,noreferrer');
+  return ticketedUrl;
+}
+
 export function buildAuthedDownloadUrl(path: string): string {
   const token = getAuthToken();
   if (!token || typeof window === 'undefined') return path;

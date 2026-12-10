@@ -1025,6 +1025,34 @@ func (s *Store) UpdateProjectAiConfigWithMedia(projectKey string, aiEnabled bool
 
 // ==================== API 凭证仓（对外签发 / 外部接入） ====================
 
+// MaskTechApiSecret 对接口密钥执行不可逆脱敏展示，保留固定前缀与末尾 4 位以便辨识
+func MaskTechApiSecret(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= 6 {
+		return "••••"
+	}
+	suffix := string(runes[len(runes)-4:])
+	for _, prefix := range []string{"bk_live_", "bk_gpu_", "sk_live_", "sk-"} {
+		if strings.HasPrefix(s, prefix) && len(runes) >= len([]rune(prefix))+8 {
+			return prefix + "••••" + suffix
+		}
+	}
+	if len(runes) >= 10 {
+		return string(runes[:4]) + "••••" + suffix
+	}
+	return "••••" + suffix
+}
+
+// IsMaskedOrEmptyTechSecret 判断传入密钥是否为空或属于脱敏占位符（更新时需保留原库明文）
+func IsMaskedOrEmptyTechSecret(secret string) bool {
+	s := strings.TrimSpace(secret)
+	return s == "" || strings.Contains(s, "••••")
+}
+
 func normalizeTechKeyScope(k *model.TechApiKey) {
 	if k.Direction != "inbound" && k.Direction != "outbound" {
 		if strings.Contains(k.Channel, "美团") || strings.Contains(k.Channel, "开放") || strings.Contains(k.Name, "OpenAPI") {
@@ -1036,6 +1064,28 @@ func normalizeTechKeyScope(k *model.TechApiKey) {
 	st, pks, _ := NormalizeAiCenterScope(k.ScopeType, k.ProjectKeys, k.Channel)
 	k.ScopeType = st
 	k.ProjectKeys = pks
+}
+
+func (s *Store) GetTechApiKey(id int64) (*model.TechApiKey, error) {
+	if id <= 0 {
+		return nil, nil
+	}
+	var k model.TechApiKey
+	var projCSV string
+	var en int
+	err := s.db.QueryRow(`SELECT id, direction, scope_type, project_keys, channel, name, endpoint, app_key, app_secret, extra_config, enabled, remark, updated_at FROM tech_api_keys WHERE id = ?`, id).
+		Scan(&k.ID, &k.Direction, &k.ScopeType, &projCSV, &k.Channel, &k.Name, &k.Endpoint, &k.AppKey, &k.AppSecret, &k.ExtraConfig, &en, &k.Remark, &k.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	k.Enabled = en == 1
+	k.HasSecret = strings.TrimSpace(k.AppSecret) != ""
+	k.ProjectKeys = splitProjectKeysCSV(projCSV)
+	normalizeTechKeyScope(&k)
+	return &k, nil
 }
 
 func (s *Store) ListTechApiKeys() ([]model.TechApiKey, error) {
@@ -1053,6 +1103,7 @@ func (s *Store) ListTechApiKeys() ([]model.TechApiKey, error) {
 			return nil, err
 		}
 		k.Enabled = en == 1
+		k.HasSecret = strings.TrimSpace(k.AppSecret) != ""
 		k.ProjectKeys = splitProjectKeysCSV(projCSV)
 		normalizeTechKeyScope(&k)
 		list = append(list, k)
@@ -1083,23 +1134,52 @@ func (s *Store) FindActiveInboundKey(token string) (*model.TechApiKey, error) {
 }
 
 func (s *Store) SaveTechApiKey(k model.TechApiKey) error {
+	_, err := s.SaveTechApiKeyReturning(k)
+	return err
+}
+
+func (s *Store) SaveTechApiKeyReturning(k model.TechApiKey) (model.TechApiKey, error) {
 	now := time.Now().UnixMilli()
 	normalizeTechKeyScope(&k)
 	projCSV := strings.Join(k.ProjectKeys, ",")
 	if k.ID > 0 {
-		_, err := s.db.Exec(`
+		existing, err := s.GetTechApiKey(k.ID)
+		if err != nil {
+			return k, err
+		}
+		if existing == nil {
+			return k, errors.New("接口凭证不存在")
+		}
+		// 更新时若 appSecret 为空或携带脱敏掩码，保留原库明文不被覆盖
+		if IsMaskedOrEmptyTechSecret(k.AppSecret) {
+			k.AppSecret = existing.AppSecret
+		}
+		_, err = s.db.Exec(`
 			UPDATE tech_api_keys SET direction = ?, scope_type = ?, project_keys = ?, channel = ?, name = ?, endpoint = ?, app_key = ?, app_secret = ?, extra_config = ?, enabled = ?, remark = ?, updated_at = ?
 			WHERE id = ?`,
 			k.Direction, k.ScopeType, projCSV, k.Channel, k.Name, k.Endpoint, k.AppKey, k.AppSecret, k.ExtraConfig, boolToInt(k.Enabled), k.Remark, now, k.ID,
 		)
-		return err
+		if err != nil {
+			return k, err
+		}
+		k.UpdatedAt = now
+		k.HasSecret = strings.TrimSpace(k.AppSecret) != ""
+		return k, nil
 	}
-	_, err := s.db.Exec(`
+	res, err := s.db.Exec(`
 		INSERT INTO tech_api_keys (direction, scope_type, project_keys, channel, name, endpoint, app_key, app_secret, extra_config, enabled, remark, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		k.Direction, k.ScopeType, projCSV, k.Channel, k.Name, k.Endpoint, k.AppKey, k.AppSecret, k.ExtraConfig, boolToInt(k.Enabled), k.Remark, now,
 	)
-	return err
+	if err != nil {
+		return k, err
+	}
+	if id, idErr := res.LastInsertId(); idErr == nil && id > 0 {
+		k.ID = id
+	}
+	k.UpdatedAt = now
+	k.HasSecret = strings.TrimSpace(k.AppSecret) != ""
+	return k, nil
 }
 
 func (s *Store) DeleteTechApiKey(id int64) error {

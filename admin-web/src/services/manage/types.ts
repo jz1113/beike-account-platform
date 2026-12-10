@@ -1968,6 +1968,7 @@ export interface TechApiKey {
   endpoint: string;
   appKey: string;
   appSecret: string;
+  hasSecret?: boolean;
   extraConfig: string;
   enabled: boolean;
   remark: string;

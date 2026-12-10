@@ -3,6 +3,8 @@ import {
   downloadPostBlob,
   MAX_UPLOAD_FILE_BYTES,
   materializeUploadFile,
+  openAuthedUrlWithTicket,
+  requestDownloadTicket,
 } from './transport';
 
 const mocks = vi.hoisted(() => ({
@@ -194,5 +196,81 @@ describe('manage transport 文件上传快照与导出下载', () => {
     expect(fetchMock.mock.calls[0][0]).toBe('/api/quark/dedup-check');
     expect(fetchMock.mock.calls[1][0]).toBe('/api/quark/dedup-check.xlsx');
     expect(fakeAnchor.click).toHaveBeenCalledOnce();
+  });
+
+  it('requestDownloadTicket 申请短时单次票据并由 openAuthedUrlWithTicket 拼接 ?ticket= 而非 ?token=', async () => {
+    const openMock = vi.fn();
+    vi.stubGlobal('window', {
+      location: new URL('https://example.test/manage/datacenter/materials'),
+      open: openMock,
+    });
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          success: true,
+          code: 0,
+          msg: 'ok',
+          data: { ticket: 'dl_short_ticket_xyz', expiresInSec: 60 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const ticket = await requestDownloadTicket();
+    expect(ticket).toBe('dl_short_ticket_xyz');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [reqUrl, reqInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(reqUrl).toBe('/api/auth/download-ticket');
+    expect(reqInit.method).toBe('POST');
+    expect(reqInit.credentials).toBe('same-origin');
+    expect((reqInit.headers as Record<string, string>).Authorization).toBe(
+      'Bearer test-jwt-token',
+    );
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          success: true,
+          code: 0,
+          msg: 'ok',
+          data: { ticket: 'dl_once_999', expiresInSec: 60 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    const opened = await openAuthedUrlWithTicket(
+      '/api/datacenter/materials/42/download?inline=1',
+    );
+    expect(opened).toBe(
+      'https://example.test/api/datacenter/materials/42/download?inline=1&ticket=dl_once_999',
+    );
+    expect(opened).not.toContain('token=');
+    expect(openMock).toHaveBeenCalledWith(
+      'https://example.test/api/datacenter/materials/42/download?inline=1&ticket=dl_once_999',
+      '_blank',
+      'noopener,noreferrer',
+    );
+  });
+
+  it('openAuthedUrlWithTicket 不会向外部域名或非 /api/ 路径申请或泄露票据', async () => {
+    const openMock = vi.fn();
+    vi.stubGlobal('window', {
+      location: new URL('https://example.test/manage/'),
+      open: openMock,
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const externalUrl = await openAuthedUrlWithTicket(
+      'https://cdn.other.test/file.pdf',
+    );
+    expect(externalUrl).toBe('https://cdn.other.test/file.pdf');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(openMock).toHaveBeenCalledWith(
+      'https://cdn.other.test/file.pdf',
+      '_blank',
+      'noopener,noreferrer',
+    );
   });
 });

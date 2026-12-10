@@ -138,6 +138,12 @@ func (l *loginLimiter) clearUsername(username string) {
 	}
 }
 
+type downloadTicketEntry struct {
+	userID       int64
+	tokenVersion int
+	expiresAt    time.Time
+}
+
 type Server struct {
 	store                 *store.Store
 	jwtSecret             string
@@ -146,6 +152,8 @@ type Server struct {
 	limiter               *loginLimiter
 	guard                 *securityGuard
 	allowedOrigins        map[string]bool
+	downloadTicketsMu     sync.Mutex
+	downloadTickets       map[string]downloadTicketEntry
 	custJobsMu            sync.RWMutex
 	custJobs              map[int64]*quarkCustomerJob
 	skillProvisionLocks   sync.Map
@@ -191,14 +199,15 @@ func New(st *store.Store, jwtSecret, staticDir string) *Server {
 		}
 	}
 	srv := &Server{
-		store:          st,
-		jwtSecret:      jwtSecret,
-		staticDir:      staticDir,
-		startedAt:      time.Now(),
-		limiter:        newLoginLimiter(),
-		guard:          newSecurityGuard(),
-		allowedOrigins: origins,
-		custJobs:       make(map[int64]*quarkCustomerJob),
+		store:           st,
+		jwtSecret:       jwtSecret,
+		staticDir:       staticDir,
+		startedAt:       time.Now(),
+		limiter:         newLoginLimiter(),
+		guard:           newSecurityGuard(),
+		allowedOrigins:  origins,
+		downloadTickets: make(map[string]downloadTicketEntry),
+		custJobs:        make(map[int64]*quarkCustomerJob),
 	}
 	aigateway.SetObjectOutputUploader(srv.uploadAiGatewayOutputToObjectStore)
 	return srv

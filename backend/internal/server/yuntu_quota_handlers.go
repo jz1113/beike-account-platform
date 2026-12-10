@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -16,13 +17,18 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"meituan-novel-backend/internal/auth"
 	"meituan-novel-backend/internal/model"
 	"meituan-novel-backend/internal/store"
 )
 
-const ssoCookieName = "beike_sso_token"
+const (
+	ssoCookieName         = "beike_sso_token"
+	downloadTicketTTL     = 60 * time.Second
+	maxDownloadTicketPool = 4096
+)
 
 // YuntuSyncHook 由主进程注入贝壳云图运行时，用于配额同步、通道同步与跨端用量归集
 type YuntuSyncHook interface {
@@ -84,11 +90,124 @@ func (s *Server) extractAuthToken(r *http.Request) string {
 	return ""
 }
 
-// verifyAnyRequestUser 依次尝试请求中携带的所有候选令牌（Header / Query / SSO Cookie），
+// issueDownloadTicket 为已登录用户签发 60 秒单次有效的高熵下载票据
+func (s *Server) issueDownloadTicket(user *model.User, now time.Time) (string, error) {
+	if user == nil {
+		return "", errors.New("缺少登录用户")
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	ticket := base64.RawURLEncoding.EncodeToString(raw[:])
+
+	s.downloadTicketsMu.Lock()
+	defer s.downloadTicketsMu.Unlock()
+	if s.downloadTickets == nil {
+		s.downloadTickets = make(map[string]downloadTicketEntry)
+	}
+	// 惰性清理过期票据，避免内存增长
+	for k, entry := range s.downloadTickets {
+		if !now.Before(entry.expiresAt) {
+			delete(s.downloadTickets, k)
+		}
+	}
+	if len(s.downloadTickets) >= maxDownloadTicketPool {
+		for k := range s.downloadTickets {
+			delete(s.downloadTickets, k)
+			if len(s.downloadTickets) < maxDownloadTicketPool/2 {
+				break
+			}
+		}
+	}
+	s.downloadTickets[ticket] = downloadTicketEntry{
+		userID:       user.ID,
+		tokenVersion: user.TokenVersion,
+		expiresAt:    now.Add(downloadTicketTTL),
+	}
+	return ticket, nil
+}
+
+// consumeDownloadTicket 校验并单次消费下载票据（校验即删，防止重放）
+func (s *Server) consumeDownloadTicket(ticket string, now time.Time) (downloadTicketEntry, bool) {
+	ticket = strings.TrimSpace(ticket)
+	if ticket == "" {
+		return downloadTicketEntry{}, false
+	}
+	s.downloadTicketsMu.Lock()
+	defer s.downloadTicketsMu.Unlock()
+	if len(s.downloadTickets) == 0 {
+		return downloadTicketEntry{}, false
+	}
+	for k, entry := range s.downloadTickets {
+		if !now.Before(entry.expiresAt) {
+			delete(s.downloadTickets, k)
+		}
+	}
+	entry, ok := s.downloadTickets[ticket]
+	if !ok {
+		return downloadTicketEntry{}, false
+	}
+	delete(s.downloadTickets, ticket)
+	if !now.Before(entry.expiresAt) {
+		return downloadTicketEntry{}, false
+	}
+	return entry, true
+}
+
+// handleCreateDownloadTicket 为当前登录用户签发 60 秒单次有效的文件下载/预览票据，替代在 URL 中拼接长效 ?token=
+func (s *Server) handleCreateDownloadTicket(w http.ResponseWriter, r *http.Request) {
+	user := getCurrentUser(r)
+	if user == nil {
+		writeErr(w, http.StatusUnauthorized, "请先登录")
+		return
+	}
+	ticket, err := s.issueDownloadTicket(user, time.Now())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "签发下载票据失败")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeOK(w, map[string]any{
+		"ticket":       ticket,
+		"expiresInSec": int(downloadTicketTTL.Seconds()),
+	})
+}
+
+// verifyAnyRequestUser 依次尝试请求中携带的短时单次下载票据（仅 GET ?ticket=）及全部候选令牌（Header / Query ?token= / SSO Cookie），
 // 防止浏览器 localStorage 残留的失效 Authorization 头遮蔽当前有效的 HttpOnly SSO Cookie。
 func (s *Server) verifyAnyRequestUser(r *http.Request) (*auth.Claims, *model.User, int, string) {
+	ticketErrMsg := ""
+	if r != nil && r.Method == http.MethodGet {
+		if ticket := strings.TrimSpace(r.URL.Query().Get("ticket")); ticket != "" {
+			if entry, ok := s.consumeDownloadTicket(ticket, time.Now()); ok {
+				user, err := s.store.GetUserByID(entry.userID)
+				if err == nil && user != nil && user.Status == 1 && entry.tokenVersion == user.TokenVersion {
+					claims := &auth.Claims{
+						UserID:          user.ID,
+						Username:        user.Username,
+						Role:            user.Role,
+						BizLine:         user.BizLine,
+						DeptCode:        user.DeptCode,
+						AllowedProjects: user.AllowedProjects,
+						OrgID:           user.OrgID,
+						GroupID:         user.GroupID,
+						TokenVer:        user.TokenVersion,
+						Exp:             entry.expiresAt.Unix(),
+					}
+					return claims, user, 0, ""
+				}
+				ticketErrMsg = "账号不存在、已停用或登录状态已失效"
+			} else {
+				ticketErrMsg = "下载票据无效或已过期"
+			}
+		}
+	}
 	tokens := s.extractAuthTokens(r)
 	if len(tokens) == 0 {
+		if ticketErrMsg != "" {
+			return nil, nil, http.StatusUnauthorized, ticketErrMsg
+		}
 		return nil, nil, http.StatusUnauthorized, "请先登录系统"
 	}
 	lastCode := http.StatusUnauthorized

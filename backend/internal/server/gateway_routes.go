@@ -147,6 +147,7 @@ func isManageGatewayPath(p string) bool {
 		"/api/auth/password",
 		"/api/auth/sso-status",
 		"/api/auth/sso-ticket",
+		"/api/auth/download-ticket",
 		"/api/config",
 		"/api/debug/sign",
 		"/api/logs",

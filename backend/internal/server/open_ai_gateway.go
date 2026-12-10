@@ -1,10 +1,15 @@
 package server
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,14 +32,7 @@ type openAPICaller struct {
 
 func (s *Server) requireOpenAPIAccess(next func(w http.ResponseWriter, r *http.Request, caller openAPICaller)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		token := strings.TrimSpace(r.Header.Get("X-API-Key"))
-		if token == "" {
-			hdr := strings.TrimSpace(r.Header.Get("Authorization"))
-			token = strings.TrimSpace(strings.TrimPrefix(hdr, "Bearer"))
-		}
-		if token == "" {
-			token = strings.TrimSpace(r.URL.Query().Get("token"))
-		}
+		token := s.extractInboundAPIKeyFromRequest(r)
 		if token == "" {
 			writeErr(w, http.StatusUnauthorized, "缺少 API Key 或登录令牌（Authorization: Bearer <key>）")
 			return
@@ -274,7 +272,7 @@ func (s *Server) handleOpenImageGenerations(w http.ResponseWriter, r *http.Reque
 		ModelName: task.ModelID, TaskID: task.TaskID, ClientIP: req.ClientIP, SignValid: true, StatusCode: http.StatusOK,
 		Message: "对外绘图任务提交成功", DurationMs: time.Since(start).Milliseconds(),
 	})
-	writeOK(w, task)
+	writeOK(w, s.signAiTaskForResponse(task))
 }
 
 func (s *Server) handleOpenVideoGenerations(w http.ResponseWriter, r *http.Request, caller openAPICaller) {
@@ -315,7 +313,7 @@ func (s *Server) handleOpenVideoGenerations(w http.ResponseWriter, r *http.Reque
 		ModelName: task.ModelID, TaskID: task.TaskID, ClientIP: req.ClientIP, SignValid: true, StatusCode: http.StatusOK,
 		Message: "对外视频任务提交成功", DurationMs: time.Since(start).Milliseconds(),
 	})
-	writeOK(w, task)
+	writeOK(w, s.signAiTaskForResponse(task))
 }
 
 func (s *Server) handleOpenGetTask(w http.ResponseWriter, r *http.Request, caller openAPICaller) {
@@ -335,15 +333,163 @@ func (s *Server) handleOpenGetTask(w http.ResponseWriter, r *http.Request, calle
 			return
 		}
 	}
-	writeOK(w, task)
+	writeOK(w, s.signAiTaskForResponse(task))
+}
+
+const (
+	defaultOpenAiFileSignTTL = 24 * time.Hour
+	openAiFileSignSubkeyTag  = "beike:open-ai-file-url-sign:v1"
+)
+
+func openAiFileDefaultTTL() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv("BEIKE_OPEN_FILE_SIGN_TTL_HOURS")); raw != "" {
+		if hours, err := strconv.Atoi(raw); err == nil && hours > 0 {
+			return time.Duration(hours) * time.Hour
+		}
+	}
+	return defaultOpenAiFileSignTTL
+}
+
+func (s *Server) openAiFileSigningKey() []byte {
+	mac := hmac.New(sha256.New, []byte(s.jwtSecret))
+	_, _ = mac.Write([]byte(openAiFileSignSubkeyTag))
+	return mac.Sum(nil)
+}
+
+func computeOpenAiFileHMAC(key []byte, name, expStr string) []byte {
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(name))
+	_, _ = mac.Write([]byte("\n"))
+	_, _ = mac.Write([]byte(expStr))
+	return mac.Sum(nil)
+}
+
+// SignOpenAiFileURL 为本地开放 AI 产物路径签发带 HMAC-SHA256 签名与过期时间戳的访问 URL。
+// 当 ttl == 0 时采用默认有效期（24 小时，可通过 BEIKE_OPEN_FILE_SIGN_TTL_HOURS 覆盖）。
+func (s *Server) SignOpenAiFileURL(name string, ttl time.Duration) string {
+	safeName := filepath.Base(strings.TrimSpace(name))
+	if safeName == "" || safeName == "." || safeName == ".." {
+		return ""
+	}
+	now := time.Now()
+	if ttl == 0 {
+		ttl = openAiFileDefaultTTL()
+	}
+	exp := now.Add(ttl).Unix()
+	if ttl < 0 && exp >= now.Unix() {
+		exp = now.Unix() - 1
+	}
+	expStr := strconv.FormatInt(exp, 10)
+	sig := hex.EncodeToString(computeOpenAiFileHMAC(s.openAiFileSigningKey(), safeName, expStr))
+	return fmt.Sprintf("/api/open/v1/files/%s?exp=%s&sig=%s", url.PathEscape(safeName), expStr, sig)
+}
+
+// verifyOpenAiFileSig 校验开放 AI 产物 URL 的 HMAC-SHA256 签名与有效期（恒定时间比对）
+func (s *Server) verifyOpenAiFileSig(name, expStr, sig string, now time.Time) bool {
+	if strings.TrimSpace(s.jwtSecret) == "" {
+		return false
+	}
+	trimmedName := strings.TrimSpace(name)
+	safeName := filepath.Base(trimmedName)
+	if safeName == "" || safeName == "." || safeName == ".." || safeName != trimmedName {
+		return false
+	}
+	exp, err := strconv.ParseInt(strings.TrimSpace(expStr), 10, 64)
+	if err != nil || exp <= 0 || now.Unix() >= exp {
+		return false
+	}
+	provided, err := hex.DecodeString(strings.TrimSpace(sig))
+	if err != nil || len(provided) != sha256.Size {
+		return false
+	}
+	expected := computeOpenAiFileHMAC(s.openAiFileSigningKey(), safeName, strconv.FormatInt(exp, 10))
+	return hmac.Equal(expected, provided)
+}
+
+func (s *Server) signOpenAiFileURLIfLocal(rawURL string) string {
+	u := strings.TrimSpace(rawURL)
+	if !strings.HasPrefix(u, "/api/open/v1/files/") {
+		return rawURL
+	}
+	rel := strings.TrimPrefix(u, "/api/open/v1/files/")
+	if qIdx := strings.IndexByte(rel, '?'); qIdx >= 0 {
+		rel = rel[:qIdx]
+	}
+	if unescaped, err := url.PathUnescape(rel); err == nil {
+		rel = unescaped
+	}
+	trimmedRel := strings.TrimSpace(rel)
+	name := filepath.Base(trimmedRel)
+	if name == "" || name == "." || name == ".." || name != trimmedRel {
+		return rawURL
+	}
+	return s.SignOpenAiFileURL(name, 0)
+}
+
+func (s *Server) signAiTaskForResponse(task *model.AiTask) *model.AiTask {
+	if task == nil || len(task.ResultURLs) == 0 {
+		return task
+	}
+	cp := *task
+	cp.ResultURLs = make([]string, len(task.ResultURLs))
+	for i, u := range task.ResultURLs {
+		cp.ResultURLs[i] = s.signOpenAiFileURLIfLocal(u)
+	}
+	return &cp
+}
+
+func (s *Server) extractInboundAPIKeyFromRequest(r *http.Request) string {
+	if k := strings.TrimSpace(r.Header.Get("X-API-Key")); k != "" {
+		return k
+	}
+	hdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(hdr) > 7 && strings.EqualFold(hdr[:7], "bearer ") {
+		return strings.TrimSpace(hdr[7:])
+	}
+	if strings.HasPrefix(hdr, "Bearer") {
+		return strings.TrimSpace(strings.TrimPrefix(hdr, "Bearer"))
+	}
+	return ""
 }
 
 func (s *Server) handleServeOpenAiFile(w http.ResponseWriter, r *http.Request) {
-	name := filepath.Base(strings.TrimSpace(r.PathValue("name")))
-	if name == "" || name == "." || strings.Contains(name, "..") {
+	rawName := strings.TrimSpace(r.PathValue("name"))
+	name := filepath.Base(rawName)
+	if name == "" || name == "." || name == ".." || strings.Contains(rawName, "..") || name != rawName {
 		writeErr(w, http.StatusBadRequest, "无效的文件名")
 		return
 	}
+
+	// 鉴权顺序：a) 携带 exp/sig 时严格按签名校验（失败即 403）；b) 登录用户或有效入站 API Key；c) 过渡期兼容开关；d) 拒绝 401
+	q := r.URL.Query()
+	authorized := false
+	if q.Has("exp") || q.Has("sig") {
+		if !s.verifyOpenAiFileSig(name, q.Get("exp"), q.Get("sig"), time.Now()) {
+			writeErr(w, http.StatusForbidden, "文件访问签名无效或已过期")
+			return
+		}
+		authorized = true
+	}
+	if !authorized {
+		if _, user, errCode, _ := s.verifyAnyRequestUser(r); errCode == 0 && user != nil {
+			authorized = true
+		}
+	}
+	if !authorized {
+		if apiKey := s.extractInboundAPIKeyFromRequest(r); apiKey != "" {
+			if k, err := s.store.FindActiveInboundKey(apiKey); err == nil && k != nil {
+				authorized = true
+			}
+		}
+	}
+	if !authorized && strings.TrimSpace(os.Getenv("BEIKE_OPEN_FILES_ALLOW_ANON")) == "1" {
+		authorized = true
+	}
+	if !authorized {
+		writeErr(w, http.StatusUnauthorized, "缺少有效的文件访问签名或身份凭据")
+		return
+	}
+
 	full := filepath.Join(s.store.DataDir(), "ai-outputs", name)
 	if _, err := os.Stat(full); err != nil {
 		writeErr(w, http.StatusNotFound, "文件不存在")

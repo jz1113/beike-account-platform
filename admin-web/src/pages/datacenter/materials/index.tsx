@@ -49,7 +49,10 @@ import {
 } from '@/components/MarkdownDocViewer';
 import { BizProjectTreeSelect } from '@/pages/governance/suppliers/BizProjectTreeSelect';
 import { aiCenterApi } from '@/services/manage/aiCenter';
-import { buildAuthedDownloadUrl } from '@/services/manage/transport';
+import {
+  buildAuthedDownloadUrl,
+  openAuthedUrlWithTicket,
+} from '@/services/manage/transport';
 import type { CenterMaterial } from '@/services/manage/types';
 import {
   AiScopeSelect,
@@ -262,12 +265,8 @@ const AiDatabaseMaterialsPage: React.FC = () => {
             <a onClick={() => setPreview(record)}>预览</a>
             <a
               onClick={() =>
-                window.open(
-                  buildAuthedDownloadUrl(
-                    `/api/datacenter/materials/${record.id}/download`,
-                  ),
-                  '_blank',
-                  'noopener,noreferrer',
+                void openAuthedUrlWithTicket(
+                  `/api/datacenter/materials/${record.id}/download`,
                 )
               }
             >
@@ -609,12 +608,8 @@ const AiDatabaseMaterialsPage: React.FC = () => {
                 type="primary"
                 icon={<DownloadOutlined />}
                 onClick={() =>
-                  window.open(
-                    buildAuthedDownloadUrl(
-                      `/api/datacenter/materials/${preview.id}/download`,
-                    ),
-                    '_blank',
-                    'noopener,noreferrer',
+                  void openAuthedUrlWithTicket(
+                    `/api/datacenter/materials/${preview.id}/download`,
                   )
                 }
               >

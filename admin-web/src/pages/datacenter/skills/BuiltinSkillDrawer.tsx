@@ -9,7 +9,7 @@ import {
   type DocViewMode,
   downloadTextAsFile,
 } from '@/components/MarkdownDocViewer';
-import { buildAuthedDownloadUrl } from '@/services/manage/transport';
+import { openAuthedUrlWithTicket } from '@/services/manage/transport';
 import type { BuiltinPlatformSkill } from '@/services/manage/types';
 import {
   type SkillExplorerFileItem,
@@ -166,12 +166,8 @@ export const BuiltinSkillDrawer: React.FC<BuiltinSkillDrawerProps> = ({
               type="primary"
               icon={<DownloadOutlined />}
               onClick={() =>
-                window.open(
-                  buildAuthedDownloadUrl(
-                    `/api/datacenter/builtin-skills/${encodeURIComponent(skill.id)}/download`,
-                  ),
-                  '_blank',
-                  'noopener,noreferrer',
+                void openAuthedUrlWithTicket(
+                  `/api/datacenter/builtin-skills/${encodeURIComponent(skill.id)}/download`,
                 )
               }
             >
