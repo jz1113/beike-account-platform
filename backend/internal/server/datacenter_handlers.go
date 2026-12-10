@@ -188,7 +188,7 @@ func parseSkillMarkdown(text string) parsedSkillFrontmatter {
 				switch currentListKey {
 				case "builtin_tools":
 					res.BuiltinTools = append(res.BuiltinTools, item)
-				case "pip", "python_packages":
+				case "pip", "pip_packages", "python_packages":
 					res.PipPackages = append(res.PipPackages, item)
 				case "npm", "npm_packages":
 					res.NpmPackages = append(res.NpmPackages, item)
@@ -224,7 +224,7 @@ func parseSkillMarkdown(text string) parsedSkillFrontmatter {
 			} else {
 				res.BuiltinTools = append(res.BuiltinTools, parseInlineList(val)...)
 			}
-		case "pip", "python_packages":
+		case "pip", "pip_packages", "python_packages":
 			if val == "" {
 				currentListKey = key
 			} else {
@@ -321,8 +321,28 @@ type saveSkillPayload struct {
 	SystemBins  []string `json:"systemBins"`
 }
 
+func requiresAdminForSaveSkillPayload(payload saveSkillPayload, hasScriptFiles bool) (bool, string) {
+	if hasNonEmptyTrimmed(payload.PipPackages) || hasNonEmptyTrimmed(payload.NpmPackages) || hasNonEmptyTrimmed(payload.SystemBins) {
+		return true, errAdminOnlyExecutableSkill
+	}
+	return requiresAdminForSkillPayload(payload.CenterSkill, hasScriptFiles)
+}
+
+func zipContainsExecutableScripts(zr *zip.Reader) bool {
+	for _, zf := range zr.File {
+		if zf.FileInfo().IsDir() || strings.HasPrefix(zf.Name, "__MACOSX") || zf.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if isExecutableScriptFileName(zf.Name) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 	claims := getClaims(r)
+	isAdmin := claims != nil && claims.Role == "admin"
 	ct := r.Header.Get("Content-Type")
 	var payload saveSkillPayload
 	payload.AutoInvoke = true
@@ -341,6 +361,14 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 		if ok, reason := canManageScopedItem(claims, existing.ScopeType, existing.ProjectKeys); !ok {
 			writeErr(w, http.StatusForbidden, reason)
 			return
+		}
+		// 非超管不得修改任何已包含可执行脚本、run_skill_script 或外部依赖的 Skill（防止绕过洗白或篡改）
+		if !isAdmin {
+			existingHasScripts := hasExecutableSkillFiles(existing.Files) || s.skillStorageDirHasExecutableScripts(*existing)
+			if needAdmin, reason := requiresAdminForSkillPayload(*existing, existingHasScripts); needAdmin {
+				writeErr(w, http.StatusForbidden, reason)
+				return
+			}
 		}
 	}
 
@@ -396,6 +424,13 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, reason)
 			return
 		}
+		// 非超管解包写盘前预先校验表单声明的工具与依赖，防止无权请求写入临时目录
+		if !isAdmin {
+			if needAdmin, reason := requiresAdminForSaveSkillPayload(payload, false); needAdmin {
+				writeErr(w, http.StatusForbidden, reason)
+				return
+			}
+		}
 
 		file, hdr, fErr := r.FormFile("file")
 		if fErr == nil {
@@ -413,6 +448,39 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 				}
 				payload.SkillCode = sanitizeSkillCode(base)
 			}
+			if !isAdmin && isBuiltinSkillCode(payload.SkillCode) {
+				writeErr(w, http.StatusForbidden, errAdminOnlyExecutableSkill)
+				return
+			}
+
+			const (
+				maxSkillZipEntries         = 2000
+				maxSkillZipFiles           = 500
+				maxSkillZipSingleFileBytes = int64(20 << 20)
+				maxSkillZipTotalBytes      = int64(100 << 20)
+			)
+			var zr *zip.Reader
+			if ext == ".zip" {
+				var zErr error
+				zr, zErr = zip.NewReader(bytes.NewReader(rawBytes), int64(len(rawBytes)))
+				if zErr != nil {
+					writeErr(w, http.StatusBadRequest, "无效的 .zip 技能压缩包")
+					return
+				}
+				if len(zr.File) > maxSkillZipEntries {
+					writeErr(w, http.StatusBadRequest, "压缩包条目数量过多，已拒绝解压")
+					return
+				}
+				// 非超管上传含可执行脚本的压缩包在创建目录与解压前即直接拦截，零磁盘残留
+				if !isAdmin && zipContainsExecutableScripts(zr) {
+					writeErr(w, http.StatusForbidden, errAdminOnlyExecutableSkill)
+					return
+				}
+			} else if !isAdmin && isExecutableScriptFileName(hdr.Filename) {
+				writeErr(w, http.StatusForbidden, errAdminOnlyExecutableSkill)
+				return
+			}
+
 			targetDir := filepath.Join(s.store.DataDir(), "skills", fmt.Sprintf("%s-%d", payload.SkillCode, time.Now().UnixMilli()))
 			if err := os.MkdirAll(targetDir, 0o755); err != nil {
 				writeErr(w, http.StatusInternalServerError, "创建技能存储目录失败")
@@ -423,21 +491,6 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 
 			entries := []model.SkillFileEntry{}
 			if ext == ".zip" {
-				const (
-					maxSkillZipEntries         = 2000
-					maxSkillZipFiles           = 500
-					maxSkillZipSingleFileBytes = int64(20 << 20)
-					maxSkillZipTotalBytes      = int64(100 << 20)
-				)
-				zr, zErr := zip.NewReader(bytes.NewReader(rawBytes), int64(len(rawBytes)))
-				if zErr != nil {
-					writeErr(w, http.StatusBadRequest, "无效的 .zip 技能压缩包")
-					return
-				}
-				if len(zr.File) > maxSkillZipEntries {
-					writeErr(w, http.StatusBadRequest, "压缩包条目数量过多，已拒绝解压")
-					return
-				}
 				commonPrefix := ""
 				firstSeen := false
 				for _, zf := range zr.File {
@@ -646,6 +699,51 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, reason)
 		return
 	}
+
+	// 发现并合并依赖（包内文件 + Frontmatter + 表单手动输入）；在任何磁盘写入或更新前先完成非超管安全审批闸门复核
+	manualPip := append([]string{}, payload.PipPackages...)
+	manualNpm := append([]string{}, payload.NpmPackages...)
+	manualBin := append([]string{}, payload.SystemBins...)
+	if len(sk.RequiredTools) > 0 && len(manualPip) == 0 && len(manualNpm) == 0 && len(manualBin) == 0 && existing != nil {
+		for _, t := range sk.RequiredTools {
+			switch t.Kind {
+			case "pip":
+				manualPip = append(manualPip, t.Name)
+			case "npm":
+				manualNpm = append(manualNpm, t.Name)
+			case "bin":
+				manualBin = append(manualBin, t.Name)
+			}
+		}
+	}
+	if !isAdmin {
+		if needAdmin, reason := requiresAdminForSaveSkillPayload(payload, hasExecutableSkillFiles(sk.Files)); needAdmin {
+			writeErr(w, http.StatusForbidden, reason)
+			return
+		}
+		if hasRunSkillScriptTool(fm.BuiltinTools) ||
+			hasNonEmptyTrimmed(fm.PipPackages) ||
+			hasNonEmptyTrimmed(fm.NpmPackages) ||
+			hasNonEmptyTrimmed(fm.SystemBins) {
+			writeErr(w, http.StatusForbidden, errAdminOnlyExecutableSkill)
+			return
+		}
+	}
+	builtinTools, reqTools, discoverErr := discoverSkillSpecs(sk.StorageDir, fm, sk.BuiltinTools, manualPip, manualNpm, manualBin)
+	if discoverErr != nil {
+		writeErr(w, http.StatusBadRequest, discoverErr.Error())
+		return
+	}
+	sk.BuiltinTools = builtinTools
+	sk.RequiredTools = reqTools
+	if !isAdmin {
+		hasScripts := hasExecutableSkillFiles(sk.Files) || s.skillStorageDirHasExecutableScripts(sk)
+		if needAdmin, reason := requiresAdminForSkillPayload(sk, hasScripts); needAdmin {
+			writeErr(w, http.StatusForbidden, reason)
+			return
+		}
+	}
+
 	sk.Capabilities = store.InferSkillCapabilities(sk.Capabilities, sk.BuiltinTools)
 
 	if sk.ScopeType == "project" {
@@ -699,30 +797,6 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 	if sk.TriggerDesc == "" && sk.Description != "" {
 		sk.TriggerDesc = sk.Description
 	}
-
-	// 发现并合并依赖（包内文件 + Frontmatter + 表单手动输入）
-	manualPip := append([]string{}, payload.PipPackages...)
-	manualNpm := append([]string{}, payload.NpmPackages...)
-	manualBin := append([]string{}, payload.SystemBins...)
-	if len(sk.RequiredTools) > 0 && len(manualPip) == 0 && len(manualNpm) == 0 && len(manualBin) == 0 && existing != nil {
-		for _, t := range sk.RequiredTools {
-			switch t.Kind {
-			case "pip":
-				manualPip = append(manualPip, t.Name)
-			case "npm":
-				manualNpm = append(manualNpm, t.Name)
-			case "bin":
-				manualBin = append(manualBin, t.Name)
-			}
-		}
-	}
-	builtinTools, reqTools, discoverErr := discoverSkillSpecs(sk.StorageDir, fm, sk.BuiltinTools, manualPip, manualNpm, manualBin)
-	if discoverErr != nil {
-		writeErr(w, http.StatusBadRequest, discoverErr.Error())
-		return
-	}
-	sk.BuiltinTools = builtinTools
-	sk.RequiredTools = reqTools
 
 	needProvision := hasExternalInstallSpecs(reqTools) || hasExecutableScripts(sk.Files)
 	if needProvision && (existing == nil || payload.StorageDir != "" || len(payload.PipPackages) > 0 || len(payload.NpmPackages) > 0 || len(payload.SystemBins) > 0) {

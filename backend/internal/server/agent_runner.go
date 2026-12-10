@@ -342,76 +342,19 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 	execRunSkillScript := func(skillCode, scriptPath string, args []string) string {
 		start := time.Now()
 		sk, ok := skillMap[skillCode]
-		storageDir := ""
-		if ok {
-			storageDir = s.resolveSkillStorageDir(sk)
-		}
-		if !ok || storageDir == "" {
+		if !ok {
 			msg := "技能不存在或未落盘脚本目录"
 			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: "run_skill_script", Input: scriptPath, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
 			return msg
 		}
-		allowed := false
-		for _, bt := range sk.BuiltinTools {
-			if bt == "run_skill_script" {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			msg := "该 Skill 未开启 run_skill_script 沙箱执行权限"
-			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: "run_skill_script", Input: scriptPath, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
-			return msg
-		}
-		cleanRel := filepath.ToSlash(filepath.Clean(scriptPath))
-		if cleanRel == "" || strings.HasPrefix(cleanRel, "..") || strings.Contains(cleanRel, "../") {
-			msg := "非法脚本路径"
-			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: "run_skill_script", Input: scriptPath, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
-			return msg
-		}
-		target := filepath.Join(storageDir, filepath.FromSlash(cleanRel))
-		if !strings.HasPrefix(target, storageDir) {
-			return "禁止越界执行"
-		}
-		if _, stErr := os.Stat(target); stErr != nil {
-			msg := "脚本文件不存在: " + cleanRel
-			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: "run_skill_script", Input: scriptPath, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
-			return msg
-		}
-		ext := strings.ToLower(filepath.Ext(target))
-		var binPath string
-		if ext == ".py" {
-			venvPy := filepath.Join(sk.EnvDir, "venv", "bin", "python")
-			if sk.EnvDir != "" {
-				if _, err := os.Stat(venvPy); err == nil {
-					binPath = venvPy
-				}
-			}
-			if binPath == "" {
-				binPath = findRuntimeTool("python3")
-			}
-		} else if ext == ".js" || ext == ".mjs" {
-			binPath = findRuntimeTool("node")
-		} else {
-			return "当前仅受控支持执行 .py / .js / .mjs 脚本"
-		}
-		if binPath == "" {
-			return "服务器未找到对应解释器"
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-		extraEnv := []string{}
-		if sk.EnvDir != "" {
-			extraEnv = append(extraEnv, "NODE_PATH="+filepath.Join(sk.EnvDir, "node", "node_modules"))
-		}
-		cmdArgs := append([]string{target}, args...)
-		out, rErr := runToolCmd(ctx, storageDir, s.buildIsolatedCmdEnv(extraEnv...), binPath, cmdArgs...)
-		okRun := rErr == nil
-		if rErr != nil && out == "" {
-			out = rErr.Error()
+		out, okRun := s.executeSkillScript(r.Context(), sk, scriptPath, args)
+		cleanRel := filepath.ToSlash(filepath.Clean(strings.TrimSpace(scriptPath)))
+		inputLabel := scriptPath
+		if strings.TrimSpace(skillCode) != "" && cleanRel != "" && cleanRel != "." {
+			inputLabel = skillCode + ":" + cleanRel
 		}
 		resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{
-			Tool: "run_skill_script", Input: skillCode + ":" + cleanRel, Output: out, Success: okRun, ElapsedMs: time.Since(start).Milliseconds(),
+			Tool: "run_skill_script", Input: inputLabel, Output: out, Success: okRun, ElapsedMs: time.Since(start).Milliseconds(),
 		})
 		return out
 	}
@@ -1005,4 +948,72 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 	}
 	resp.Answer = finalAnswer
 	writeOK(w, resp)
+}
+
+// executeSkillScript 在完成权限、信任资格、路径越界与符号链接隔离复核后，使用剥离敏感变量的环境执行 Skill 包内脚本。
+func (s *Server) executeSkillScript(ctx context.Context, sk model.CenterSkill, scriptPath string, args []string) (string, bool) {
+	storageDir := s.resolveSkillStorageDir(sk)
+	if storageDir == "" {
+		return "技能不存在或未落盘脚本目录", false
+	}
+	if !hasRunSkillScriptTool(sk.BuiltinTools) {
+		return "该 Skill 未开启 run_skill_script 沙箱执行权限", false
+	}
+	if trustErr := s.verifySkillHostExecTrust(sk); trustErr != nil {
+		return trustErr.Error(), false
+	}
+	cleanRel := filepath.ToSlash(filepath.Clean(strings.TrimSpace(scriptPath)))
+	if cleanRel == "" || cleanRel == "." || strings.HasPrefix(cleanRel, "/") || strings.HasPrefix(cleanRel, "..") || strings.Contains(cleanRel, "../") {
+		return "非法脚本路径", false
+	}
+	cleanDir := filepath.Clean(storageDir)
+	target := filepath.Clean(filepath.Join(cleanDir, filepath.FromSlash(cleanRel)))
+	if !strings.HasPrefix(target, cleanDir+string(filepath.Separator)) {
+		return "禁止越界执行", false
+	}
+	if _, stErr := os.Stat(target); stErr != nil {
+		return "脚本文件不存在: " + cleanRel, false
+	}
+	if realDir, dErr := filepath.EvalSymlinks(cleanDir); dErr == nil {
+		if realTarget, tErr := filepath.EvalSymlinks(target); tErr == nil {
+			if !strings.HasPrefix(realTarget, realDir+string(filepath.Separator)) {
+				return "禁止通过符号链接越界执行脚本", false
+			}
+		}
+	}
+	ext := strings.ToLower(filepath.Ext(target))
+	var binPath string
+	if ext == ".py" {
+		venvPy := filepath.Join(sk.EnvDir, "venv", "bin", "python")
+		if sk.EnvDir != "" {
+			if _, err := os.Stat(venvPy); err == nil {
+				binPath = venvPy
+			}
+		}
+		if binPath == "" {
+			binPath = findRuntimeTool("python3")
+		}
+	} else if ext == ".js" || ext == ".mjs" {
+		binPath = findRuntimeTool("node")
+	} else {
+		return "当前仅受控支持执行 .py / .js / .mjs 脚本", false
+	}
+	if binPath == "" {
+		return "服务器未找到对应解释器", false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	extraEnv := []string{}
+	if sk.EnvDir != "" {
+		extraEnv = append(extraEnv, "NODE_PATH="+filepath.Join(sk.EnvDir, "node", "node_modules"))
+	}
+	cmdArgs := append([]string{target}, args...)
+	out, rErr := runToolCmd(runCtx, cleanDir, s.buildIsolatedCmdEnv(extraEnv...), binPath, cmdArgs...)
+	if rErr != nil && out == "" {
+		out = rErr.Error()
+	}
+	return out, rErr == nil
 }

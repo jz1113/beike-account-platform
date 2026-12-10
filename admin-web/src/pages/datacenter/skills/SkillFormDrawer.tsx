@@ -6,6 +6,7 @@ import {
   ProFormText,
   ProFormTextArea,
 } from '@ant-design/pro-components';
+import { useModel } from '@umijs/max';
 import { Alert, App, Col, Form, Row, Space, Tag, Upload } from 'antd';
 import React, { useMemo, useState } from 'react';
 import {
@@ -63,6 +64,31 @@ interface SkillFormDrawerProps {
   onSaved: () => Promise<void>;
 }
 
+const EXECUTABLE_SCRIPT_EXTS = new Set([
+  '.py',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.sh',
+  '.bash',
+  '.zsh',
+  '.rb',
+  '.pl',
+  '.ps1',
+  '.bat',
+  '.cmd',
+]);
+
+const ADMIN_ONLY_EXEC_SKILL_TIP =
+  '包含可执行脚本或第三方依赖的 Skill 仅限超级管理员上传与维护';
+
+function isExecutableScriptFile(fileName?: string): boolean {
+  const lower = (fileName || '').trim().toLowerCase();
+  const dotIdx = lower.lastIndexOf('.');
+  if (dotIdx < 0) return false;
+  return EXECUTABLE_SCRIPT_EXTS.has(lower.slice(dotIdx));
+}
+
 function splitPkgText(raw?: string): string[] {
   if (!raw?.trim()) return [];
   return raw
@@ -83,8 +109,30 @@ export const SkillFormDrawer: React.FC<SkillFormDrawerProps> = ({
   onSaved,
 }) => {
   const { message } = App.useApp();
+  const { initialState } = useModel('@@initialState');
+  const currentUser = initialState?.currentUser as
+    | (API.CurrentUser & { role?: string })
+    | undefined;
+  const currentRole = currentUser?.role || currentUser?.access || '';
+  const isAdmin =
+    currentRole !== '' ? currentRole === 'admin' : Boolean(canManageGlobal);
   const [form] = Form.useForm<SkillFormValues>();
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+
+  const builtinToolOptions = useMemo(
+    () =>
+      BUILTIN_TOOL_OPTIONS.map((opt) => {
+        if (opt.value === 'run_skill_script' && !isAdmin) {
+          return {
+            ...opt,
+            disabled: true,
+            label: '执行包内脚本（仅超级管理员可配置）',
+          };
+        }
+        return opt;
+      }),
+    [isAdmin],
+  );
 
   const watchedScopeType = Form.useWatch('scopeType', form);
   const watchedProjectKeys = Form.useWatch('projectKeys', form);
@@ -231,15 +279,32 @@ export const SkillFormDrawer: React.FC<SkillFormDrawerProps> = ({
           message.error('请选择至少一个已开启 AI 的归属业务项目');
           return false;
         }
+        if (!isAdmin) {
+          const hasRunScriptTool = (values.builtinTools || []).some(
+            (t) => t.trim().toLowerCase() === 'run_skill_script',
+          );
+          const hasPackages =
+            splitPkgText(values.pipPackagesText).length > 0 ||
+            splitPkgText(values.npmPackagesText).length > 0 ||
+            splitPkgText(values.systemBinsText).length > 0;
+          if (
+            hasRunScriptTool ||
+            hasPackages ||
+            (selectedFile && isExecutableScriptFile(selectedFile.name))
+          ) {
+            message.error(ADMIN_ONLY_EXEC_SKILL_TIP);
+            return false;
+          }
+        }
         const saved = await aiCenterApi.saveSkill(
           {
             ...editing,
             ...values,
             scopeType,
             projectKeys,
-            pipPackages: splitPkgText(values.pipPackagesText),
-            npmPackages: splitPkgText(values.npmPackagesText),
-            systemBins: splitPkgText(values.systemBinsText),
+            pipPackages: isAdmin ? splitPkgText(values.pipPackagesText) : [],
+            npmPackages: isAdmin ? splitPkgText(values.npmPackagesText) : [],
+            systemBins: isAdmin ? splitPkgText(values.systemBinsText) : [],
           },
           selectedFile,
         );
@@ -255,11 +320,16 @@ export const SkillFormDrawer: React.FC<SkillFormDrawerProps> = ({
     >
       <div style={{ marginBottom: 14 }}>
         <div style={{ fontWeight: 500, marginBottom: 6 }}>
-          上传技能包（支持含 SKILL.md、scripts/、requirements.txt、package.json
-          的 .zip 压缩包或单文件）
+          {isAdmin
+            ? '上传技能包（支持含 SKILL.md、scripts/、requirements.txt、package.json 的 .zip 压缩包或单文件）'
+            : '上传技能文档包（支持 SKILL.md、纯文本/JSON 资料或不含可执行脚本与第三方依赖的 .zip 压缩包）'}
         </div>
         <Upload.Dragger
-          accept=".zip,.md,.txt,.py,.js,.ts,.json,.yaml,.yml"
+          accept={
+            isAdmin
+              ? '.zip,.md,.txt,.py,.js,.ts,.json,.yaml,.yml'
+              : '.zip,.md,.txt,.json,.yaml,.yml'
+          }
           maxCount={1}
           fileList={
             selectedFile
@@ -269,6 +339,10 @@ export const SkillFormDrawer: React.FC<SkillFormDrawerProps> = ({
           onChange={() => {}}
           onRemove={() => setSelectedFile(null)}
           beforeUpload={(file) => {
+            if (!isAdmin && isExecutableScriptFile(file.name)) {
+              message.error(ADMIN_ONLY_EXEC_SKILL_TIP);
+              return Upload.LIST_IGNORE;
+            }
             setSelectedFile(file);
             return false;
           }}
@@ -277,18 +351,20 @@ export const SkillFormDrawer: React.FC<SkillFormDrawerProps> = ({
             <CloudUploadOutlined />
           </p>
           <p className="ant-upload-text">
-            点击或拖拽 .zip 技能目录压缩包 /
-            SKILL.md（自动识别触发条件与工具依赖并在服务器装配）
+            {isAdmin
+              ? '点击或拖拽 .zip 技能目录压缩包 / SKILL.md（自动识别触发条件与工具依赖并在服务器装配）'
+              : '点击或拖拽纯提示词 SKILL.md / 文档型 .zip 压缩包（仅超级管理员可上传含脚本或依赖包的 Skill）'}
           </p>
         </Upload.Dragger>
       </div>
 
-      {!canManageGlobal && (
+      {(!canManageGlobal || !isAdmin) && (
         <Alert
           type="info"
           showIcon
           style={{ marginBottom: 14 }}
-          title="业务线负责人创建的技能将自动隔离在您所负责且已开启 AI 的项目中；如需全平台通用技能，请联系平台管理部配置。"
+          title="项目作用域与可执行脚本安全限制"
+          description="业务线负责人可正常创建与维护本业务已开启 AI 项目的纯提示词 Markdown 类 Skill；包含可执行脚本、包内脚本执行（run_skill_script）或 Python/NPM/系统 CLI 依赖包的 Skill 仅限超级管理员上传与维护。"
         />
       )}
 
@@ -389,7 +465,8 @@ export const SkillFormDrawer: React.FC<SkillFormDrawerProps> = ({
         name="builtinTools"
         label="授权使用的平台内置 Tools（可多选）"
         mode="multiple"
-        options={BUILTIN_TOOL_OPTIONS}
+        options={builtinToolOptions}
+        tooltip={!isAdmin ? ADMIN_ONLY_EXEC_SKILL_TIP : undefined}
         placeholder="选择允许该 Skill 在运行中调用的内置工具"
       />
 
@@ -398,7 +475,11 @@ export const SkillFormDrawer: React.FC<SkillFormDrawerProps> = ({
           <ProFormTextArea
             name="pipPackagesText"
             label="Python 依赖包（自动创建独立 venv 安装）"
-            placeholder="例如：openpyxl, requests"
+            disabled={!isAdmin}
+            tooltip={!isAdmin ? ADMIN_ONLY_EXEC_SKILL_TIP : undefined}
+            placeholder={
+              isAdmin ? '例如：openpyxl, requests' : '仅超级管理员可配置'
+            }
             fieldProps={{ rows: 2 }}
           />
         </Col>
@@ -406,7 +487,9 @@ export const SkillFormDrawer: React.FC<SkillFormDrawerProps> = ({
           <ProFormTextArea
             name="npmPackagesText"
             label="NPM 依赖包（自动安装到隔离目录）"
-            placeholder="例如：xlsx, marked"
+            disabled={!isAdmin}
+            tooltip={!isAdmin ? ADMIN_ONLY_EXEC_SKILL_TIP : undefined}
+            placeholder={isAdmin ? '例如：xlsx, marked' : '仅超级管理员可配置'}
             fieldProps={{ rows: 2 }}
           />
         </Col>
@@ -414,7 +497,11 @@ export const SkillFormDrawer: React.FC<SkillFormDrawerProps> = ({
           <ProFormTextArea
             name="systemBinsText"
             label="服务器系统 CLI 工具探测"
-            placeholder="例如：ffmpeg, pdftoppm"
+            disabled={!isAdmin}
+            tooltip={!isAdmin ? ADMIN_ONLY_EXEC_SKILL_TIP : undefined}
+            placeholder={
+              isAdmin ? '例如：ffmpeg, pdftoppm' : '仅超级管理员可配置'
+            }
             fieldProps={{ rows: 2 }}
           />
         </Col>

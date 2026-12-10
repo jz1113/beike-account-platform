@@ -72,8 +72,206 @@ func findRuntimeTool(name string) string {
 	return ""
 }
 
+var sensitiveEnvKeyPatterns = []string{
+	"SECRET",
+	"TOKEN",
+	"PASSWORD",
+	"PASSWD",
+	"API_KEY",
+	"APIKEY",
+	"ACCESS_KEY",
+	"ACCESSKEY",
+	"PRIVATE_KEY",
+	"PRIVATEKEY",
+	"DATABASE_URL",
+	"DSN",
+	"CREDENTIAL",
+	"COOKIE",
+	"AUTH",
+	"SESSION",
+	"SIGNING_KEY",
+	"ENCRYPTION_KEY",
+	"MASTER_KEY",
+	"BEARER",
+}
+
+const errAdminOnlyExecutableSkill = "包含可执行脚本或第三方依赖的 Skill 仅限超级管理员上传与维护"
+
+var executableSkillScriptExts = map[string]bool{
+	".py":   true,
+	".js":   true,
+	".mjs":  true,
+	".cjs":  true,
+	".sh":   true,
+	".bash": true,
+	".zsh":  true,
+	".rb":   true,
+	".pl":   true,
+	".ps1":  true,
+	".bat":  true,
+	".cmd":  true,
+}
+
+// isSensitiveEnvKey 判断环境变量键名是否包含敏感凭据关键词（大小写无关）
+func isSensitiveEnvKey(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if upper == "" {
+		return true
+	}
+	for _, pat := range sensitiveEnvKeyPatterns {
+		if strings.Contains(upper, pat) {
+			return true
+		}
+	}
+	return false
+}
+
+// isBuiltinSkillCode 判断 SkillCode 是否为平台内置受信任 Skill
+func isBuiltinSkillCode(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case SkillCodeJdSeedCopywriting,
+		SkillCodeJdSmartImageFilter,
+		SkillCodeJdProductMultiview,
+		SkillCodeJdGraphicPromptOrchestrator,
+		SkillCodeJdVideoPromptOrchestrator,
+		SkillCodeJdSeedAssetDistiller,
+		SkillCodePhotographerComposition:
+		return true
+	default:
+		return false
+	}
+}
+
+// isExecutableScriptFileName 判断文件名或路径是否具有可执行脚本扩展名
+func isExecutableScriptFileName(name string) bool {
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(name)))
+	return executableSkillScriptExts[ext]
+}
+
+// hasExecutableSkillFiles 判断 Skill 文件清单中是否包含可执行脚本文件
+func hasExecutableSkillFiles(files []model.SkillFileEntry) bool {
+	for _, f := range files {
+		if isExecutableScriptFileName(f.Path) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasRunSkillScriptTool 判断内置工具列表是否包含 run_skill_script（忽略大小写与首尾空白）
+func hasRunSkillScriptTool(tools []string) bool {
+	for _, t := range tools {
+		if strings.EqualFold(strings.TrimSpace(t), "run_skill_script") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasNonEmptyTrimmed(items []string) bool {
+	for _, item := range items {
+		if strings.TrimSpace(item) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// requiresAdminForSkillPayload 判断 Skill 是否包含可执行脚本、run_skill_script 或第三方依赖，仅限超级管理员维护
+func requiresAdminForSkillPayload(sk model.CenterSkill, hasScriptFiles bool) (bool, string) {
+	if hasScriptFiles || hasExecutableSkillFiles(sk.Files) {
+		return true, errAdminOnlyExecutableSkill
+	}
+	if isBuiltinSkillCode(sk.SkillCode) {
+		return true, errAdminOnlyExecutableSkill
+	}
+	if hasRunSkillScriptTool(sk.BuiltinTools) {
+		return true, errAdminOnlyExecutableSkill
+	}
+	for _, t := range sk.RequiredTools {
+		kind := strings.ToLower(strings.TrimSpace(t.Kind))
+		if kind == "pip" || kind == "npm" || kind == "bin" {
+			return true, errAdminOnlyExecutableSkill
+		}
+		if kind == "builtin" && strings.EqualFold(strings.TrimSpace(t.Name), "run_skill_script") {
+			return true, errAdminOnlyExecutableSkill
+		}
+	}
+	return false, ""
+}
+
+// skillStorageDirHasExecutableScripts 检查已落盘目录中是否存在可执行脚本文件，防止元数据缺失时绕过权限校验
+func (s *Server) skillStorageDirHasExecutableScripts(sk model.CenterSkill) bool {
+	if s == nil {
+		return false
+	}
+	dir := s.resolveSkillStorageDir(sk)
+	if dir == "" {
+		return false
+	}
+	found := false
+	_ = filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || d == nil || d.IsDir() {
+			return nil
+		}
+		if isExecutableScriptFileName(d.Name()) {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
+}
+
+func isCustomSkillScriptsDisabled() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("BEIKE_ALLOW_CUSTOM_SKILL_SCRIPTS")))
+	return v == "0" || v == "false" || v == "off"
+}
+
+// verifySkillHostExecTrust 复核 Skill 是否具备合法宿主机脚本执行资格：
+// 1. 平台内置签名 Skill 始终受信任放行；
+// 2. BEIKE_ALLOW_CUSTOM_SKILL_SCRIPTS=0 时一律拒绝自定义 Skill 宿主机执行；
+// 3. 自定义 Skill 必须由活跃超级管理员创建/维护，拦截非管理员历史脏数据或身份歧义记录。
+func (s *Server) verifySkillHostExecTrust(sk model.CenterSkill) error {
+	if isBuiltinSkillCode(sk.SkillCode) {
+		return nil
+	}
+	if isCustomSkillScriptsDisabled() {
+		return fmt.Errorf("已禁用自定义 Skill 宿主机脚本执行（BEIKE_ALLOW_CUSTOM_SKILL_SCRIPTS=0），仅允许执行平台内置受信任 Skill")
+	}
+	actor := strings.TrimSpace(sk.UpdatedBy)
+	if actor == "" || s == nil || s.store == nil {
+		return fmt.Errorf("安全拦截：该自定义 Skill 缺少超级管理员维护记录，已拒绝在宿主机执行脚本")
+	}
+	users, err := s.store.ListUsers()
+	if err != nil {
+		return fmt.Errorf("安全拦截：无法核验 Skill 维护者角色，已拒绝在宿主机执行脚本")
+	}
+	matchedAdmin := false
+	matchedNonAdmin := false
+	for _, u := range users {
+		sameNick := strings.TrimSpace(u.Nickname) != "" && strings.TrimSpace(u.Nickname) == actor
+		sameUser := strings.TrimSpace(u.Username) != "" && strings.EqualFold(strings.TrimSpace(u.Username), actor)
+		if !sameNick && !sameUser {
+			continue
+		}
+		if u.Role == "admin" && u.Status == 1 {
+			matchedAdmin = true
+		} else {
+			matchedNonAdmin = true
+		}
+	}
+	if !matchedAdmin || matchedNonAdmin {
+		return fmt.Errorf("安全拦截：该自定义 Skill 非超级管理员创建或维护，已拒绝在宿主机执行脚本")
+	}
+	return nil
+}
+
 func (s *Server) buildIsolatedCmdEnv(extra ...string) []string {
-	cacheBase := filepath.Join(s.store.DataDir(), "skill-cache")
+	cacheBase := filepath.Join(os.TempDir(), "beike-skill-cache")
+	if s != nil && s.store != nil {
+		cacheBase = filepath.Join(s.store.DataDir(), "skill-cache")
+	}
 	uvCache := filepath.Join(cacheBase, "uv")
 	pipCache := filepath.Join(cacheBase, "pip")
 	npmCache := filepath.Join(cacheBase, "npm")
@@ -81,19 +279,70 @@ func (s *Server) buildIsolatedCmdEnv(extra ...string) []string {
 	for _, dir := range []string{uvCache, pipCache, npmCache, fakeHome} {
 		_ = os.MkdirAll(dir, 0o755)
 	}
-	env := []string{
-		"PATH=" + buildEnhancedPath(),
-		"HOME=" + fakeHome,
-		"UV_CACHE_DIR=" + uvCache,
-		"PIP_CACHE_DIR=" + pipCache,
-		"NPM_CONFIG_CACHE=" + npmCache,
-		"PYTHONUTF8=1",
-		"PYTHONDONTWRITEBYTECODE=1",
+
+	// 采用最小白名单并显式剔除一切敏感环境变量，避免宿主机密钥/数据库凭证泄露给子进程
+	entries := make([]string, 0, 24+len(extra))
+	indexByKey := make(map[string]int, 24+len(extra))
+	setSafe := func(k, v string) {
+		k = strings.TrimSpace(k)
+		if k == "" || isSensitiveEnvKey(k) {
+			return
+		}
+		kv := k + "=" + v
+		if idx, exists := indexByKey[k]; exists {
+			entries[idx] = kv
+			return
+		}
+		indexByKey[k] = len(entries)
+		entries = append(entries, kv)
 	}
-	if sslCert := os.Getenv("SSL_CERT_FILE"); sslCert != "" {
-		env = append(env, "SSL_CERT_FILE="+sslCert)
+
+	// 1. 基础隔离与工具缓存变量
+	setSafe("PATH", buildEnhancedPath())
+	setSafe("HOME", fakeHome)
+	setSafe("UV_CACHE_DIR", uvCache)
+	setSafe("PIP_CACHE_DIR", pipCache)
+	setSafe("NPM_CONFIG_CACHE", npmCache)
+	setSafe("PYTHONUTF8", "1")
+	setSafe("PYTHONDONTWRITEBYTECODE", "1")
+
+	// 2. 按需透传宿主机非敏感系统运行基础变量（不破坏编码、临时目录与证书链）
+	for _, k := range []string{
+		"TMPDIR",
+		"TEMP",
+		"TMP",
+		"LANG",
+		"TZ",
+		"TERM",
+		"VIRTUAL_ENV",
+		"SSL_CERT_FILE",
+		"SSL_CERT_DIR",
+		"REQUESTS_CA_BUNDLE",
+		"NODE_EXTRA_CA_CERTS",
+	} {
+		if val := os.Getenv(k); val != "" {
+			setSafe(k, val)
+		}
 	}
-	return append(env, extra...)
+	for _, item := range os.Environ() {
+		k, v, ok := strings.Cut(item, "=")
+		if !ok || v == "" {
+			continue
+		}
+		if strings.HasPrefix(strings.ToUpper(k), "LC_") {
+			setSafe(k, v)
+		}
+	}
+
+	// 3. 合入显式按需注入的运行时变量（如 NODE_PATH），同样过滤误传敏感键
+	for _, item := range extra {
+		k, v, ok := strings.Cut(item, "=")
+		if !ok {
+			continue
+		}
+		setSafe(k, v)
+	}
+	return entries
 }
 
 func runToolCmd(ctx context.Context, dir string, env []string, bin string, args ...string) (string, error) {
@@ -520,6 +769,13 @@ func (s *Server) handleProvisionSkill(w http.ResponseWriter, r *http.Request) {
 	if ok, reason := canManageScopedItem(claims, sk.ScopeType, sk.ProjectKeys); !ok {
 		writeErr(w, http.StatusForbidden, reason)
 		return
+	}
+	if claims == nil || claims.Role != "admin" {
+		hasScripts := hasExecutableSkillFiles(sk.Files) || s.skillStorageDirHasExecutableScripts(*sk)
+		if needAdmin, reason := requiresAdminForSkillPayload(*sk, hasScripts); needAdmin {
+			writeErr(w, http.StatusForbidden, reason)
+			return
+		}
 	}
 	if err := s.provisionSkillSync(id); err != nil {
 		writeErr(w, http.StatusInternalServerError, "自动配置服务器环境失败: "+err.Error())
