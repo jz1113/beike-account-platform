@@ -1289,6 +1289,20 @@ func (s *Server) FilterOneJdSkuWithAIForProject(ctx context.Context, projectKey 
 			targetModel = defaultJdImageFilterModel
 		}
 	}
+	ownerSubject := jdOwnerSubjectFromContext(ctx)
+	targetSiteID := resolved.ImageFilterSiteID
+	if !isJdQuotaAlreadyReserved(ctx) {
+		if actorUser := s.resolveUserFromOwnerSubject(ownerSubject); actorUser != nil {
+			qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(ctx, actorUser, targetModel, targetSiteID, nil, "")
+			if qCode != 0 {
+				return nil, "", 0, 0, 0, quotaErrorForCode(qCode, qMsg)
+			}
+			defer releaseQuota()
+			if forcedSiteID > 0 {
+				targetSiteID = forcedSiteID
+			}
+		}
+	}
 	temp := 0.1
 	callRes, callErr := s.invokeJdImageFilterAIWithRetry(ctx, aigateway.ChatInvokeRequest{
 		Model:        targetModel,
@@ -1297,11 +1311,12 @@ func (s *Server) FilterOneJdSkuWithAIForProject(ctx context.Context, projectKey 
 		Images:       []string{sheetDataURI},
 		Temperature:  &temp,
 		MaxTokens:    6144,
-		SiteID:       resolved.ImageFilterSiteID,
+		SiteID:       targetSiteID,
 		ScopeType:    "project",
 		ProjectKey:   projectKey,
 		DisablePE:    true,
 		CreatedBy:    actorName,
+		OwnerSubject: ownerSubject,
 		ClientIP:     clientIP,
 	})
 	if callErr != nil {
@@ -1486,10 +1501,26 @@ func (s *Server) filterJdSkuImagesByBiz(w http.ResponseWriter, r *http.Request, 
 			}
 			return
 		}
+		targetModel := strings.TrimSpace(resolved.ImageFilterModel)
+		if targetModel == "" {
+			targetModel = defaultJdImageFilterModel
+		}
+		actorUser := s.resolveRequestQuotaUser(r, uid)
+		qCode, qMsg, _, releaseQuota := s.reserveActorAiQuota(r.Context(), actorUser, targetModel, resolved.ImageFilterSiteID, nil, "")
+		if qCode != 0 {
+			writeErr(w, qCode, qMsg)
+			return
+		}
+		defer releaseQuota()
+
+		filterCtx := withJdQuotaAlreadyReserved(r.Context())
+		if uid > 0 {
+			filterCtx = withJdOwnerSubject(filterCtx, fmt.Sprintf("user:%d", uid))
+		}
 		var fErr error
-		filter, nextCover, keptCnt, rejectedCnt, durationMs, fErr = s.FilterOneJdSkuWithAIForProject(r.Context(), projectKey, sku, resolved.ImageFilterModel, actorName, extractClientIP(r))
+		filter, nextCover, keptCnt, rejectedCnt, durationMs, fErr = s.FilterOneJdSkuWithAIForProject(filterCtx, projectKey, sku, resolved.ImageFilterModel, actorName, extractClientIP(r))
 		if fErr != nil {
-			writeErr(w, aiInvokeErrorStatus(fErr), fErr.Error())
+			writeErr(w, quotaOrAiInvokeErrorStatus(fErr), fErr.Error())
 			return
 		}
 	}
@@ -1798,6 +1829,16 @@ func (s *Server) startJdFilterJobByBiz(w http.ResponseWriter, r *http.Request, b
 			return
 		}
 		modelID = resolved.ImageFilterModel
+		targetModel := strings.TrimSpace(modelID)
+		if targetModel == "" {
+			targetModel = defaultJdImageFilterModel
+		}
+		if qCode, qMsg, _, releasePre := s.reserveActorAiQuota(r.Context(), s.resolveRequestQuotaUser(r, uid), targetModel, resolved.ImageFilterSiteID, nil, ""); qCode != 0 {
+			writeErr(w, qCode, qMsg)
+			return
+		} else {
+			releasePre()
+		}
 	}
 	concurrency := req.Concurrency
 	if concurrency <= 0 {
@@ -1942,7 +1983,10 @@ func isAiHardQuotaError(msg string) bool {
 	lower := strings.ToLower(msg)
 	return strings.Contains(lower, "insufficient_quota") ||
 		strings.Contains(lower, "余额不足") ||
+		strings.Contains(lower, "可用额度不足") ||
+		strings.Contains(lower, "额度不足") ||
 		strings.Contains(lower, "配额已用尽") ||
+		strings.Contains(lower, "算力额度服务暂不可用") ||
 		strings.Contains(lower, "quota exceeded") ||
 		strings.Contains(lower, "未找到支持模型")
 }
@@ -2014,7 +2058,11 @@ func (s *Server) runJdFilterJob(
 						if store.NormalizeJdSkuBizType(st.bizType) == "video" {
 							projectKey = "jd_video"
 						}
-						filterRes, _, keptC, rejC, _, err = s.FilterOneJdSkuWithAIForProject(ctx, projectKey, &target, modelID, actorName, clientIP)
+						itemCtx := ctx
+						if uid > 0 {
+							itemCtx = withJdOwnerSubject(itemCtx, fmt.Sprintf("user:%d", uid))
+						}
+						filterRes, _, keptC, rejC, _, err = s.FilterOneJdSkuWithAIForProject(itemCtx, projectKey, &target, modelID, actorName, clientIP)
 					}
 
 					if err == nil {

@@ -396,6 +396,23 @@ func (s *Server) handlePreviewJdVideoVoice(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, "请求参数无效")
 		return
 	}
+	uid, _, _, _, _ := s.actorOrgScope(r)
+	resolvedVid := s.resolveJdProjectAiConfig("jd_video")
+	if resolvedVid.HasRecord && !resolvedVid.AiEnabled {
+		writeErr(w, http.StatusForbidden, "京东视频项目尚未开启 AI 效能服务")
+		return
+	}
+	ttsModel := "speech-2.8-hd"
+	if strings.EqualFold(strings.TrimSpace(body.PreferredEngine), "doubao") {
+		ttsModel = "doubao-seed-tts-2.0"
+	}
+	qCode, qMsg, _, releaseQuota := s.reserveActorAiQuota(r.Context(), s.resolveRequestQuotaUser(r, uid), ttsModel, 0, nil, "")
+	if qCode != 0 {
+		writeErr(w, qCode, qMsg)
+		return
+	}
+	defer releaseQuota()
+
 	text := strings.TrimSpace(body.Text)
 	if text == "" {
 		text = "这件冲锋衣防风不闷汗，日常通勤出门随手抓起来穿特别省心。"
@@ -454,6 +471,24 @@ func (s *Server) handleGenerateJdSkuVideo(w http.ResponseWriter, r *http.Request
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	clientIP := extractClientIP(r)
 
+	resolvedVid := s.resolveJdProjectAiConfig("jd_video")
+	if resolvedVid.HasRecord && !resolvedVid.AiEnabled {
+		writeErr(w, http.StatusForbidden, "京东视频项目尚未开启 AI 效能服务")
+		return
+	}
+	videoModel := s.pickJdVideoModel(resolvedVid.VideoModel)
+	qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(r.Context(), s.resolveRequestQuotaUser(r, uid), videoModel, resolvedVid.VideoSiteID, nil, "")
+	if qCode != 0 {
+		writeErr(w, qCode, qMsg)
+		return
+	}
+	handedOffQuota := false
+	defer func() {
+		if !handedOffQuota {
+			releaseQuota()
+		}
+	}()
+
 	if req.ResumeJobID > 0 {
 		s.reconcileZombieJdVideoJobs()
 		existingJob, gErr := s.store.GetJdVideoJob(req.ResumeJobID)
@@ -504,11 +539,20 @@ func (s *Server) handleGenerateJdSkuVideo(w http.ResponseWriter, r *http.Request
 		}
 		resumeID := existingJob.ID
 		resumeSlot := existingJob.SlotIndex
+		handedOffQuota = true
 		go func() {
+			defer releaseQuota()
 			defer releaseVideoSlotInFlight(sku.ID, resumeSlot)
 			defer unmarkJdVideoJobInFlight(resumeID)
 			bgCtx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 			defer cancel()
+			bgCtx = withJdQuotaAlreadyReserved(bgCtx)
+			if uid > 0 {
+				bgCtx = withJdOwnerSubject(bgCtx, fmt.Sprintf("user:%d", uid))
+			}
+			if forcedSiteID > 0 {
+				bgCtx = withJdStrictSelfHostRoute(bgCtx, forcedSiteID, s.nonSelfHostSiteIDs())
+			}
 			_, _ = s.ExecuteJdVideoJob(bgCtx, resumeID, execOpts)
 		}()
 		latestJob, _ := s.store.GetJdVideoJob(resumeID)
@@ -561,11 +605,20 @@ func (s *Server) handleGenerateJdSkuVideo(w http.ResponseWriter, r *http.Request
 		CopywritingModel: strings.TrimSpace(req.CopywritingModel),
 		ClientIP:         clientIP,
 	}
+	handedOffQuota = true
 	go func() {
+		defer releaseQuota()
 		defer releaseVideoSlotInFlight(sku.ID, slotIdx)
 		defer unmarkJdVideoJobInFlight(jobID)
 		bgCtx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 		defer cancel()
+		bgCtx = withJdQuotaAlreadyReserved(bgCtx)
+		if uid > 0 {
+			bgCtx = withJdOwnerSubject(bgCtx, fmt.Sprintf("user:%d", uid))
+		}
+		if forcedSiteID > 0 {
+			bgCtx = withJdStrictSelfHostRoute(bgCtx, forcedSiteID, s.nonSelfHostSiteIDs())
+		}
 		_, _ = s.ExecuteJdVideoJob(bgCtx, jobID, execOpts)
 	}()
 
@@ -590,6 +643,18 @@ func (s *Server) handleStartJdVideoBatchJob(w http.ResponseWriter, r *http.Reque
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.SkuPoolIDs) == 0 {
 		writeErr(w, http.StatusBadRequest, "请选择至少一个商品 SKU")
 		return
+	}
+	resolvedVid := s.resolveJdProjectAiConfig("jd_video")
+	if resolvedVid.HasRecord && !resolvedVid.AiEnabled {
+		writeErr(w, http.StatusForbidden, "京东视频项目尚未开启 AI 效能服务")
+		return
+	}
+	videoModel := s.pickJdVideoModel(resolvedVid.VideoModel)
+	if qCode, qMsg, _, releasePre := s.reserveActorAiQuota(r.Context(), s.resolveRequestQuotaUser(r, uid), videoModel, resolvedVid.VideoSiteID, nil, ""); qCode != 0 {
+		writeErr(w, qCode, qMsg)
+		return
+	} else {
+		releasePre()
 	}
 	if req.Concurrency <= 0 || req.Concurrency > 3 {
 		req.Concurrency = 2
@@ -694,8 +759,29 @@ func (s *Server) handleStartJdVideoBatchJob(w http.ResponseWriter, r *http.Reque
 					if ctx.Err() != nil {
 						return
 					}
+					var releaseSlotQuota func() = func() {}
+					slotCtx := ctx
+					if uid > 0 {
+						slotCtx = withJdOwnerSubject(slotCtx, fmt.Sprintf("user:%d", uid))
+						qCode, qMsg, forcedSiteID, rel := s.reserveActorAiQuota(slotCtx, s.resolveRequestQuotaUser(nil, uid), videoModel, resolvedVid.VideoSiteID, nil, "")
+						if qCode != 0 {
+							globalJdVideoBatchState.mu.Lock()
+							globalJdVideoBatchState.status.Done++
+							globalJdVideoBatchState.status.Failed++
+							globalJdVideoBatchState.status.LastError = qMsg
+							globalJdVideoBatchState.mu.Unlock()
+							cancel()
+							return
+						}
+						releaseSlotQuota = rel
+						slotCtx = withJdQuotaAlreadyReserved(slotCtx)
+						if forcedSiteID > 0 {
+							slotCtx = withJdStrictSelfHostRoute(slotCtx, forcedSiteID, s.nonSelfHostSiteIDs())
+						}
+					}
 					slotIdx, _, allocErr := s.allocateAndMarkJdVideoSlot(sku, 0)
 					if allocErr != nil {
+						releaseSlotQuota()
 						globalJdVideoBatchState.mu.Lock()
 						globalJdVideoBatchState.status.Done++
 						globalJdVideoBatchState.status.Failed++
@@ -726,12 +812,13 @@ func (s *Server) handleStartJdVideoBatchJob(w http.ResponseWriter, r *http.Reque
 						globalJdVideoBatchState.mu.Lock()
 						globalJdVideoBatchState.status.RecentJobIDs = append(globalJdVideoBatchState.status.RecentJobIDs, jobID)
 						globalJdVideoBatchState.mu.Unlock()
-						_, runErr := s.ExecuteJdVideoJob(ctx, jobID, JdVideoExecOptions{
+						_, runErr := s.ExecuteJdVideoJob(slotCtx, jobID, JdVideoExecOptions{
 							AutoMultiview:    req.AutoMultiview,
 							ImageModel:       req.ImageModel,
 							CopywritingModel: req.CopywritingModel,
 							ClientIP:         clientIP,
 						})
+						releaseSlotQuota()
 						unmarkJdVideoJobInFlight(jobID)
 						releaseVideoSlotInFlight(sku.ID, slotIdx)
 						globalJdVideoBatchState.mu.Lock()
@@ -744,6 +831,7 @@ func (s *Server) handleStartJdVideoBatchJob(w http.ResponseWriter, r *http.Reque
 						}
 						globalJdVideoBatchState.mu.Unlock()
 					} else {
+						releaseSlotQuota()
 						releaseVideoSlotInFlight(sku.ID, slotIdx)
 						globalJdVideoBatchState.mu.Lock()
 						globalJdVideoBatchState.status.Done++
@@ -982,7 +1070,7 @@ func (s *Server) handleRemuxJdVideoItem(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, "无效的内容 ID")
 		return
 	}
-	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
+	uid, orgID, _, _, isSupplier := s.actorOrgScope(r)
 	unlock := lockJdVideoRemux(contentID)
 	defer unlock()
 
@@ -1120,6 +1208,13 @@ func (s *Server) handleRemuxJdVideoItem(w http.ResponseWriter, r *http.Request) 
 	var ttsRes *aigateway.TTSInvokeResult
 	var engineUsed string
 	if audioMode == "voiceover" {
+		qCode, qMsg, _, releaseQuota := s.reserveActorAiQuota(r.Context(), s.resolveRequestQuotaUser(r, uid), "speech-2.8-hd", 0, nil, "")
+		if qCode != 0 {
+			writeErr(w, qCode, qMsg)
+			return
+		}
+		defer releaseQuota()
+
 		chosen := aigateway.SelectJdVideoVoice(recipe.TargetGender, recipe.TargetAgeGroup, item.SkuID, item.SlotIndex, nil, voicePoolID)
 		voicePoolID = chosen.ID
 		var ttsErr error

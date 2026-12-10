@@ -174,6 +174,11 @@ type Server struct {
 	hostUserResolverMu    sync.RWMutex
 	hostUserResolverCache *hostUserResolver
 	hostUserResolverExp   time.Time
+	pendingQuotaMu        sync.Mutex
+	pendingQuotas         map[int64]map[string]int64
+	pendingQuotaOpMap     map[string]int64
+	pendingQuotaSeq       atomic.Uint64
+	estimateQuotaFn       func(modelID string) int64
 }
 
 func New(st *store.Store, jwtSecret, staticDir string) *Server {

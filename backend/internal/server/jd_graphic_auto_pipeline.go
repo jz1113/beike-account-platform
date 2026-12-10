@@ -160,17 +160,20 @@ func (s *Server) prepareJdPostImageRouteAndQuota(
 	resolved resolvedJdGraphicAiConfig,
 	runMode string,
 	uid int64,
-) (jdPostImageRoute, int, error) {
+) (jdPostImageRoute, func(), int, error) {
+	noop := func() {}
 	route, status, err := s.resolveJdPostImageModelRoute(ctx, req, resolved, runMode)
 	if err != nil {
-		return jdPostImageRoute{}, status, err
+		return jdPostImageRoute{}, noop, status, err
 	}
 	if uid > 0 {
 		user, _ := s.store.GetUserByID(uid)
 		if user != nil {
-			if qCode, qMsg, forcedSiteID := s.checkActorAiQuotaAvailableForRoute(ctx, user, route.imageModel, route.targetSiteID, nil); qCode != 0 {
-				return jdPostImageRoute{}, qCode, errors.New(qMsg)
-			} else if forcedSiteID > 0 {
+			qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(ctx, user, route.imageModel, route.targetSiteID, nil, "")
+			if qCode != 0 {
+				return jdPostImageRoute{}, noop, qCode, errors.New(qMsg)
+			}
+			if forcedSiteID > 0 {
 				// 0 额度用户仅放行实时连通的自建站点，开启严格自建门禁并封堵后续重试回退至付费站点的穿透扣费路径
 				if route.targetSiteID == 0 {
 					route.targetSiteID = forcedSiteID
@@ -178,9 +181,10 @@ func (s *Server) prepareJdPostImageRouteAndQuota(
 				route.strictSelfHost = true
 				route.baseExcludedSites = s.nonSelfHostSiteIDs()
 			}
+			return route, releaseQuota, http.StatusOK, nil
 		}
 	}
-	return route, http.StatusOK, nil
+	return route, noop, http.StatusOK, nil
 }
 
 type jdAutoGeneratePostReq = JdAutoGeneratePostReq
@@ -377,10 +381,15 @@ func (s *Server) handleGenerateJdSkuPost(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		runMode := normalizeJdPostRunMode(req.Mode)
-		route, rStatus, rErr := s.prepareJdPostImageRouteAndQuota(ctx, req, resolved, runMode, uid)
+		route, releaseQuota, rStatus, rErr := s.prepareJdPostImageRouteAndQuota(ctx, req, resolved, runMode, uid)
 		if rErr != nil {
 			writeErr(w, rStatus, rErr.Error())
 			return
+		}
+		defer releaseQuota()
+		ctx = withJdQuotaAlreadyReserved(ctx)
+		if route.strictSelfHost && route.targetSiteID > 0 {
+			ctx = withJdStrictSelfHostRoute(ctx, route.targetSiteID, route.baseExcludedSites)
 		}
 		ctx = withJdPostResolvedRoute(ctx, route)
 	}
@@ -420,9 +429,15 @@ func (s *Server) GenerateOneJdSkuPost(
 	if !hasPrecheckedRoute {
 		var rStatus int
 		var rErr error
-		route, rStatus, rErr = s.prepareJdPostImageRouteAndQuota(ctx, req, resolved, runMode, uid)
+		var releaseQuota func()
+		route, releaseQuota, rStatus, rErr = s.prepareJdPostImageRouteAndQuota(ctx, req, resolved, runMode, uid)
 		if rErr != nil {
 			return nil, rStatus, rErr
+		}
+		defer releaseQuota()
+		ctx = withJdQuotaAlreadyReserved(ctx)
+		if route.strictSelfHost && route.targetSiteID > 0 {
+			ctx = withJdStrictSelfHostRoute(ctx, route.targetSiteID, route.baseExcludedSites)
 		}
 	}
 
@@ -1707,11 +1722,21 @@ func (s *Server) handleEnqueueJdAutoProduceByBiz(w http.ResponseWriter, r *http.
 		return
 	}
 	stage := normalizeJdAutoProduceStage(req.Stage)
+	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
+	var gateModel string
+	var gateSiteID int64
 	if bizType == "video" {
 		resolved := s.resolveJdProjectAiConfig("jd_video")
 		if resolved.HasRecord && !resolved.AiEnabled {
 			writeErr(w, http.StatusForbidden, "京东视频项目尚未开启 AI 效能服务")
 			return
+		}
+		if stage == "multiview" {
+			gateModel = s.pickJdMultiviewImageModelForProject("jd_video", resolved.MultiviewModel)
+			gateSiteID = resolved.MultiviewSiteID
+		} else {
+			gateModel = s.pickJdVideoModel(resolved.VideoModel)
+			gateSiteID = resolved.VideoSiteID
 		}
 	} else {
 		resolved := s.resolveJdGraphicAiConfig()
@@ -1719,12 +1744,24 @@ func (s *Server) handleEnqueueJdAutoProduceByBiz(w http.ResponseWriter, r *http.
 			writeErr(w, http.StatusForbidden, "京东图文项目尚未开启 AI 效能服务")
 			return
 		}
+		if stage == "multiview" {
+			gateModel = s.pickJdMultiviewImageModelForProject("jd_graphic", resolved.MultiviewModel)
+			gateSiteID = resolved.MultiviewSiteID
+		} else {
+			gateModel = s.pickJdPostImageModel(resolved.ImageModel)
+			gateSiteID = resolved.ImageSiteID
+		}
+	}
+	if qCode, qMsg, _, releasePre := s.reserveActorAiQuota(r.Context(), s.resolveRequestQuotaUser(r, uid), gateModel, gateSiteID, nil, ""); qCode != 0 {
+		writeErr(w, qCode, qMsg)
+		return
+	} else {
+		releasePre()
 	}
 	if !s.jdAutoProduceActive.Load() {
 		s.StartJdAutoProduceWorker(s.baseLifecycleContext())
 	}
 
-	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
 	clientIP := extractClientIP(r)
 	seen := make(map[int64]bool, len(req.IDs))
 	enqueued := 0
@@ -1939,6 +1976,10 @@ func (s *Server) runOneJdAutoProduce(ctx context.Context, req jdAutoProduceReq) 
 		orgName = sku.OrgName
 	}
 
+	if req.uid > 0 {
+		ctx = withJdOwnerSubject(ctx, fmt.Sprintf("user:%d", req.uid))
+	}
+
 	if stage == "multiview" {
 		projectKey := "jd_graphic"
 		if bizType == "video" {
@@ -1952,11 +1993,23 @@ func (s *Server) runOneJdAutoProduce(ctx context.Context, req jdAutoProduceReq) 
 			return nil
 		}
 		mvCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+		defer cancel()
+		if req.uid > 0 {
+			mvModel := s.pickJdMultiviewImageModelForProject(projectKey, resolvedProj.MultiviewModel)
+			qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(mvCtx, s.resolveRequestQuotaUser(nil, req.uid), mvModel, resolvedProj.MultiviewSiteID, nil, "")
+			if qCode != 0 {
+				return errors.New(qMsg)
+			}
+			defer releaseQuota()
+			mvCtx = withJdQuotaAlreadyReserved(mvCtx)
+			if forcedSiteID > 0 {
+				mvCtx = withJdStrictSelfHostRoute(mvCtx, forcedSiteID, s.nonSelfHostSiteIDs())
+			}
+		}
 		_, mvErr := s.GenerateOneJdSkuMultiview(mvCtx, *sku, jdMultiviewGenerateReq{
 			LabelMode:    "none",
 			ReuseIfReady: true,
 		}, actorName, req.clientIP)
-		cancel()
 		return mvErr
 	}
 
@@ -1971,6 +2024,7 @@ func (s *Server) runOneJdAutoProduce(ctx context.Context, req jdAutoProduceReq) 
 		if resolved.HasRecord && !resolved.AiEnabled {
 			return nil
 		}
+		videoModel := s.pickJdVideoModel(resolved.VideoModel)
 		detail, dErr := s.store.GetJdSkuPoolWithItemsByBiz("video", sku.OrgID, sku.ID, sku.SkuID)
 		if dErr != nil || detail == nil || detail.Item == nil {
 			return dErr
@@ -1989,8 +2043,19 @@ func (s *Server) runOneJdAutoProduce(ctx context.Context, req jdAutoProduceReq) 
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			var releaseSlotQuota func() = func() {}
+			var forcedSiteID int64
+			if req.uid > 0 {
+				qCode, qMsg, fSiteID, rel := s.reserveActorAiQuota(ctx, s.resolveRequestQuotaUser(nil, req.uid), videoModel, resolved.VideoSiteID, nil, "")
+				if qCode != 0 {
+					return errors.New(qMsg)
+				}
+				releaseSlotQuota = rel
+				forcedSiteID = fSiteID
+			}
 			slotIdx, _, allocErr := s.allocateAndMarkJdVideoSlot(*sku, 0)
 			if allocErr != nil {
+				releaseSlotQuota()
 				break
 			}
 			jobCode := fmt.Sprintf("JDV-A-%d-S%d-%d", sku.ID, slotIdx, time.Now().Unix()%100000)
@@ -2011,15 +2076,23 @@ func (s *Server) runOneJdAutoProduce(ctx context.Context, req jdAutoProduceReq) 
 			}
 			jdVideoReconcileMu.RUnlock()
 			if cErr != nil || jobID <= 0 {
+				releaseSlotQuota()
 				releaseVideoSlotInFlight(sku.ID, slotIdx)
 				break
 			}
 			slotCtx, cancel := context.WithTimeout(ctx, 20*time.Minute)
+			if req.uid > 0 {
+				slotCtx = withJdQuotaAlreadyReserved(slotCtx)
+				if forcedSiteID > 0 {
+					slotCtx = withJdStrictSelfHostRoute(slotCtx, forcedSiteID, s.nonSelfHostSiteIDs())
+				}
+			}
 			_, _ = s.ExecuteJdVideoJob(slotCtx, jobID, JdVideoExecOptions{
 				AutoMultiview: stage != "post",
 				ClientIP:      req.clientIP,
 			})
 			cancel()
+			releaseSlotQuota()
 			unmarkJdVideoJobInFlight(jobID)
 			releaseVideoSlotInFlight(sku.ID, slotIdx)
 		}

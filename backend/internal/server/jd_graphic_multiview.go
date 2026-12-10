@@ -1697,6 +1697,25 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 	var qaHealedOnce bool
 
 	desiredImageModel := s.pickJdMultiviewImageModelForProject(projectKey, resolved.MultiviewModel)
+	strictRoute, isStrictSelfHost := jdStrictSelfHostRouteFromContext(ctx)
+	if !isJdQuotaAlreadyReserved(ctx) {
+		if actorUser := s.resolveUserFromOwnerSubject(jdOwnerSubjectFromContext(ctx)); actorUser != nil {
+			qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(ctx, actorUser, desiredImageModel, resolved.MultiviewSiteID, nil, "")
+			if qCode != 0 {
+				return nil, quotaErrorForCode(qCode, qMsg), false
+			}
+			defer releaseQuota()
+			ctx = withJdQuotaAlreadyReserved(ctx)
+			if forcedSiteID > 0 {
+				strictRoute = jdStrictSelfHostRoute{
+					SiteID:         forcedSiteID,
+					ExcludeSiteIDs: s.nonSelfHostSiteIDs(),
+				}
+				isStrictSelfHost = true
+				ctx = withJdStrictSelfHostRoute(ctx, forcedSiteID, strictRoute.ExcludeSiteIDs)
+			}
+		}
+	}
 	isFailedRetryNeedingFresh := sku.Multiview != nil && strings.EqualFold(strings.TrimSpace(sku.Multiview.Status), "failed") &&
 		(strings.Contains(sku.Multiview.Error, "成图质检未通过") ||
 			strings.Contains(sku.Multiview.Error, "实证视角违规") ||
@@ -1765,6 +1784,9 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 						promptGenModel = pm
 					}
 				} else {
+					if isStrictSelfHost {
+						return nil, errQuotaInsufficient, false
+					}
 					spec, sErr := s.analyzeSkuForMultiviewSpec(ctx, sku, refImages, promptGenModel, actorName)
 					if sErr != nil {
 						return nil, sErr, false
@@ -1867,7 +1889,7 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 			execState.Submitted = false
 			_ = s.store.UpdateJdSkuMultiview(sku.ID, &mv)
 
-			task, subErr := aigateway.SubmitImageGeneration(ctx, s.store, aigateway.ImageInvokeRequest{
+			imgReq := aigateway.ImageInvokeRequest{
 				Model:        imageModel,
 				Prompt:       finalPrompt,
 				AspectRatio:  "16:9",
@@ -1882,7 +1904,13 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 				CreatedBy:    actorName,
 				OwnerSubject: jdOwnerSubjectFromContext(ctx),
 				ClientIP:     clientIP,
-			})
+			}
+			if isStrictSelfHost {
+				imgReq.SiteID = strictRoute.SiteID
+				imgReq.StrictSelfHost = true
+				imgReq.ExcludeSiteIDs = strictRoute.ExcludeSiteIDs
+			}
+			task, subErr := aigateway.SubmitImageGeneration(ctx, s.store, imgReq)
 			if subErr != nil {
 				var acceptedErr *aigateway.AcceptedTaskSaveError
 				if errors.As(subErr, &acceptedErr) {
@@ -1933,7 +1961,7 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 		}
 
 		var vlmDefect string
-		needVLM := techDefect == "" && decodedImg != nil && (decodedImg.Bounds().Dx() >= 512 || req.ForceVisualQA)
+		needVLM := !isStrictSelfHost && techDefect == "" && decodedImg != nil && (decodedImg.Bounds().Dx() >= 512 || req.ForceVisualQA)
 		if needVLM {
 			if len(refImages) == 0 {
 				if loadedRefs, rErr := s.resolveJdMultiviewRefs(ctx, sku, maxJdMultiviewRefs); rErr == nil {
@@ -2622,13 +2650,39 @@ func (s *Server) generateJdSkuMultiviewByBiz(w http.ResponseWriter, r *http.Requ
 		req.ForceRegeneratePrompt = true
 	}
 
+	resolved := s.resolveJdProjectAiConfig(projectKey)
+	if resolved.HasRecord && !resolved.AiEnabled {
+		if projectKey == "jd_video" {
+			writeErr(w, http.StatusForbidden, "京东视频项目尚未开启 AI 效能服务")
+		} else {
+			writeErr(w, http.StatusForbidden, "京东图文项目尚未开启 AI 效能服务")
+		}
+		return
+	}
+
 	mvCtx := r.Context()
 	if uid > 0 {
 		mvCtx = withJdOwnerSubject(mvCtx, fmt.Sprintf("user:%d", uid))
 	}
+	labelMode := normalizeJdMultiviewLabelMode(req.LabelMode)
+	willReuseReady := req.ReuseIfReady && isJdSkuMultiviewReady(*sku) && (labelMode == "" || sku.Multiview.LabelMode == labelMode)
+	if !willReuseReady {
+		desiredImageModel := s.pickJdMultiviewImageModelForProject(projectKey, resolved.MultiviewModel)
+		actorUser := s.resolveRequestQuotaUser(r, uid)
+		qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(mvCtx, actorUser, desiredImageModel, resolved.MultiviewSiteID, nil, "")
+		if qCode != 0 {
+			writeErr(w, qCode, qMsg)
+			return
+		}
+		defer releaseQuota()
+		mvCtx = withJdQuotaAlreadyReserved(mvCtx)
+		if forcedSiteID > 0 {
+			mvCtx = withJdStrictSelfHostRoute(mvCtx, forcedSiteID, s.nonSelfHostSiteIDs())
+		}
+	}
 	mv, err := s.GenerateOneJdSkuMultiview(mvCtx, *sku, req, actorName, extractClientIP(r))
 	if err != nil {
-		writeErr(w, aiInvokeErrorStatus(err), err.Error())
+		writeErr(w, quotaOrAiInvokeErrorStatus(err), err.Error())
 		return
 	}
 
@@ -2738,6 +2792,14 @@ func (s *Server) startJdMultiviewJobByBiz(w http.ResponseWriter, r *http.Request
 		}
 		return
 	}
+	imageModel := s.pickJdMultiviewImageModelForProject(projectKey, resolved.MultiviewModel)
+	promptGenModel := s.pickJdMultiviewVlmModelForProject(projectKey, resolved.PromptGenModel)
+	if qCode, qMsg, _, releasePre := s.reserveActorAiQuota(r.Context(), s.resolveRequestQuotaUser(r, uid), imageModel, resolved.MultiviewSiteID, nil, ""); qCode != 0 {
+		writeErr(w, qCode, qMsg)
+		return
+	} else {
+		releasePre()
+	}
 
 	catLevel := normalizeJdMultiviewCategoryLevel(req.CategoryLevel)
 	perLimit := req.PerCategoryLimit
@@ -2818,9 +2880,6 @@ func (s *Server) startJdMultiviewJobByBiz(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, "当前筛选范围内没有需要生成 16:9 多视图的 SKU（已生满每类目限额或尚无已筛就绪图）")
 		return
 	}
-
-	imageModel := s.pickJdMultiviewImageModelForProject(projectKey, resolved.MultiviewModel)
-	promptGenModel := s.pickJdMultiviewVlmModelForProject(projectKey, resolved.PromptGenModel)
 
 	st := s.getJdMultiviewJobStateByBiz(bizType)
 	st.mu.Lock()
@@ -2992,7 +3051,11 @@ func (s *Server) runJdMultiviewJobForProject(
 					syncGateStatus()
 					st.mu.Unlock()
 
-					_, err, postSubmitTransient := s.generateOneJdSkuMultiviewTracked(ctx, sku, genReq, actorName, clientIP, execState)
+					itemCtx := ctx
+					if uid > 0 {
+						itemCtx = withJdOwnerSubject(itemCtx, fmt.Sprintf("user:%d", uid))
+					}
+					_, err, postSubmitTransient := s.generateOneJdSkuMultiviewTracked(itemCtx, sku, genReq, actorName, clientIP, execState)
 
 					if err == nil {
 						gate.OnSuccess()

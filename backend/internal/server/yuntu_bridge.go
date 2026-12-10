@@ -23,6 +23,8 @@ type YuntuBridge struct {
 	runtime        *yuntuembed.Runtime
 	quotaMu        sync.Mutex
 	quotaSnapshots map[int64]quotaSnapshot
+	pendingQuotaMu sync.Mutex
+	pendingQuotas  map[int64]map[string]int64
 	wbPoolOnce     sync.Once
 	wbPool         *jdWanbangGatewayPool
 }
@@ -152,12 +154,106 @@ func (b *YuntuBridge) SyncUserQuota(ctx context.Context, u *model.User) error {
 	return b.runtime.SyncUserQuota(ctx, b.toEnterpriseIdentity(ctx, current))
 }
 
-// GetUserQuotaSummary 实现 server.YuntuSyncHook。
+// GetUserQuotaSummary 实现 server.YuntuSyncHook（叠加本进程内尚未落账的在途预占微积分）。
 func (b *YuntuBridge) GetUserQuotaSummary(ctx context.Context, userID int64) (int64, int64, bool) {
 	if b == nil || b.runtime == nil {
 		return 0, 0, false
 	}
-	return b.runtime.GetUserQuotaSummary(ctx, userID)
+	used, reserved, ok := b.runtime.GetUserQuotaSummary(ctx, userID)
+	if !ok {
+		return 0, 0, false
+	}
+	return used, reserved + b.localPendingQuotaSum(userID), true
+}
+
+func (b *YuntuBridge) localPendingQuotaSum(userID int64) int64 {
+	if b == nil || userID <= 0 {
+		return 0
+	}
+	b.pendingQuotaMu.Lock()
+	defer b.pendingQuotaMu.Unlock()
+	return b.localPendingQuotaSumLocked(userID, "")
+}
+
+func (b *YuntuBridge) localPendingQuotaSumLocked(userID int64, excludeOpID string) int64 {
+	if b == nil || b.pendingQuotas == nil {
+		return 0
+	}
+	ops := b.pendingQuotas[userID]
+	if len(ops) == 0 {
+		return 0
+	}
+	var sum int64
+	for op, micros := range ops {
+		if excludeOpID != "" && op == excludeOpID {
+			continue
+		}
+		if micros > 0 {
+			sum += micros
+		}
+	}
+	return sum
+}
+
+// ReserveQuota 实现 server.YuntuQuotaReserver：对有限额度用户执行原子余额检查与本地在途微积分预占。
+func (b *YuntuBridge) ReserveQuota(ctx context.Context, u *model.User, estimatedMicros int64, opID, modelID string) error {
+	if u == nil || u.AiQuotaMicros < 0 {
+		return nil
+	}
+	if b == nil || b.runtime == nil {
+		return errQuotaServiceUnavailable
+	}
+	if estimatedMicros <= 0 {
+		estimatedMicros = defaultEstimatedQuotaMicros(modelID)
+	}
+	op := strings.TrimSpace(opID)
+	if op == "" {
+		op = fmt.Sprintf("bridge_%d_%d", u.ID, time.Now().UnixNano())
+	}
+
+	b.pendingQuotaMu.Lock()
+	defer b.pendingQuotaMu.Unlock()
+
+	used, reserved, ok := b.runtime.GetUserQuotaSummary(ctx, u.ID)
+	if !ok {
+		return errQuotaServiceUnavailable
+	}
+	localPending := b.localPendingQuotaSumLocked(u.ID, op)
+	remaining := u.AiQuotaMicros - used - reserved - localPending
+	if remaining <= 0 || ((localPending > 0 || reserved > 0) && remaining < estimatedMicros) {
+		return errQuotaInsufficient
+	}
+	if b.pendingQuotas == nil {
+		b.pendingQuotas = make(map[int64]map[string]int64)
+	}
+	if b.pendingQuotas[u.ID] == nil {
+		b.pendingQuotas[u.ID] = make(map[string]int64)
+	}
+	b.pendingQuotas[u.ID][op] = estimatedMicros
+	return nil
+}
+
+// ReleaseQuota 实现 server.YuntuQuotaReserver：幂等释放在途微积分预占并清理空桶。
+func (b *YuntuBridge) ReleaseQuota(_ context.Context, userID int64, opID string) error {
+	if b == nil || userID <= 0 {
+		return nil
+	}
+	op := strings.TrimSpace(opID)
+	if op == "" {
+		return nil
+	}
+	b.pendingQuotaMu.Lock()
+	defer b.pendingQuotaMu.Unlock()
+	if b.pendingQuotas == nil {
+		return nil
+	}
+	if ops := b.pendingQuotas[userID]; ops != nil {
+		delete(ops, op)
+		if len(ops) == 0 {
+			delete(b.pendingQuotas, userID)
+		}
+	}
+	return nil
 }
 
 // SyncChannels 实现 server.YuntuSyncHook。

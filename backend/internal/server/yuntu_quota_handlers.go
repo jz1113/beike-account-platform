@@ -33,6 +33,12 @@ type YuntuSyncHook interface {
 	RecordHostAiTask(ctx context.Context, input any) error
 }
 
+// YuntuQuotaReserver 为可选的配额原子预占与释放扩展接口（支持桥接层下沉并发防超支，且不破坏既有 YuntuSyncHook mock）
+type YuntuQuotaReserver interface {
+	ReserveQuota(ctx context.Context, u *model.User, estimatedMicros int64, opID, modelID string) error
+	ReleaseQuota(ctx context.Context, userID int64, opID string) error
+}
+
 // SetYuntuHook 挂载贝壳云图联动钩子并自动启用宿主 AI 任务实时入账观察者
 func (s *Server) SetYuntuHook(hook YuntuSyncHook) {
 	s.yuntuHook = hook

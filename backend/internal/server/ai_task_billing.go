@@ -2,16 +2,69 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	yuntuembed "beike.local/cloud/src/backend/embed"
 	"meituan-novel-backend/internal/aigateway"
 	"meituan-novel-backend/internal/model"
 )
+
+var (
+	errQuotaServiceUnavailable = errors.New("算力额度服务暂不可用，请稍后重试")
+	errQuotaInsufficient       = errors.New("当前 AI 可用额度不足（剩余 0.00 积分），请联系业务主管或平台超管补充额度")
+)
+
+type jdQuotaReservedCtxKey struct{}
+
+type jdStrictSelfHostRouteCtxKey struct{}
+
+type jdStrictSelfHostRoute struct {
+	SiteID         int64
+	ExcludeSiteIDs []int64
+}
+
+func withJdQuotaAlreadyReserved(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, jdQuotaReservedCtxKey{}, true)
+}
+
+func isJdQuotaAlreadyReserved(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(jdQuotaReservedCtxKey{}).(bool)
+	return v
+}
+
+func withJdStrictSelfHostRoute(ctx context.Context, siteID int64, excludeSiteIDs []int64) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if siteID <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, jdStrictSelfHostRouteCtxKey{}, jdStrictSelfHostRoute{
+		SiteID:         siteID,
+		ExcludeSiteIDs: append([]int64(nil), excludeSiteIDs...),
+	})
+}
+
+func jdStrictSelfHostRouteFromContext(ctx context.Context) (jdStrictSelfHostRoute, bool) {
+	if ctx == nil {
+		return jdStrictSelfHostRoute{}, false
+	}
+	v, ok := ctx.Value(jdStrictSelfHostRouteCtxKey{}).(jdStrictSelfHostRoute)
+	return v, ok && v.SiteID > 0
+}
 
 type hostUserResolver struct {
 	byID       map[int64]*model.User
@@ -245,7 +298,184 @@ func (s *Server) InstallAiTaskBillingObserver() {
 		if err := s.yuntuHook.RecordHostAiTask(context.Background(), s.toHostAiTaskInput(t, nil, deduct)); err != nil {
 			log.Printf("实时记录 AI 任务 %s 算力账单失败: %v", t.TaskID, err)
 		}
+		if st == "SUCCEEDED" || st == "FAILED" {
+			s.releasePendingQuotaByOp(t.TaskID)
+		}
 	})
+}
+
+func defaultEstimatedQuotaMicros(modelID string) int64 {
+	low := strings.ToLower(strings.TrimSpace(modelID))
+	switch {
+	case strings.Contains(low, "magi"),
+		strings.Contains(low, "video"),
+		strings.Contains(low, "kling"),
+		strings.Contains(low, "sora"),
+		strings.Contains(low, "veo"),
+		strings.Contains(low, "seedance"),
+		strings.Contains(low, "vidu"):
+		return 2_000_000 // 视频生成单次预估 2.0 积分
+	case strings.Contains(low, "image"),
+		strings.Contains(low, "banana"),
+		strings.Contains(low, "flux"),
+		strings.Contains(low, "midjourney"),
+		strings.Contains(low, "sunburst"),
+		strings.Contains(low, "flare"):
+		return 600_000 // 图像生成单次预估 0.6 积分
+	case strings.Contains(low, "tts"),
+		strings.Contains(low, "speech"),
+		strings.Contains(low, "audio"):
+		return 100_000 // 语音合成单次预估 0.1 积分
+	default:
+		return 100_000 // 文本/视觉多模态对话单次预估 0.1 积分
+	}
+}
+
+func (s *Server) estimateAiCallQuotaMicros(modelID string) int64 {
+	if s != nil && s.estimateQuotaFn != nil {
+		if v := s.estimateQuotaFn(modelID); v > 0 {
+			return v
+		}
+	}
+	return defaultEstimatedQuotaMicros(modelID)
+}
+
+func (s *Server) nextPendingQuotaOpID(userID int64) string {
+	var seq uint64
+	if s != nil {
+		seq = s.pendingQuotaSeq.Add(1)
+	}
+	return fmt.Sprintf("quota_op_%d_%d", userID, seq)
+}
+
+func (s *Server) localPendingQuotaSumLocked(userID int64, excludeOpID string) int64 {
+	if s == nil || s.pendingQuotas == nil || userID <= 0 {
+		return 0
+	}
+	ops := s.pendingQuotas[userID]
+	if len(ops) == 0 {
+		return 0
+	}
+	var sum int64
+	for op, micros := range ops {
+		if excludeOpID != "" && op == excludeOpID {
+			continue
+		}
+		if micros > 0 {
+			sum += micros
+		}
+	}
+	return sum
+}
+
+func (s *Server) getLocalPendingQuotaMicros(userID int64) int64 {
+	if s == nil || userID <= 0 {
+		return 0
+	}
+	s.pendingQuotaMu.Lock()
+	defer s.pendingQuotaMu.Unlock()
+	return s.localPendingQuotaSumLocked(userID, "")
+}
+
+func (s *Server) trackPendingQuotaOp(userID int64, opID string) {
+	if s == nil || userID <= 0 || strings.TrimSpace(opID) == "" {
+		return
+	}
+	s.pendingQuotaMu.Lock()
+	if s.pendingQuotaOpMap == nil {
+		s.pendingQuotaOpMap = make(map[string]int64)
+	}
+	s.pendingQuotaOpMap[opID] = userID
+	s.pendingQuotaMu.Unlock()
+}
+
+func (s *Server) untrackPendingQuotaOp(opID string) {
+	if s == nil || strings.TrimSpace(opID) == "" {
+		return
+	}
+	s.pendingQuotaMu.Lock()
+	if s.pendingQuotaOpMap != nil {
+		delete(s.pendingQuotaOpMap, opID)
+	}
+	s.pendingQuotaMu.Unlock()
+}
+
+func (s *Server) releaseLocalPendingQuota(userID int64, opID string) {
+	if s == nil || userID <= 0 || strings.TrimSpace(opID) == "" {
+		return
+	}
+	s.pendingQuotaMu.Lock()
+	if s.pendingQuotas != nil {
+		if ops := s.pendingQuotas[userID]; ops != nil {
+			delete(ops, opID)
+			if len(ops) == 0 {
+				delete(s.pendingQuotas, userID)
+			}
+		}
+	}
+	if s.pendingQuotaOpMap != nil {
+		delete(s.pendingQuotaOpMap, opID)
+	}
+	s.pendingQuotaMu.Unlock()
+}
+
+func (s *Server) releasePendingQuotaByOp(opID string) {
+	op := strings.TrimSpace(opID)
+	if s == nil || op == "" {
+		return
+	}
+	s.pendingQuotaMu.Lock()
+	uid := s.pendingQuotaOpMap[op]
+	if uid > 0 {
+		if s.pendingQuotas != nil {
+			if ops := s.pendingQuotas[uid]; ops != nil {
+				delete(ops, op)
+				if len(ops) == 0 {
+					delete(s.pendingQuotas, uid)
+				}
+			}
+		}
+		delete(s.pendingQuotaOpMap, op)
+	}
+	s.pendingQuotaMu.Unlock()
+	if uid > 0 && s.yuntuHook != nil {
+		if reserver, ok := s.yuntuHook.(YuntuQuotaReserver); ok {
+			_ = reserver.ReleaseQuota(context.Background(), uid, op)
+		}
+	}
+}
+
+func (s *Server) resolveRequestQuotaUser(r *http.Request, uid int64) *model.User {
+	if r != nil {
+		if u := getCurrentUser(r); u != nil {
+			return u
+		}
+	}
+	if s != nil && s.store != nil && uid > 0 {
+		if u, err := s.store.GetUserByID(uid); err == nil && u != nil {
+			return u
+		}
+	}
+	return nil
+}
+
+func (s *Server) resolveUserFromOwnerSubject(ownerSubject string) *model.User {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	subj := strings.TrimSpace(ownerSubject)
+	if !strings.HasPrefix(subj, "user:") {
+		return nil
+	}
+	uid, err := strconv.ParseInt(strings.TrimPrefix(subj, "user:"), 10, 64)
+	if err != nil || uid <= 0 {
+		return nil
+	}
+	u, err := s.store.GetUserByID(uid)
+	if err != nil {
+		return nil
+	}
+	return u
 }
 
 // checkActorAiQuotaAvailable 在执行调用前校验用户是否仍有可用 AI 积分（不做事前定额盲扣；实际用量由任务完成后统一结算）。
@@ -316,7 +546,10 @@ func (s *Server) isSelfHostRouteLiveForModel(ctx context.Context, modelID string
 }
 
 func (s *Server) checkActorAiQuotaAvailableForRoute(ctx context.Context, user *model.User, modelID string, preferredSiteID int64, excludeSiteIDs []int64) (int, string, int64) {
-	if user == nil || s.yuntuHook == nil {
+	if s == nil || user == nil || s.yuntuHook == nil {
+		return 0, "", 0
+	}
+	if user.AiQuotaMicros < 0 {
 		return 0, "", 0
 	}
 	if err := s.yuntuHook.SyncUserQuota(ctx, user); err != nil {
@@ -324,15 +557,109 @@ func (s *Server) checkActorAiQuotaAvailableForRoute(ctx context.Context, user *m
 	}
 	used, reserved, ok := s.yuntuHook.GetUserQuotaSummary(ctx, user.ID)
 	if !ok {
-		return 0, "", 0
+		return http.StatusServiceUnavailable, errQuotaServiceUnavailable.Error(), 0
 	}
-	if user.AiQuotaMicros >= 0 && user.AiQuotaMicros-used-reserved <= 0 {
+	localPending := s.getLocalPendingQuotaMicros(user.ID)
+	if user.AiQuotaMicros-used-reserved-localPending <= 0 {
 		if selfHostSiteID, liveSelfHost := s.isSelfHostRouteLiveForModel(ctx, modelID, preferredSiteID, excludeSiteIDs); liveSelfHost {
 			return 0, "", selfHostSiteID
 		}
-		return http.StatusPaymentRequired, "当前 AI 可用额度不足（剩余 0.00 积分），请联系业务主管或平台超管补充额度", 0
+		return http.StatusPaymentRequired, errQuotaInsufficient.Error(), 0
 	}
 	return 0, "", 0
+}
+
+// reserveActorAiQuota 统一执行 AI 算力额度门禁校验、Fail-Closed 拦截与并发原子预占，返回幂等释放闭包 release。
+func (s *Server) reserveActorAiQuota(
+	ctx context.Context,
+	user *model.User,
+	modelID string,
+	preferredSiteID int64,
+	excludeSiteIDs []int64,
+	opID string,
+) (statusCode int, errMsg string, forcedSelfHostSiteID int64, release func()) {
+	noop := func() {}
+	if s == nil || user == nil || s.yuntuHook == nil {
+		return 0, "", 0, noop
+	}
+	if user.AiQuotaMicros < 0 {
+		return 0, "", 0, noop
+	}
+	if err := s.yuntuHook.SyncUserQuota(ctx, user); err != nil {
+		return http.StatusForbidden, err.Error(), 0, noop
+	}
+
+	op := strings.TrimSpace(opID)
+	if op == "" {
+		op = s.nextPendingQuotaOpID(user.ID)
+	}
+	estimatedMicros := s.estimateAiCallQuotaMicros(modelID)
+	if estimatedMicros <= 0 {
+		estimatedMicros = 100_000
+	}
+
+	// 若挂接了支持原子预占的扩展钩子（如 YuntuBridge），直接委托其原子预占，避免双重计数。
+	if reserver, ok := s.yuntuHook.(YuntuQuotaReserver); ok {
+		err := reserver.ReserveQuota(ctx, user, estimatedMicros, op, modelID)
+		if err == nil {
+			s.trackPendingQuotaOp(user.ID, op)
+			var once sync.Once
+			rel := func() {
+				once.Do(func() {
+					_ = reserver.ReleaseQuota(context.Background(), user.ID, op)
+					s.untrackPendingQuotaOp(op)
+				})
+			}
+			return 0, "", 0, rel
+		}
+		if errors.Is(err, errQuotaServiceUnavailable) {
+			return http.StatusServiceUnavailable, errQuotaServiceUnavailable.Error(), 0, noop
+		}
+		if errors.Is(err, errQuotaInsufficient) {
+			if selfHostSiteID, liveSelfHost := s.isSelfHostRouteLiveForModel(ctx, modelID, preferredSiteID, excludeSiteIDs); liveSelfHost {
+				return 0, "", selfHostSiteID, noop
+			}
+			return http.StatusPaymentRequired, errQuotaInsufficient.Error(), 0, noop
+		}
+		return http.StatusServiceUnavailable, err.Error(), 0, noop
+	}
+
+	// 普通 YuntuSyncHook 走本进程按用户粒度的原子预占表，杜绝高并发突刺超额透支。
+	s.pendingQuotaMu.Lock()
+	used, reserved, summaryOK := s.yuntuHook.GetUserQuotaSummary(ctx, user.ID)
+	if !summaryOK {
+		s.pendingQuotaMu.Unlock()
+		return http.StatusServiceUnavailable, errQuotaServiceUnavailable.Error(), 0, noop
+	}
+	localPending := s.localPendingQuotaSumLocked(user.ID, op)
+	remaining := user.AiQuotaMicros - used - reserved - localPending
+	if remaining <= 0 || ((localPending > 0 || reserved > 0) && remaining < estimatedMicros) {
+		s.pendingQuotaMu.Unlock()
+		if selfHostSiteID, liveSelfHost := s.isSelfHostRouteLiveForModel(ctx, modelID, preferredSiteID, excludeSiteIDs); liveSelfHost {
+			return 0, "", selfHostSiteID, noop
+		}
+		return http.StatusPaymentRequired, errQuotaInsufficient.Error(), 0, noop
+	}
+	if s.pendingQuotas == nil {
+		s.pendingQuotas = make(map[int64]map[string]int64)
+	}
+	if s.pendingQuotas[user.ID] == nil {
+		s.pendingQuotas[user.ID] = make(map[string]int64)
+	}
+	s.pendingQuotas[user.ID][op] = estimatedMicros
+	if s.pendingQuotaOpMap == nil {
+		s.pendingQuotaOpMap = make(map[string]int64)
+	}
+	s.pendingQuotaOpMap[op] = user.ID
+	s.pendingQuotaMu.Unlock()
+
+	var once sync.Once
+	rel := func() {
+		once.Do(func() {
+			s.releaseLocalPendingQuota(user.ID, op)
+		})
+	}
+	return 0, "", 0, rel
 }
 
 func (s *Server) nonSelfHostSiteIDs() []int64 {
@@ -350,4 +677,25 @@ func (s *Server) nonSelfHostSiteIDs() []int64 {
 		}
 	}
 	return ids
+}
+
+func quotaErrorForCode(code int, msg string) error {
+	switch code {
+	case http.StatusPaymentRequired:
+		return errQuotaInsufficient
+	case http.StatusServiceUnavailable:
+		return errQuotaServiceUnavailable
+	default:
+		return errors.New(msg)
+	}
+}
+
+func quotaOrAiInvokeErrorStatus(err error) int {
+	if errors.Is(err, errQuotaInsufficient) {
+		return http.StatusPaymentRequired
+	}
+	if errors.Is(err, errQuotaServiceUnavailable) {
+		return http.StatusServiceUnavailable
+	}
+	return aiInvokeErrorStatus(err)
 }
