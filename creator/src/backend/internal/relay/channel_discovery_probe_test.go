@@ -328,6 +328,29 @@ func TestDiscoverChannelModelsProbeDoesNotPersistChannel(t *testing.T) {
 			t.Fatalf("expected 400 and 0 upstream calls on cross-origin key reuse attempt, got code=%d calls=%d body=%s",
 				recCross.Code, otherCalls, recCross.Body.String())
 		}
+
+		// 编辑态将已有 OpenAI 渠道覆写为 protocol="minimax_h3" 且不传新 keys 时，
+		// 不得将原渠道加密密钥跨源发送到 MINIMAX_H3_SELFHOST_URL
+		selfHostCalls := 0
+		selfHostTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			selfHostCalls++
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer selfHostTS.Close()
+		t.Setenv("MINIMAX_H3_SELFHOST_URL", selfHostTS.URL)
+
+		reqH3Override := httptest.NewRequest(
+			http.MethodPost,
+			"/api/admin/channels/_probe/models/discover",
+			strings.NewReader(`{"channelId":"`+ch.ID+`","protocol":"minimax_h3"}`),
+		).WithContext(gateway.WithModelHTTP(t.Context(), selfHostTS.Client()))
+		reqH3Override.SetPathValue("id", "_probe")
+		recH3Override := httptest.NewRecorder()
+		AdminChannelDiscoverModels(cfg).ServeHTTP(recH3Override, reqH3Override)
+		if recH3Override.Code != http.StatusBadRequest || selfHostCalls != 0 {
+			t.Fatalf("expected 400 and 0 selfhost calls when overriding non-h3 channel to minimax_h3 without keys, got code=%d calls=%d body=%s",
+				recH3Override.Code, selfHostCalls, recH3Override.Body.String())
+		}
 	})
 
 	t.Run("missing baseUrl or keys or unsafe production url returns 400 with chinese error", func(t *testing.T) {
@@ -363,6 +386,30 @@ func TestDiscoverChannelModelsProbeDoesNotPersistChannel(t *testing.T) {
 				body:       `{"protocol":"openai","baseUrl":"file:///etc/passwd","keys":["fixture-probe-key"]}`,
 				wantStatus: http.StatusBadRequest,
 				wantMsg:    "Base URL",
+			},
+			{
+				name:       "missing hostname",
+				body:       `{"protocol":"openai","baseUrl":"https://:443","keys":["fixture-probe-key"]}`,
+				wantStatus: http.StatusBadRequest,
+				wantMsg:    "Base URL",
+			},
+			{
+				name:       "invalid port",
+				body:       `{"protocol":"openai","baseUrl":"https://api.example.test:99999","keys":["fixture-probe-key"]}`,
+				wantStatus: http.StatusBadRequest,
+				wantMsg:    "端口无效",
+			},
+			{
+				name:       "query string rejected",
+				body:       `{"protocol":"openai","baseUrl":"https://api.example.test/v1?token=1","keys":["fixture-probe-key"]}`,
+				wantStatus: http.StatusBadRequest,
+				wantMsg:    "查询参数",
+			},
+			{
+				name:       "fragment rejected",
+				body:       `{"protocol":"openai","baseUrl":"https://api.example.test/v1#section","keys":["fixture-probe-key"]}`,
+				wantStatus: http.StatusBadRequest,
+				wantMsg:    "锚点片段",
 			},
 			{
 				name:       "production rejects loopback http url",

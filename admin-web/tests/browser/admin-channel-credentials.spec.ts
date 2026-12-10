@@ -173,7 +173,11 @@ test('新增渠道弹窗点击拉取可用模型仅触发 _probe 探测，取消
   });
 
   await page.goto('/manage/ai/channels');
-  await page.getByRole('button', { name: /新增 AI 渠道/ }).click();
+  await page
+    .getByRole('row')
+    .filter({ hasText: '模力方舟' })
+    .getByRole('button', { name: /接\s*入/ })
+    .click();
   const dialog = page.getByRole('dialog');
   await dialog.locator('#relay-name').fill('探测草稿渠道');
   await dialog.locator('#relay-address').fill('https://probe.example.test');
@@ -190,4 +194,105 @@ test('新增渠道弹窗点击拉取可用模型仅触发 _probe 探测，取消
   await dialog.getByRole('button', { name: /^取\s*消$/ }).click();
   await expect(dialog).toBeHidden();
   expect(createCalls).toBe(0);
+});
+
+test('探测请求挂起时切换地址会丢弃过期响应，且不阻塞点击确定保存渠道', async ({
+  page,
+}) => {
+  const pendingProbes: Array<() => void> = [];
+  let createCalls = 0;
+  await page.route('**/api/tech/ai/sites', (route) =>
+    route.fulfill({ json: { success: true, data: [] } }),
+  );
+  await page.route('**/api/system/config', (route) =>
+    route.fulfill({ json: { success: true, data: {} } }),
+  );
+  await page.route('**/api/admin/channels', (route) => {
+    if (route.request().method() === 'POST') {
+      createCalls++;
+      const body = route.request().postDataJSON();
+      return route.fulfill({
+        json: {
+          channel: {
+            id: 'created-during-probe',
+            name: body.name,
+            baseUrl: body.baseUrl,
+            protocol: body.protocol,
+            keyCount: 1,
+            status: 'enabled',
+            bindings: [],
+          },
+        },
+      });
+    }
+    return route.fulfill({ json: { channels: [] } });
+  });
+  await page.route(
+    '**/api/admin/channels/created-during-probe/bindings',
+    (route) => {
+      const body = route.request().postDataJSON();
+      return route.fulfill({
+        json: {
+          binding: {
+            id: body.upstreamModelId,
+            ...body,
+            enabled: true,
+            verifiedStatus: 'unverified',
+          },
+        },
+      });
+    },
+  );
+  await page.route(
+    '**/api/admin/channels/created-during-probe/verify-all',
+    (route) =>
+      route.fulfill({
+        json: { checked: 1, passed: 1, results: [] },
+      }),
+  );
+  await page.route(
+    '**/api/admin/channels/_probe/models/discover',
+    async (route) => {
+      await new Promise<void>((resolve) => {
+        pendingProbes.push(resolve);
+      });
+      return route.fulfill({
+        json: {
+          success: true,
+          channelId: '_probe',
+          channelName: '慢探测渠道',
+          protocol: 'openai',
+          baseUrl: 'https://slow-one.example.test',
+          models: [{ modelId: 'stale-model', modality: 'image' }],
+        },
+      });
+    },
+  );
+
+  await page.goto('/manage/ai/channels');
+  await page
+    .getByRole('row')
+    .filter({ hasText: '模力方舟' })
+    .getByRole('button', { name: /接\s*入/ })
+    .click();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('#relay-name').fill('慢探测渠道');
+  await dialog.locator('#relay-address').fill('https://slow-one.example.test');
+  await dialog.locator('#relay-keys').fill('fixture-slow-key');
+  await dialog.getByRole('button', { name: '拉取可用模型' }).click();
+  await expect.poll(() => pendingProbes.length).toBe(1);
+
+  // 切换不同来源地址作废旧探测，随后放行旧响应，确认过期结果不回写
+  await dialog.locator('#relay-address').fill('https://slow-two.example.test');
+  await dialog.locator('#relay-keys').fill('fixture-two-key');
+  pendingProbes[0]?.();
+  await expect(dialog.getByText('已从上游拉取 1 个可用模型')).toHaveCount(0);
+
+  // 再次发起挂起探测期间直接点击「确定」，确认不被阻塞可立即保存
+  await dialog.getByRole('button', { name: '拉取可用模型' }).click();
+  await expect.poll(() => pendingProbes.length).toBe(2);
+  await dialog.getByRole('button', { name: /^确\s*定$/ }).click();
+  await expect(dialog).toBeHidden();
+  expect(createCalls).toBe(1);
+  pendingProbes[1]?.();
 });

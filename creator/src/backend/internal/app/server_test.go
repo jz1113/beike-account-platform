@@ -12,7 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"beike.local/cloud/src/backend/internal/auth"
 	"beike.local/cloud/src/backend/internal/config"
+	"beike.local/cloud/src/backend/internal/gateway"
 	"beike.local/cloud/src/backend/internal/platform/database"
 	"beike.local/cloud/src/backend/internal/platform/database/migrate"
 )
@@ -556,5 +558,89 @@ func TestHealthRecognizesOnlyItsOwnLauncherProbe(t *testing.T) {
 		if response.Code != http.StatusOK || (response.Header().Get("X-Beike-Launch-Ready") == "1") != (probe != "") {
 			t.Fatalf("probe %q = %d %v", probe, response.Code, response.Header())
 		}
+	}
+}
+
+func TestDiscoverChannelModelsProbeRouteMountedAndRequiresAdmin(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "probe-route.db")
+	if err := migrate.Run(dbPath, "", false); err != nil {
+		t.Fatal(err)
+	}
+	passHash, err := auth.HashPassword("admin-fixture-pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		NodeEnv:           "development",
+		DatabaseURL:       "file:" + dbPath,
+		AdminUsername:     "admin",
+		AdminPasswordHash: passHash,
+	}
+	handler := New(cfg)
+
+	// 1. 未登录访问 POST /api/admin/channels/_probe/models/discover 必须返回 401
+	unauthReq := httptest.NewRequest(
+		http.MethodPost,
+		"/api/admin/channels/_probe/models/discover",
+		strings.NewReader(`{"protocol":"openai","baseUrl":"https://api.example.test","keys":["fixture-probe-key"]}`),
+	)
+	unauthRec := httptest.NewRecorder()
+	handler.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without admin session, got %d: %s", unauthRec.Code, unauthRec.Body.String())
+	}
+
+	// 2. 登录管理员获取会话 Cookie
+	loginReq := httptest.NewRequest(
+		http.MethodPost,
+		"/api/admin/auth/login",
+		strings.NewReader(`{"username":"admin","password":"admin-fixture-pass"}`),
+	)
+	loginRec := httptest.NewRecorder()
+	handler.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("admin login failed: %d %s", loginRec.Code, loginRec.Body.String())
+	}
+	cookies := loginRec.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatalf("expected admin session cookie after login")
+	}
+
+	// 3. 已认证管理员访问 POST /api/admin/channels/_probe/models/discover 真实命中探测端点且零落库
+	mockTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"route-probe-model","owned_by":"openai"}]}`))
+	}))
+	defer mockTS.Close()
+
+	probeReq := httptest.NewRequest(
+		http.MethodPost,
+		"/api/admin/channels/_probe/models/discover",
+		strings.NewReader(`{"name":"路由探测","protocol":"openai","baseUrl":"`+mockTS.URL+`","keys":["fixture-route-key"]}`),
+	).WithContext(gateway.WithModelHTTP(t.Context(), mockTS.Client()))
+	for _, c := range cookies {
+		probeReq.AddCookie(c)
+	}
+	probeRec := httptest.NewRecorder()
+	handler.ServeHTTP(probeRec, probeReq)
+	if probeRec.Code != http.StatusOK || !strings.Contains(probeRec.Body.String(), `"route-probe-model"`) {
+		t.Fatalf("expected 200 with route-probe-model, got %d: %s", probeRec.Code, probeRec.Body.String())
+	}
+
+	db, err := database.OpenRequired(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var channelCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM "RelayChannel"`).Scan(&channelCount); err != nil {
+		t.Fatal(err)
+	}
+	if channelCount != 0 {
+		t.Fatalf("expected 0 RelayChannel rows after mounted _probe route call, got %d", channelCount)
 	}
 }

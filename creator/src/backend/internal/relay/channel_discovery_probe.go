@@ -31,15 +31,17 @@ func validateDiscoveryProbeBaseURL(cfg config.Config, raw string) (string, error
 			Message: "请先填写接入地址 (Base URL)",
 		}
 	}
-	parsed, err := url.Parse(baseURL)
-	scheme := ""
-	if parsed != nil {
-		scheme = strings.ToLower(strings.TrimSpace(parsed.Scheme))
-	}
-	if err != nil || (scheme != "http" && scheme != "https") || parsed.Host == "" || parsed.User != nil {
+	if _, err := network.HTTPOrigin(baseURL); err != nil {
 		return "", &apperrors.Error{
 			Code:    apperrors.InvalidInput,
-			Message: "渠道 Base URL 格式无效，仅支持 http:// 或 https:// 地址",
+			Message: "渠道 Base URL 格式无效：" + err.Error(),
+		}
+	}
+	parsed, err := url.Parse(baseURL)
+	if err != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return "", &apperrors.Error{
+			Code:    apperrors.InvalidInput,
+			Message: "渠道 Base URL 不允许包含查询参数或锚点片段",
 		}
 	}
 	if cfg.Production() && !network.SafeURL(baseURL) {
@@ -108,12 +110,22 @@ func probeChannelModels(
 		return ChannelDiscoveryResult{}, err
 	}
 
+	savedProtoNorm := strings.ToLower(strings.TrimSpace(savedProto))
 	// 编辑态更换不同源地址时禁止复用旧渠道加密密钥，防止凭据泄露给新地址。
 	if savedBaseURL != "" && !sameChannelOrigin(savedBaseURL, baseURL) {
 		savedKeysRef = ""
 	}
 
 	keys := dedupeProbeKeys(in.Keys)
+	// 编辑态将非自建渠道切换为 minimax_h3 协议且未提交新密钥时，禁止复用旧密钥，
+	// 防止 DiscoverSelfHostModels 将原渠道密钥跨源发送给自建环境变量地址。
+	if len(keys) == 0 && targetChannelID != "" && proto == "minimax_h3" &&
+		savedProtoNorm != "minimax_h3" && !gateway.IsMiniMaxH3SelfHostBase(savedBaseURL) {
+		return ChannelDiscoveryResult{}, &apperrors.Error{
+			Code:    apperrors.InvalidInput,
+			Message: "切换至自建 minimax_h3 协议探测时，请重新填写上游 API Key",
+		}
+	}
 	if len(keys) == 0 && strings.TrimSpace(savedKeysRef) != "" && targetChannelID != "" {
 		loaded, loadErr := loadChannelKeys(cfg, targetChannelID, baseURL, savedKeysRef)
 		if loadErr != nil {
@@ -133,10 +145,15 @@ func probeChannelModels(
 	}
 	apiKey := keys[0]
 
+	// 仅在未注入自定义客户端（nil 或默认 SafeClient）且目标地址确认为非生产自建 H3 地址时放开本机回环，
+	// 绝不因任意 proto=="minimax_h3" 放开其他环回探测，也不覆盖调用方/测试显式注入的 client。
 	if client == nil {
-		client = gateway.ModelHTTP(ctx)
-	}
-	if (proto == "minimax_h3" || gateway.IsMiniMaxH3SelfHostBase(baseURL)) && !cfg.Production() {
+		if gateway.IsMiniMaxH3SelfHostBase(baseURL) && !cfg.Production() {
+			client = network.LoopbackOrSafeClient(true)
+		} else {
+			client = gateway.ModelHTTP(ctx)
+		}
+	} else if client.Transport == network.SafeClient().Transport && gateway.IsMiniMaxH3SelfHostBase(baseURL) && !cfg.Production() {
 		client = network.LoopbackOrSafeClient(true)
 	}
 	client = gateway.AuthenticatedModelClient(client)

@@ -151,11 +151,13 @@ export function RelayChannelEditor({
   const [errorText, setErrorText] = useState('');
   const workingRef = useRef(false);
   const mountedRef = useRef(true);
+  const discoverSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      discoverSeqRef.current += 1;
     };
   }, []);
 
@@ -219,14 +221,30 @@ export function RelayChannelEditor({
     [availableModels],
   );
 
+  function invalidateDiscovery() {
+    discoverSeqRef.current += 1;
+    setDiscovering(false);
+    setDiscoveredModels([]);
+    setDiscoveryHint('');
+  }
+
   function updateAddress(next: string) {
     if (channelOrigin(next) !== origin) {
+      invalidateDiscovery();
       setKeys('');
       setSystemToken('');
       setClearToken(false);
       setErrorText('');
     }
     setAddress(next);
+  }
+
+  function updateProtocol(next: string) {
+    if (next !== protocol) {
+      invalidateDiscovery();
+      setErrorText('');
+    }
+    setProtocol(next);
   }
 
   function applyDiscoveredModels(
@@ -247,55 +265,51 @@ export function RelayChannelEditor({
     }
   }
 
-  async function discoverModels(
-    channelId: string,
-    silent: boolean,
-    isCancelled?: () => boolean,
-  ) {
+  async function discoverModels(channelId: string, silent: boolean) {
     if (isFalChannel) return;
+    const seq = ++discoverSeqRef.current;
     setDiscovering(true);
     if (!silent) setErrorText('');
     try {
       const res = await requestCreatorAdminJson<DiscoveredModelResponse>(
         `/api/admin/channels/${encodeURIComponent(channelId)}/models`,
       );
-      if (isCancelled?.()) return;
+      if (!mountedRef.current || discoverSeqRef.current !== seq) return;
       applyDiscoveredModels(res, silent);
     } catch (err) {
-      if (isCancelled?.()) return;
+      if (!mountedRef.current || discoverSeqRef.current !== seq) return;
       if (!silent) {
         setErrorText(err instanceof Error ? err.message : '拉取可用模型失败');
       }
     } finally {
-      if (!isCancelled?.()) {
+      if (mountedRef.current && discoverSeqRef.current === seq) {
         setDiscovering(false);
       }
     }
   }
 
   useEffect(() => {
-    let cancelled = false;
     if (savedChannel?.id && !isFalChannel) {
-      void discoverModels(savedChannel.id, true, () => cancelled);
+      void discoverModels(savedChannel.id, true);
     }
     return () => {
-      cancelled = true;
+      discoverSeqRef.current += 1;
     };
     // 仅在编辑已有渠道弹窗初次挂载时静默拉取一次上游可用模型
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function handleDiscoverClick() {
-    if (workingRef.current || discovering || isFalChannel) return;
+    if (discovering || isFalChannel) return;
     if (!origin) {
       setErrorText('请先填写有效的接口地址 (Base URL) 后再拉取可用模型');
       return;
     }
-    if ((!savedChannel || changedOrigin) && !apiKeys.length) {
+    if (requiresKey && !apiKeys.length) {
       setErrorText('请先填写 API 密钥后再拉取可用模型');
       return;
     }
-    workingRef.current = true;
+    const seq = ++discoverSeqRef.current;
     setDiscovering(true);
     setErrorText('');
     try {
@@ -313,16 +327,15 @@ export function RelayChannelEditor({
           }),
         },
       );
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || discoverSeqRef.current !== seq) return;
       applyDiscoveredModels(res, false);
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || discoverSeqRef.current !== seq) return;
       setErrorText(err instanceof Error ? err.message : '拉取可用模型失败');
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && discoverSeqRef.current === seq) {
         setDiscovering(false);
       }
-      workingRef.current = false;
     }
   }
 
@@ -759,7 +772,7 @@ export function RelayChannelEditor({
             <Select
               value={protocol}
               options={protocolOptions}
-              onChange={setProtocol}
+              onChange={updateProtocol}
             />
           </Form.Item>
           <Form.Item label="调度权重（越大越优先）">
@@ -798,7 +811,7 @@ export function RelayChannelEditor({
                       saving ||
                       verifying ||
                       !origin ||
-                      ((!savedChannel || changedOrigin) && !apiKeys.length)
+                      (requiresKey && !apiKeys.length)
                     }
                     onClick={() => void handleDiscoverClick()}
                   >
