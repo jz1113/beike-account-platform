@@ -346,14 +346,21 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 	ct := r.Header.Get("Content-Type")
 	var payload saveSkillPayload
 	payload.AutoInvoke = true
+	var pathID int64
 	if idStr := r.PathValue("id"); idStr != "" {
-		payload.ID, _ = strconv.ParseInt(idStr, 10, 64)
+		parsedID, parseErr := strconv.ParseInt(idStr, 10, 64)
+		if parseErr != nil || parsedID <= 0 {
+			writeErr(w, http.StatusBadRequest, "无效的 Skill ID")
+			return
+		}
+		pathID = parsedID
 	}
+	payload.ID = pathID
 
 	var existing *model.CenterSkill
-	if payload.ID > 0 {
+	if pathID > 0 {
 		var err error
-		existing, err = s.store.GetCenterSkill(payload.ID)
+		existing, err = s.store.GetCenterSkill(pathID)
 		if err != nil || existing == nil {
 			writeErr(w, http.StatusNotFound, "Skill 不存在")
 			return
@@ -369,12 +376,6 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusForbidden, reason)
 				return
 			}
-		}
-	}
-
-	if claims != nil {
-		if u, _ := s.store.GetUserByID(claims.UserID); u != nil {
-			payload.UpdatedBy = u.Nickname
 		}
 	}
 
@@ -663,7 +664,32 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "参数解析失败")
 			return
 		}
+		// 强制重置服务端托管字段，严禁客户端 JSON Body 伪造 ID、存储目录、文件清单或运行环境状态
+		payload.ID = pathID
+		payload.StorageDir = ""
+		payload.Files = nil
+		payload.FileCount = 0
+		payload.TotalSize = 0
+		payload.EnvDir = ""
+		payload.EnvStatus = ""
+		payload.EnvLog = ""
+		payload.EnvUpdatedAt = 0
+		payload.UpdatedBy = ""
+		payload.UpdatedAt = 0
 		payload.SkillCode = sanitizeSkillCode(payload.SkillCode)
+	}
+
+	// 统一在解析请求体后锁定主键与真实操作人（昵称为空时回退用户名），禁止客户端覆盖
+	payload.ID = pathID
+	payload.UpdatedBy = ""
+	if claims != nil {
+		if u, _ := s.store.GetUserByID(claims.UserID); u != nil {
+			actor := strings.TrimSpace(u.Nickname)
+			if actor == "" {
+				actor = strings.TrimSpace(u.Username)
+			}
+			payload.UpdatedBy = actor
+		}
 	}
 
 	if payload.PromptContent != "" && fm.Body == "" {
@@ -799,7 +825,7 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 	}
 
 	needProvision := hasExternalInstallSpecs(reqTools) || hasExecutableScripts(sk.Files)
-	if needProvision && (existing == nil || payload.StorageDir != "" || len(payload.PipPackages) > 0 || len(payload.NpmPackages) > 0 || len(payload.SystemBins) > 0) {
+	if needProvision && (existing == nil || createdStorageDir != "" || len(payload.PipPackages) > 0 || len(payload.NpmPackages) > 0 || len(payload.SystemBins) > 0) {
 		sk.EnvStatus = "installing"
 	} else if !needProvision {
 		sk.EnvStatus = "none"

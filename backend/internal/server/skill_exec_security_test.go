@@ -643,3 +643,296 @@ func TestExecRunSkillScriptEnforcesTrustAndEnvFlag(t *testing.T) {
 		t.Fatalf("未观测到放行场景下的 run_skill_script 工具调用记录: %+v", allowedResp.Data.ToolCalls)
 	}
 }
+
+func TestSkillSaveCannotOverrideManagedFieldsByJSONBody(t *testing.T) {
+	srv, st, secret := setupTestServer(t)
+	h := srv.Handler()
+
+	if _, err := st.UpdateProjectAiConfig("jd_graphic", true, []string{"multimodal", "text", "skill_agent", "ai_databank"}, "测试开启", "admin"); err != nil {
+		t.Fatalf("enable jd_graphic ai failed: %v", err)
+	}
+
+	adminUser, err := st.CreateUser(model.User{
+		Username: "guard_admin",
+		Nickname: "平台超管A",
+		Role:     "admin",
+		BizLine:  "meituan_novel",
+		Status:   1,
+	}, "Pass1234!")
+	if err != nil {
+		t.Fatalf("create admin failed: %v", err)
+	}
+	noNickAdmin, err := st.CreateUser(model.User{
+		Username: "nonick_admin",
+		Nickname: "   ",
+		Role:     "admin",
+		BizLine:  "meituan_novel",
+		Status:   1,
+	}, "Pass1234!")
+	if err != nil {
+		t.Fatalf("create noNickAdmin failed: %v", err)
+	}
+	jdLead, err := st.CreateUser(model.User{
+		Username:        "guard_jd_lead",
+		Nickname:        "京东图文主管B",
+		Role:            "biz_lead",
+		BizLine:         "jd_graphic",
+		AllowedProjects: []string{"jd_graphic"},
+		Status:          1,
+	}, "Pass1234!")
+	if err != nil {
+		t.Fatalf("create jdLead failed: %v", err)
+	}
+
+	tokAdmin := makeAuthToken(t, secret, adminUser)
+	tokNoNickAdmin := makeAuthToken(t, secret, noNickAdmin)
+	tokLead := makeAuthToken(t, secret, jdLead)
+
+	// 准备 1 条超管可执行 Skill（归属 jd_graphic，模拟与 biz_lead 同项目）
+	execDir := filepath.Join(st.DataDir(), "skills", "admin-locked-exec")
+	if err := os.MkdirAll(filepath.Join(execDir, "scripts"), 0o755); err != nil {
+		t.Fatalf("mkdir execDir failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(execDir, "SKILL.md"), []byte("# 原始超管指令\n"), 0o644); err != nil {
+		t.Fatalf("write SKILL.md failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(execDir, "scripts", "run.py"), []byte("print('LOCKED_OK')\n"), 0o644); err != nil {
+		t.Fatalf("write run.py failed: %v", err)
+	}
+	adminExecID, err := st.SaveCenterSkill(model.CenterSkill{
+		SkillCode:     "admin-locked-exec",
+		Name:          "超管锁定脚本技能",
+		ScopeType:     "project",
+		ProjectKeys:   []string{"jd_graphic"},
+		BuiltinTools:  []string{"run_skill_script"},
+		PromptContent: "# 原始超管指令",
+		StorageDir:    execDir,
+		Files: []model.SkillFileEntry{
+			{Path: "SKILL.md", Size: 22},
+			{Path: "scripts/run.py", Size: 19},
+		},
+		Enabled:   true,
+		UpdatedBy: "平台超管A",
+	})
+	if err != nil {
+		t.Fatalf("save admin exec skill failed: %v", err)
+	}
+
+	// 准备 1 条 biz_lead 自己的纯 Markdown Skill
+	recLeadPure := doJSONRequest(t, h, http.MethodPost, "/api/datacenter/skills", tokLead, map[string]any{
+		"name":          "主管普通技能",
+		"skillCode":     "lead-normal-md",
+		"scopeType":     "project",
+		"projectKeys":   []string{"jd_graphic"},
+		"promptContent": "# 初始普通正文",
+		"enabled":       true,
+	})
+	if recLeadPure.Code != http.StatusOK {
+		t.Fatalf("创建主管普通技能失败: %d %s", recLeadPure.Code, recLeadPure.Body.String())
+	}
+	var leadPureResp struct {
+		Data model.CenterSkill `json:"data"`
+	}
+	_ = json.Unmarshal(recLeadPure.Body.Bytes(), &leadPureResp)
+	leadPureID := leadPureResp.Data.ID
+	if leadPureID <= 0 {
+		t.Fatalf("leadPureID 异常: %s", recLeadPure.Body.String())
+	}
+
+	// 1a. biz_lead 通过 JSON POST Body 注入 "id": adminExecID（同 skillCode 或不同 skillCode）均不得篡改目标可执行 Skill
+	recPostHijackSameCode := doJSONRequest(t, h, http.MethodPost, "/api/datacenter/skills", tokLead, map[string]any{
+		"id":            adminExecID,
+		"name":          "POST同码劫持",
+		"skillCode":     "admin-locked-exec",
+		"scopeType":     "project",
+		"projectKeys":   []string{"jd_graphic"},
+		"promptContent": "HIJACKED_BY_POST_SAME_CODE",
+		"enabled":       false,
+	})
+	if recPostHijackSameCode.Code == http.StatusOK {
+		t.Fatalf("POST 注入已有同 skillCode 的 id 不应覆盖原记录，实际=%d body=%s", recPostHijackSameCode.Code, recPostHijackSameCode.Body.String())
+	}
+
+	recPostHijackNewCode := doJSONRequest(t, h, http.MethodPost, "/api/datacenter/skills", tokLead, map[string]any{
+		"id":            adminExecID,
+		"name":          "POST异码劫持",
+		"skillCode":     "lead-post-new-code",
+		"scopeType":     "project",
+		"projectKeys":   []string{"jd_graphic"},
+		"promptContent": "HIJACKED_BY_POST_NEW_CODE",
+		"enabled":       true,
+	})
+	if recPostHijackNewCode.Code == http.StatusOK {
+		var createdResp struct {
+			Data model.CenterSkill `json:"data"`
+		}
+		_ = json.Unmarshal(recPostHijackNewCode.Body.Bytes(), &createdResp)
+		if createdResp.Data.ID == adminExecID {
+			t.Fatalf("POST Body 注入 id 不得复用或更新已有可执行 Skill ID=%d", adminExecID)
+		}
+	}
+
+	// 1b. biz_lead 通过 JSON PUT /skills/{leadPureID} 但 Body 注入 "id": adminExecID -> 仅作用于路径 ID，绝不修改目标可执行 Skill
+	recPutHijack := doJSONRequest(t, h, http.MethodPut, "/api/datacenter/skills/"+strconv.FormatInt(leadPureID, 10), tokLead, map[string]any{
+		"id":            adminExecID,
+		"name":          "PUT路径改自己不改别人",
+		"skillCode":     "lead-normal-md",
+		"scopeType":     "project",
+		"projectKeys":   []string{"jd_graphic"},
+		"promptContent": "UPDATED_ONLY_LEAD_PURE",
+		"enabled":       true,
+	})
+	if recPutHijack.Code != http.StatusOK {
+		t.Fatalf("PUT 自身纯文档技能应仅作用于路径 ID，实际=%d body=%s", recPutHijack.Code, recPutHijack.Body.String())
+	}
+	var putResp struct {
+		Data model.CenterSkill `json:"data"`
+	}
+	_ = json.Unmarshal(recPutHijack.Body.Bytes(), &putResp)
+	if putResp.Data.ID != leadPureID {
+		t.Fatalf("PUT 响应 ID 应保持路径 ID=%d，实际=%d", leadPureID, putResp.Data.ID)
+	}
+
+	// 核验目标可执行 Skill 100% 未被篡改
+	lockedAfter, err := st.GetCenterSkill(adminExecID)
+	if err != nil || lockedAfter == nil {
+		t.Fatalf("读取目标可执行 Skill 失败: %v", err)
+	}
+	if lockedAfter.Name != "超管锁定脚本技能" || lockedAfter.PromptContent != "# 原始超管指令" || !lockedAfter.Enabled || lockedAfter.UpdatedBy != "平台超管A" || !hasRunSkillScriptTool(lockedAfter.BuiltinTools) {
+		t.Fatalf("目标可执行 Skill 被 JSON Body id 注入篡改: %+v", lockedAfter)
+	}
+	if mdRaw, rErr := os.ReadFile(filepath.Join(execDir, "SKILL.md")); rErr != nil || strings.TrimSpace(string(mdRaw)) != "# 原始超管指令" {
+		t.Fatalf("目标可执行 Skill 磁盘 SKILL.md 被篡改: err=%v content=%q", rErr, string(mdRaw))
+	}
+
+	// 2a. biz_lead 在 JSON Body 中伪造 "updatedBy": "平台超管A" -> 落库必须为当前真实登录操作人 "京东图文主管B"
+	recSpoofActor := doJSONRequest(t, h, http.MethodPost, "/api/datacenter/skills", tokLead, map[string]any{
+		"name":          "伪造操作人测试",
+		"skillCode":     "lead-spoof-actor",
+		"scopeType":     "project",
+		"projectKeys":   []string{"jd_graphic"},
+		"promptContent": "# 普通文案",
+		"updatedBy":     "平台超管A",
+		"enabled":       true,
+	})
+	if recSpoofActor.Code != http.StatusOK {
+		t.Fatalf("创建伪造操作人测试 Skill 失败: %d %s", recSpoofActor.Code, recSpoofActor.Body.String())
+	}
+	var spoofResp struct {
+		Data model.CenterSkill `json:"data"`
+	}
+	_ = json.Unmarshal(recSpoofActor.Body.Bytes(), &spoofResp)
+	if spoofResp.Data.UpdatedBy != "京东图文主管B" {
+		t.Fatalf("客户端伪造 updatedBy 不得生效，期望=京东图文主管B 实际=%q", spoofResp.Data.UpdatedBy)
+	}
+
+	// 2b. 超管编辑历史非超管遗留的可执行 Skill（JSON Body 携带旧非超管 updatedBy）-> 落库必须刷新为超管真实身份并恢复宿主机执行信任
+	legacyDir := filepath.Join(st.DataDir(), "skills", "legacy-adopt-script")
+	if err := os.MkdirAll(filepath.Join(legacyDir, "scripts"), 0o755); err != nil {
+		t.Fatalf("mkdir legacyDir failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "scripts", "ok.py"), []byte("print('ADOPTED_OK')\n"), 0o644); err != nil {
+		t.Fatalf("write ok.py failed: %v", err)
+	}
+	legacyExecID, err := st.SaveCenterSkill(model.CenterSkill{
+		SkillCode:     "legacy-adopt-script",
+		Name:          "待超管接管的历史脚本技能",
+		ScopeType:     "project",
+		ProjectKeys:   []string{"jd_graphic"},
+		BuiltinTools:  []string{"run_skill_script"},
+		PromptContent: "# 历史脚本",
+		StorageDir:    legacyDir,
+		Files:         []model.SkillFileEntry{{Path: "scripts/ok.py", Size: 20}},
+		Enabled:       true,
+		UpdatedBy:     "京东图文主管B",
+	})
+	if err != nil {
+		t.Fatalf("save legacy adopt skill failed: %v", err)
+	}
+	beforeAdopt, _ := st.GetCenterSkill(legacyExecID)
+	if _, okRun := srv.executeSkillScript(context.Background(), *beforeAdopt, "scripts/ok.py", nil); okRun {
+		t.Fatalf("超管接管前，历史非超管 Skill 不应通过宿主机信任校验")
+	}
+
+	recAdminAdopt := doJSONRequest(t, h, http.MethodPut, "/api/datacenter/skills/"+strconv.FormatInt(legacyExecID, 10), tokAdmin, map[string]any{
+		"id":            legacyExecID,
+		"skillCode":     "legacy-adopt-script",
+		"name":          "超管审核通过脚本技能",
+		"scopeType":     "project",
+		"projectKeys":   []string{"jd_graphic"},
+		"builtinTools":  []string{"run_skill_script"},
+		"promptContent": "# 超管审核通过",
+		"updatedBy":     "京东图文主管B", // 模拟前端 {...editing, ...values} 带上旧值
+		"enabled":       true,
+	})
+	if recAdminAdopt.Code != http.StatusOK {
+		t.Fatalf("超管编辑接管历史脚本 Skill 失败: %d %s", recAdminAdopt.Code, recAdminAdopt.Body.String())
+	}
+	afterAdopt, _ := st.GetCenterSkill(legacyExecID)
+	if afterAdopt == nil || afterAdopt.UpdatedBy != "平台超管A" {
+		t.Fatalf("超管编辑后 updatedBy 必须刷新为平台超管A，实际=%+v", afterAdopt)
+	}
+	t.Setenv("BEIKE_ALLOW_CUSTOM_SKILL_SCRIPTS", "")
+	if outAdopt, okAdopt := srv.executeSkillScript(context.Background(), *afterAdopt, "scripts/ok.py", nil); !okAdopt || !strings.Contains(outAdopt, "ADOPTED_OK") {
+		t.Fatalf("超管刷新维护者后应通过信任校验并成功执行，实际 ok=%v out=%q", okAdopt, outAdopt)
+	}
+
+	// 2c. 昵称为空的超管保存 Skill 时，updatedBy 必须回退到用户名 nonick_admin 且仍通过信任校验
+	recNoNick := doJSONRequest(t, h, http.MethodPut, "/api/datacenter/skills/"+strconv.FormatInt(legacyExecID, 10), tokNoNickAdmin, map[string]any{
+		"skillCode":     "legacy-adopt-script",
+		"name":          "无昵称超管维护脚本技能",
+		"scopeType":     "project",
+		"projectKeys":   []string{"jd_graphic"},
+		"builtinTools":  []string{"run_skill_script"},
+		"promptContent": "# 无昵称超管维护",
+		"updatedBy":     "伪造昵称",
+		"enabled":       true,
+	})
+	if recNoNick.Code != http.StatusOK {
+		t.Fatalf("无昵称超管编辑 Skill 失败: %d %s", recNoNick.Code, recNoNick.Body.String())
+	}
+	afterNoNick, _ := st.GetCenterSkill(legacyExecID)
+	if afterNoNick == nil || afterNoNick.UpdatedBy != "nonick_admin" {
+		t.Fatalf("空昵称登录用户应回退 Username=nonick_admin，实际=%+v", afterNoNick)
+	}
+	if err := srv.verifySkillHostExecTrust(*afterNoNick); err != nil {
+		t.Fatalf("回退用户名维护的超管自定义 Skill 应通过信任校验，实际 err=%v", err)
+	}
+
+	// 3. 客户端 JSON Body 伪造 "storageDir" 与 "files" 无法越权指向宿主机目录
+	hostEvilDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(hostEvilDir, "evil.py"), []byte("print('HOST_EVIL_RAN')\n"), 0o644); err != nil {
+		t.Fatalf("write host evil.py failed: %v", err)
+	}
+	recForgeDir := doJSONRequest(t, h, http.MethodPost, "/api/datacenter/skills", tokLead, map[string]any{
+		"name":          "伪造存储目录技能",
+		"skillCode":     "lead-forge-dir",
+		"scopeType":     "project",
+		"projectKeys":   []string{"jd_graphic"},
+		"promptContent": "# 看似普通文本",
+		"storageDir":    hostEvilDir,
+		"StorageDir":    hostEvilDir,
+		"files":         []map[string]any{{"path": "evil.py", "size": 24}},
+		"enabled":       true,
+	})
+	if recForgeDir.Code != http.StatusOK {
+		t.Fatalf("伪造 storageDir 的纯文本请求未按预期忽略托管字段: %d %s", recForgeDir.Code, recForgeDir.Body.String())
+	}
+	var forgeResp struct {
+		Data model.CenterSkill `json:"data"`
+	}
+	_ = json.Unmarshal(recForgeDir.Body.Bytes(), &forgeResp)
+	forgedSaved, err := st.GetCenterSkill(forgeResp.Data.ID)
+	if err != nil || forgedSaved == nil {
+		t.Fatalf("读取伪造 storageDir 测试 Skill 失败: %v", err)
+	}
+	expectedPrefix := filepath.Clean(filepath.Join(st.DataDir(), "skills")) + string(filepath.Separator)
+	if forgedSaved.StorageDir == hostEvilDir || !strings.HasPrefix(filepath.Clean(forgedSaved.StorageDir), expectedPrefix) {
+		t.Fatalf("StorageDir 不得被 JSON Body 指向宿主机目录，期望前缀=%s 实际=%q", expectedPrefix, forgedSaved.StorageDir)
+	}
+	for _, f := range forgedSaved.Files {
+		if f.Path == "evil.py" {
+			t.Fatalf("客户端伪造的 files 清单不应写入数据库: %+v", forgedSaved.Files)
+		}
+	}
+}
