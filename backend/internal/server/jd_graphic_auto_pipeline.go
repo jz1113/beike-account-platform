@@ -1550,6 +1550,7 @@ type jdAutoProduceReq struct {
 	clientIP   string
 	isSupplier bool
 	tracked    bool
+	seq        uint64
 }
 
 type jdAutoProduceItemStatus struct {
@@ -1585,6 +1586,7 @@ type jdAutoProduceActiveItem struct {
 }
 
 type jdAutoProduceBizRuntime struct {
+	nextSeq uint64
 	queued  map[int64]*jdAutoProduceActiveItem
 	running map[int64]*jdAutoProduceActiveItem
 	recent  []jdAutoProduceItemStatus
@@ -1720,7 +1722,7 @@ func (s *Server) beginJdAutoProduceExecution(parentCtx context.Context, bizType 
 
 	rt := s.getJdAutoProduceBizRuntime(bizType)
 	entry, inQueued := rt.queued[req.skuPoolID]
-	if req.tracked && !inQueued {
+	if req.tracked && (!inQueued || entry.req.seq != req.seq) {
 		return nil, nil, false
 	}
 	if inQueued {
@@ -1976,6 +1978,10 @@ func (s *Server) handleEnqueueJdAutoProduceByBiz(w http.ResponseWriter, r *http.
 	}
 	stage := normalizeJdAutoProduceStage(req.Stage)
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
+	if isSupplier && orgID <= 0 {
+		writeErr(w, http.StatusForbidden, "当前供应商账号未绑定有效机构")
+		return
+	}
 	var gateModel string
 	var gateSiteID int64
 	if bizType == "video" {
@@ -2242,6 +2248,9 @@ func (s *Server) enqueueJdAutoProduceWithStage(item *model.JdSkuPoolItem, uid, o
 	if s == nil || !s.jdAutoProduceActive.Load() || item == nil || item.ID <= 0 {
 		return false
 	}
+	if isSupplier && orgID <= 0 {
+		return false
+	}
 	normalizedStage := normalizeJdAutoProduceStage(stage)
 	if store.IsJdSkuImageFilterSalvage(*item) {
 		return false
@@ -2280,9 +2289,11 @@ func (s *Server) enqueueJdAutoProduceWithStage(item *model.JdSkuPoolItem, uid, o
 		s.jdAutoProduceQueued.Delete(item.ID)
 		return false
 	}
+	rt := s.getJdAutoProduceBizRuntime(bizType)
+	rt.nextSeq++
+	req.seq = rt.nextSeq
 	select {
 	case ch <- req:
-		rt := s.getJdAutoProduceBizRuntime(bizType)
 		rt.queued[item.ID] = &jdAutoProduceActiveItem{
 			req: req,
 			status: jdAutoProduceItemStatus{
@@ -2402,6 +2413,7 @@ func (s *Server) runOneJdAutoProduce(ctx context.Context, req jdAutoProduceReq) 
 		if remaining <= 0 {
 			return nil
 		}
+		var lastErr error
 		for i := 0; i < remaining; i++ {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -2441,6 +2453,9 @@ func (s *Server) runOneJdAutoProduce(ctx context.Context, req jdAutoProduceReq) 
 			if cErr != nil || jobID <= 0 {
 				releaseSlotQuota()
 				releaseVideoSlotInFlight(sku.ID, slotIdx)
+				if cErr != nil {
+					lastErr = cErr
+				}
 				break
 			}
 			slotCtx, cancel := context.WithTimeout(ctx, 20*time.Minute)
@@ -2450,7 +2465,7 @@ func (s *Server) runOneJdAutoProduce(ctx context.Context, req jdAutoProduceReq) 
 					slotCtx = withJdStrictSelfHostRoute(slotCtx, forcedSiteID, s.nonSelfHostSiteIDs())
 				}
 			}
-			_, _ = s.ExecuteJdVideoJob(slotCtx, jobID, JdVideoExecOptions{
+			_, vErr := s.ExecuteJdVideoJob(slotCtx, jobID, JdVideoExecOptions{
 				AutoMultiview: stage != "post",
 				ClientIP:      req.clientIP,
 			})
@@ -2458,8 +2473,15 @@ func (s *Server) runOneJdAutoProduce(ctx context.Context, req jdAutoProduceReq) 
 			releaseSlotQuota()
 			unmarkJdVideoJobInFlight(jobID)
 			releaseVideoSlotInFlight(sku.ID, slotIdx)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if vErr != nil {
+				lastErr = vErr
+				break
+			}
 		}
-		return nil
+		return lastErr
 	}
 
 	resolved := s.resolveJdGraphicAiConfig()

@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"image/color"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -179,6 +181,19 @@ func TestJdBatchJobsSupplierCannotStopOrInspectOtherOrg(t *testing.T) {
 	if err != nil {
 		t.Fatalf("save skuAGraphicRuleFilter failed: %v", err)
 	}
+	skuBVideoPending, err := srv.store.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		BizType:       "video",
+		SkuID:         "ORG20-PEND-V1",
+		SkuName:       "机构B待采集视频商品",
+		AssignDate:    "2026-12-10",
+		MaxCount:      2,
+		CollectStatus: "pending",
+		OrgID:         20,
+		OrgName:       "供应商机构B",
+	})
+	if err != nil {
+		t.Fatalf("save skuBVideoPending failed: %v", err)
+	}
 	skuBVideoReady, err := srv.store.SaveJdSkuPoolItem(model.JdSkuPoolItem{
 		BizType:       "video",
 		SkuID:         "ORG20-READY-V1",
@@ -262,18 +277,20 @@ func TestJdBatchJobsSupplierCannotStopOrInspectOtherOrg(t *testing.T) {
 					t.Fatalf("admin collect job must NOT be canceled by supplier B")
 				}
 
-				// 供应商 B 尝试启动新采集任务时，409 提示不得泄露平台批次名或进度
-				if biz.bizType == "graphic" {
-					startB := doJSONRequest(t, h, http.MethodPost, biz.getPath, env.supBTok, map[string]any{
-						"ids": []int64{skuBGraphicPending},
-					})
-					if startB.Code != http.StatusConflict {
-						t.Fatalf("expected 409 when supplier B starts collect while admin job running, got %d body=%s", startB.Code, startB.Body.String())
-					}
-					assertBodyContainsNone(t, "supplier B POST "+biz.getPath+" conflict", startB.Body.String(), []string{
-						"平台机密采集批次", "3/10", "ADMIN-COL-SKU-999",
-					})
+				// 供应商 B 尝试启动新采集任务时（图文 & 视频双线），409 提示不得泄露平台批次名或进度
+				conflictSkuID := skuBGraphicPending
+				if biz.bizType == "video" {
+					conflictSkuID = skuBVideoPending
 				}
+				startB := doJSONRequest(t, h, http.MethodPost, biz.getPath, env.supBTok, map[string]any{
+					"ids": []int64{conflictSkuID},
+				})
+				if startB.Code != http.StatusConflict {
+					t.Fatalf("expected 409 when supplier B starts %s collect while admin job running, got %d body=%s", biz.bizType, startB.Code, startB.Body.String())
+				}
+				assertBodyContainsNone(t, "supplier B POST "+biz.getPath+" conflict", startB.Body.String(), []string{
+					"平台机密采集批次", "3/10", "ADMIN-COL-SKU-999",
+				})
 
 				adminGet := doJSONRequest(t, h, http.MethodGet, biz.getPath, env.adminTok, nil)
 				if !strings.Contains(adminGet.Body.String(), "ADMIN-COL-SKU-999") {
@@ -397,18 +414,21 @@ func TestJdBatchJobsSupplierCannotStopOrInspectOtherOrg(t *testing.T) {
 					t.Fatalf("expected idle redacted filter status for supplier B, got %+v", getBResp.Data)
 				}
 
-				if biz.bizType == "graphic" {
-					startB := doJSONRequest(t, h, http.MethodPost, biz.getPath, env.supBTok, map[string]any{
-						"ids":  []int64{skuBGraphicReady},
-						"mode": "rule",
-					})
-					if startB.Code != http.StatusConflict {
-						t.Fatalf("expected 409 when supplier B starts filter while org10 job running, got %d body=%s", startB.Code, startB.Body.String())
-					}
-					assertBodyContainsNone(t, "supplier B POST "+biz.getPath+" conflict", startB.Body.String(), []string{
-						"机构A机密筛图批次", "4/8", "ORG10-FLT-SKU-999",
-					})
+				// 图文 & 视频双线验证 409 冲突提示不泄露他机构筛图范围或进度
+				conflictFilterSkuID := skuBGraphicReady
+				if biz.bizType == "video" {
+					conflictFilterSkuID = skuBVideoReady
 				}
+				startB := doJSONRequest(t, h, http.MethodPost, biz.getPath, env.supBTok, map[string]any{
+					"ids":  []int64{conflictFilterSkuID},
+					"mode": "rule",
+				})
+				if startB.Code != http.StatusConflict {
+					t.Fatalf("expected 409 when supplier B starts %s filter while org10 job running, got %d body=%s", biz.bizType, startB.Code, startB.Body.String())
+				}
+				assertBodyContainsNone(t, "supplier B POST "+biz.getPath+" conflict", startB.Body.String(), []string{
+					"机构A机密筛图批次", "4/8", "ORG10-FLT-SKU-999",
+				})
 
 				stopB := doJSONRequest(t, h, http.MethodPost, biz.stpPath, env.supBTok, nil)
 				if stopB.Code != http.StatusForbidden || canceled.Load() {
@@ -521,18 +541,20 @@ func TestJdBatchJobsSupplierCannotStopOrInspectOtherOrg(t *testing.T) {
 					t.Fatalf("expected idle redacted multiview status for supplier B, got %+v", getBResp.Data)
 				}
 
-				// 供应商 B 尝试启动多视图任务时，必须返回 409 且绝不返回他机构运行态快照
-				if biz.bizType == "graphic" {
-					startB := doJSONRequest(t, h, http.MethodPost, biz.getPath, env.supBTok, map[string]any{
-						"ids": []int64{skuBGraphicReady},
-					})
-					if startB.Code != http.StatusConflict {
-						t.Fatalf("expected 409 when supplier B starts multiview while org10 job running, got %d body=%s", startB.Code, startB.Body.String())
-					}
-					assertBodyContainsNone(t, "supplier B POST "+biz.getPath+" conflict", startB.Body.String(), []string{
-						"ORG10-MV-SKU-999", "机构A机密防风衣", "机构A机密多视图批次", "mv_org10_1",
-					})
+				// 供应商 B 尝试启动多视图任务时（图文 & 视频双线），必须返回 409 且绝不返回他机构运行态快照
+				conflictMvSkuID := skuBGraphicReady
+				if biz.bizType == "video" {
+					conflictMvSkuID = skuBVideoReady
 				}
+				startB := doJSONRequest(t, h, http.MethodPost, biz.getPath, env.supBTok, map[string]any{
+					"ids": []int64{conflictMvSkuID},
+				})
+				if startB.Code != http.StatusConflict {
+					t.Fatalf("expected 409 when supplier B starts %s multiview while org10 job running, got %d body=%s", biz.bizType, startB.Code, startB.Body.String())
+				}
+				assertBodyContainsNone(t, "supplier B POST "+biz.getPath+" conflict", startB.Body.String(), []string{
+					"ORG10-MV-SKU-999", "机构A机密防风衣", "机构A机密多视图批次", "mv_org10_1",
+				})
 
 				stopB := doJSONRequest(t, h, http.MethodPost, biz.stpPath, env.supBTok, nil)
 				if stopB.Code != http.StatusForbidden || canceled.Load() {
@@ -980,5 +1002,357 @@ func TestJdBatchJobsSupplierCannotStopOrInspectOtherOrg(t *testing.T) {
 			}
 			wg.Wait()
 		})
+
+		// 验证 auto-produce 取消后同 skuPoolID 立即重入队不会触发 ABA 误执行旧请求或丢弃新请求
+		t.Run("aba_requeue_seq_prevents_stale_execution", func(t *testing.T) {
+			skuABA, err := srv.store.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+				BizType:       "graphic",
+				SkuID:         "ORG10-ABA-G1",
+				SkuName:       "机构A防ABA重入队商品",
+				AssignDate:    "2026-12-10",
+				MaxCount:      2,
+				CollectStatus: "success",
+				MainImages:    []string{img},
+				CoverURL:      img,
+				ImageFilter:   &model.JdSkuImageFilter{Status: "ai_filtered"},
+				Multiview:     &model.JdSkuMultiview{Status: "ready", URL: img},
+				OrgID:         10,
+				OrgName:       "供应商机构A",
+			})
+			if err != nil {
+				t.Fatalf("save skuABA failed: %v", err)
+			}
+			skuABAObj, _ := srv.store.GetJdSkuPoolItem(skuABA)
+
+			// 1. 首次入队 stage=multiview（seq=N），模拟 worker 刚从通道取出 oldReq 尚未加锁
+			if !srv.enqueueJdAutoProduceWithStage(skuABAObj, env.supA.ID, 10, "供应商机构A", "供应商A操作员", "127.0.0.1", true, "multiview") {
+				t.Fatalf("first enqueue for ABA test failed")
+			}
+			oldReq := <-srv.jdAutoProduceGraphic
+			if oldReq.seq == 0 || oldReq.stage != "multiview" {
+				t.Fatalf("expected tracked seq>0 and stage=multiview, got %+v", oldReq)
+			}
+
+			// 2. 供应商 A 调用停止：清空在途 rt.queued[skuABA] 与 jdAutoProduceQueued
+			stopRec := doJSONRequest(t, h, http.MethodPost, "/api/jd/graphic/skus/auto-produce/stop", env.supATok, nil)
+			if stopRec.Code != http.StatusOK {
+				t.Fatalf("supplier A stop during ABA test failed: %d %s", stopRec.Code, stopRec.Body.String())
+			}
+
+			// 3. 立即以 stage=post 重新入队同 skuPoolID（seq=N+1）
+			if !srv.enqueueJdAutoProduceWithStage(skuABAObj, env.supA.ID, 10, "供应商机构A", "供应商A操作员", "127.0.0.1", true, "post") {
+				t.Fatalf("second enqueue for ABA test failed")
+			}
+
+			// 4. 延迟的旧 worker 携带 oldReq 进入 beginJdAutoProduceExecution：必须因 seq 不匹配被拒绝，且保留新入队项
+			if _, _, ok := srv.beginJdAutoProduceExecution(context.Background(), "graphic", oldReq); ok {
+				t.Fatalf("stale ABA oldReq (seq=%d) MUST be rejected by beginJdAutoProduceExecution", oldReq.seq)
+			}
+
+			// 5. 新 worker 取出 newReq 后必须成功接管执行，且 stage 为 post、seq > oldReq.seq
+			newReq := <-srv.jdAutoProduceGraphic
+			if newReq.seq <= oldReq.seq || newReq.stage != "post" {
+				t.Fatalf("expected newer seq>%d with stage=post, got %+v", oldReq.seq, newReq)
+			}
+			itemCtx, entry, ok := srv.beginJdAutoProduceExecution(context.Background(), "graphic", newReq)
+			if !ok || itemCtx == nil || entry == nil || entry.req.seq != newReq.seq || entry.req.stage != "post" {
+				t.Fatalf("fresh newReq must be accepted by beginJdAutoProduceExecution: ok=%v entry=%+v", ok, entry)
+			}
+			srv.finishJdAutoProduceExecution("graphic", entry, nil)
+			srv.jdAutoProduceQueued.Delete(skuABA)
+		})
+
+		// 验证真实视频 worker 场景：失败/取消均准确落账为 failed/canceled（绝不误报 succeeded），且供应商 B 停止仅取消 B 不影响 A
+		t.Run("live_video_worker_failure_and_selective_cancel", func(t *testing.T) {
+			origTransport := jdImageHTTPClient.Transport
+			defer func() {
+				jdImageHTTPClient.Transport = origTransport
+			}()
+
+			startedA := make(chan struct{}, 1)
+			startedB := make(chan struct{}, 1)
+			canceledA := make(chan struct{}, 1)
+			canceledB := make(chan struct{}, 1)
+
+			jdImageHTTPClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				switch {
+				case strings.Contains(req.URL.Path, "live-orgA"):
+					select {
+					case startedA <- struct{}{}:
+					default:
+					}
+					<-req.Context().Done()
+					select {
+					case canceledA <- struct{}{}:
+					default:
+					}
+					return nil, req.Context().Err()
+				case strings.Contains(req.URL.Path, "live-orgB"):
+					select {
+					case startedB <- struct{}{}:
+					default:
+					}
+					<-req.Context().Done()
+					select {
+					case canceledB <- struct{}{}:
+					default:
+					}
+					return nil, req.Context().Err()
+				default:
+					return nil, context.Canceled
+				}
+			})
+
+			envLive := setupJdBatchTenantTestActors(t)
+			lifeCtx, lifeCancel := context.WithCancel(context.Background())
+			defer lifeCancel()
+			envLive.srv.StartJdAutoProduceWorker(lifeCtx)
+
+			// 1. 失败视频任务（CollectStatus=pending 令 ExecuteJdVideoJob 快速返回错误）必须上报为 failed 而非 succeeded
+			skuFailA, err := envLive.srv.store.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+				BizType:       "video",
+				SkuID:         "ORG10-VID-FAIL-1",
+				SkuName:       "机构A视频失败探测商品",
+				AssignDate:    "2026-12-10",
+				MaxCount:      1,
+				CollectStatus: "pending",
+				MainImages:    []string{img},
+				CoverURL:      img,
+				ImageFilter:   &model.JdSkuImageFilter{Status: "ai_filtered"},
+				OrgID:         10,
+				OrgName:       "供应商机构A",
+			})
+			if err != nil {
+				t.Fatalf("save skuFailA failed: %v", err)
+			}
+			if rec := doJSONRequest(t, envLive.h, http.MethodPost, "/api/jd/video/skus/auto-produce", envLive.supATok, map[string]any{"ids": []int64{skuFailA}}); rec.Code != http.StatusOK {
+				t.Fatalf("enqueue skuFailA failed: %d %s", rec.Code, rec.Body.String())
+			}
+			deadline := time.Now().Add(3 * time.Second)
+			var failSnapA jdAutoProduceSnapshot
+			for time.Now().Before(deadline) {
+				rec := doJSONRequest(t, envLive.h, http.MethodGet, "/api/jd/video/skus/auto-produce", envLive.supATok, nil)
+				var resp struct {
+					Data jdAutoProduceSnapshot `json:"data"`
+				}
+				_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+				failSnapA = resp.Data
+				if !failSnapA.Running && len(failSnapA.RecentItems) >= 1 {
+					break
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+			if failSnapA.FailedCount != 1 || failSnapA.SucceededCount != 0 || len(failSnapA.RecentItems) != 1 || failSnapA.RecentItems[0].Status != "failed" {
+				t.Fatalf("expected failed video auto-produce item to report status=failed (not succeeded), got %+v", failSnapA)
+			}
+			// 供应商 B 不得看到机构 A 的失败视频记录
+			recFailB := doJSONRequest(t, envLive.h, http.MethodGet, "/api/jd/video/skus/auto-produce", envLive.supBTok, nil)
+			assertBodyContainsNone(t, "supplier B GET video auto-produce after A fail", recFailB.Body.String(), []string{"ORG10-VID-FAIL-1", "机构A视频失败探测商品"})
+
+			// 2. 启动机构 A 与机构 B 两个真实并发在途视频任务，验证供应商 B 停止仅取消 B 并记录 canceled，不影响 A 运行
+			skuLiveA, err := envLive.srv.store.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+				BizType:       "video",
+				SkuID:         "ORG10-VID-LIVE-A",
+				SkuName:       "机构A在途视频商品",
+				AssignDate:    "2026-12-10",
+				MaxCount:      1,
+				CollectStatus: "success",
+				MainImages:    []string{img},
+				CoverURL:      img,
+				ImageFilter:   &model.JdSkuImageFilter{Status: "ai_filtered"},
+				Multiview:     &model.JdSkuMultiview{Status: "ready", URL: "https://93.184.216.34/live-orgA.png"},
+				OrgID:         10,
+				OrgName:       "供应商机构A",
+			})
+			if err != nil {
+				t.Fatalf("save skuLiveA failed: %v", err)
+			}
+			skuLiveB, err := envLive.srv.store.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+				BizType:       "video",
+				SkuID:         "ORG20-VID-LIVE-B",
+				SkuName:       "机构B在途视频商品",
+				AssignDate:    "2026-12-10",
+				MaxCount:      1,
+				CollectStatus: "success",
+				MainImages:    []string{img},
+				CoverURL:      img,
+				ImageFilter:   &model.JdSkuImageFilter{Status: "ai_filtered"},
+				Multiview:     &model.JdSkuMultiview{Status: "ready", URL: "https://93.184.216.34/live-orgB.png"},
+				OrgID:         20,
+				OrgName:       "供应商机构B",
+			})
+			if err != nil {
+				t.Fatalf("save skuLiveB failed: %v", err)
+			}
+
+			if rec := doJSONRequest(t, envLive.h, http.MethodPost, "/api/jd/video/skus/auto-produce", envLive.supATok, map[string]any{"ids": []int64{skuLiveA}}); rec.Code != http.StatusOK {
+				t.Fatalf("enqueue skuLiveA failed: %d %s", rec.Code, rec.Body.String())
+			}
+			if rec := doJSONRequest(t, envLive.h, http.MethodPost, "/api/jd/video/skus/auto-produce", envLive.supBTok, map[string]any{"ids": []int64{skuLiveB}}); rec.Code != http.StatusOK {
+				t.Fatalf("enqueue skuLiveB failed: %d %s", rec.Code, rec.Body.String())
+			}
+
+			select {
+			case <-startedA:
+			case <-time.After(3 * time.Second):
+				t.Fatal("timed out waiting for live worker A to start")
+			}
+			select {
+			case <-startedB:
+			case <-time.After(3 * time.Second):
+				t.Fatal("timed out waiting for live worker B to start")
+			}
+
+			// 供应商 B 停止仅取消 B 的在途任务
+			stopLiveB := doJSONRequest(t, envLive.h, http.MethodPost, "/api/jd/video/skus/auto-produce/stop", envLive.supBTok, nil)
+			if stopLiveB.Code != http.StatusOK {
+				t.Fatalf("supplier B live stop failed: %d %s", stopLiveB.Code, stopLiveB.Body.String())
+			}
+			select {
+			case <-canceledB:
+			case <-time.After(3 * time.Second):
+				t.Fatal("expected live worker B context to be canceled by supplier B stop")
+			}
+			select {
+			case <-canceledA:
+				t.Fatal("live worker A MUST NOT be canceled when supplier B calls stop")
+			default:
+			}
+
+			// 等待 B worker 落账并确认上报状态为 canceled 而非 succeeded
+			deadlineB := time.Now().Add(3 * time.Second)
+			var cancelSnapB jdAutoProduceSnapshot
+			for time.Now().Before(deadlineB) {
+				rec := doJSONRequest(t, envLive.h, http.MethodGet, "/api/jd/video/skus/auto-produce", envLive.supBTok, nil)
+				var resp struct {
+					Data jdAutoProduceSnapshot `json:"data"`
+				}
+				_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+				cancelSnapB = resp.Data
+				if cancelSnapB.RunningCount == 0 && len(cancelSnapB.RecentItems) >= 1 {
+					break
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+			if cancelSnapB.SucceededCount != 0 || len(cancelSnapB.RecentItems) != 1 || cancelSnapB.RecentItems[0].Status != "canceled" {
+				t.Fatalf("expected canceled live video item to report status=canceled (not succeeded), got %+v", cancelSnapB)
+			}
+
+			// 确认机构 A 仍在运行，且供应商 B 再次停止返回 403 且绝不中断机构 A
+			recLiveA := doJSONRequest(t, envLive.h, http.MethodGet, "/api/jd/video/skus/auto-produce", envLive.supATok, nil)
+			var liveSnapA struct {
+				Data jdAutoProduceSnapshot `json:"data"`
+			}
+			_ = json.Unmarshal(recLiveA.Body.Bytes(), &liveSnapA)
+			if liveSnapA.Data.RunningCount != 1 {
+				t.Fatalf("expected live worker A to still be running, got %+v", liveSnapA.Data)
+			}
+			stopLiveB2 := doJSONRequest(t, envLive.h, http.MethodPost, "/api/jd/video/skus/auto-produce/stop", envLive.supBTok, nil)
+			if stopLiveB2.Code != http.StatusForbidden {
+				t.Fatalf("expected 403 when supplier B stops while only live worker A is running, got %d body=%s", stopLiveB2.Code, stopLiveB2.Body.String())
+			}
+			select {
+			case <-canceledA:
+				t.Fatal("live worker A MUST NOT be canceled by supplier B 403 stop")
+			default:
+			}
+
+			// 平台管理员停止可正常取消在途的机构 A 任务
+			admStopLive := doJSONRequest(t, envLive.h, http.MethodPost, "/api/jd/video/skus/auto-produce/stop", envLive.adminTok, nil)
+			if admStopLive.Code != http.StatusOK {
+				t.Fatalf("admin stop live video worker failed: %d %s", admStopLive.Code, admStopLive.Body.String())
+			}
+			select {
+			case <-canceledA:
+			case <-time.After(3 * time.Second):
+				t.Fatal("expected admin stop to cancel live worker A")
+			}
+			deadlineDone := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadlineDone) {
+				if envLive.srv.snapshotJdAutoProduceByBiz("video").RunningCount == 0 {
+					break
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+		})
+	})
+
+	// 验证未绑定机构供应商（DeptCode="supplier", OrgID=0）在全部 5 类批产入口均被 403 拦截，
+	// 且普通供应商尝试触发 demo_clean_100_and_5 预清理预设亦返回 403 且不会误删任何 SKU。
+	t.Run("unbound_supplier_and_demo_preset_forbidden", func(t *testing.T) {
+		// 模拟历史脏数据或未绑定有效机构的供应商账号（DeptCode="supplier", OrgID=0），经由真实路由器端到端校验
+		unboundSup, err := srv.store.CreateUser(model.User{
+			Username:         "jd_batch_sup_unbound",
+			Nickname:         "未绑定机构供应商",
+			Role:             "biz_uploader",
+			DeptCode:         "supplier",
+			BizLine:          "jd_graphic",
+			ProjectScopes:    "jd_graphic,jd_video",
+			OrgID:            10,
+			OrgName:          "",
+			AllowedProjects:  []string{"jd_graphic", "jd_video"},
+			HasExplicitYuntu: true,
+			YuntuEnabled:     true,
+			AiQuotaMicros:    100_000_000,
+			Status:           1,
+		}, "Pass1234!")
+		if err != nil {
+			t.Fatalf("create unbound supplier seed user failed: %v", err)
+		}
+		rawDB, err := sql.Open("sqlite3", filepath.Join(filepath.Dir(srv.store.DataDir()), "srv.db"))
+		if err != nil {
+			t.Fatalf("open srv.db failed: %v", err)
+		}
+		defer rawDB.Close()
+		if _, err := rawDB.Exec("UPDATE users SET org_id = 0 WHERE id = ?", unboundSup.ID); err != nil {
+			t.Fatalf("set unbound supplier org_id=0 failed: %v", err)
+		}
+		// 通过一次合法配置写入推进 Store 写代际，刷新 GetUserByID 缓存以便真实路由读取到 org_id=0
+		if err := srv.store.SaveJdWanbangConfig(store.JdWanbangConfig{
+			APIKey:    "test-wb-key",
+			APISecret: "test-wb-secret",
+			UpdatedBy: "tester",
+		}); err != nil {
+			t.Fatalf("bump store generation failed: %v", err)
+		}
+		reloadedUnbound, err := srv.store.GetUserByID(unboundSup.ID)
+		if err != nil || reloadedUnbound == nil || reloadedUnbound.OrgID != 0 || !reloadedUnbound.IsExternalSupplier() {
+			t.Fatalf("expected reloaded unbound supplier with OrgID=0 and IsExternalSupplier=true, got %+v err=%v", reloadedUnbound, err)
+		}
+		unboundTok := makeAuthToken(t, srv.jwtSecret, reloadedUnbound)
+
+		// 确保 5 类批产入口（含 collect 默认路径与 demo_clean_100_and_5 预设）均对未绑定机构供应商返回 403
+		for _, tc := range []struct {
+			name string
+			path string
+			body map[string]any
+		}{
+			{"collect_graphic_default", "/api/jd/graphic/skus/collect-job", map[string]any{}},
+			{"collect_graphic_demo_clean", "/api/jd/graphic/skus/collect-job", map[string]any{"presetScope": "demo_clean_100_and_5"}},
+			{"collect_video_default", "/api/jd/video/skus/collect-job", map[string]any{}},
+			{"filter_graphic", "/api/jd/graphic/skus/filter-job", map[string]any{"mode": "rule"}},
+			{"filter_video", "/api/jd/video/skus/filter-job", map[string]any{"mode": "rule"}},
+			{"multiview_graphic", "/api/jd/graphic/skus/multiview-job", map[string]any{}},
+			{"multiview_video", "/api/jd/video/skus/multiview-job", map[string]any{}},
+			{"auto_produce_graphic", "/api/jd/graphic/skus/auto-produce", map[string]any{"ids": []int64{skuBGraphicReady}}},
+			{"auto_produce_video", "/api/jd/video/skus/auto-produce", map[string]any{"ids": []int64{skuBVideoReady}}},
+			{"video_batch_job", "/api/jd/video/batch-job", map[string]any{"skuPoolIds": []int64{skuBVideoReady}}},
+		} {
+			rec := doJSONRequest(t, h, http.MethodPost, tc.path, unboundTok, tc.body)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("unbound supplier (OrgID=0) on %s (%s): expected 403, got %d body=%s", tc.name, tc.path, rec.Code, rec.Body.String())
+			}
+		}
+
+		// 已绑定机构的供应商 A 同样无权触发 demo_clean_100_and_5 预清理删库预设
+		demoRec := doJSONRequest(t, h, http.MethodPost, "/api/jd/graphic/skus/collect-job", env.supATok, map[string]any{
+			"presetScope": "demo_clean_100_and_5",
+		})
+		if demoRec.Code != http.StatusForbidden {
+			t.Fatalf("bound supplier A triggering demo_clean_100_and_5: expected 403, got %d body=%s", demoRec.Code, demoRec.Body.String())
+		}
+		if stillThere, _ := srv.store.GetJdSkuPoolItem(skuBGraphicPending); stillThere == nil {
+			t.Fatalf("skuBGraphicPending must NOT be deleted when supplier triggers demo_clean_100_and_5")
+		}
 	})
 }

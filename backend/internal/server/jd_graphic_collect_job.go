@@ -1012,6 +1012,13 @@ func (s *Server) StartJdCollectJobByBizInternal(
 	actorName string,
 	isSupplier bool,
 ) (jdCollectJobStatus, int, string) {
+	if isSupplier && orgID <= 0 {
+		return jdCollectJobStatus{}, http.StatusForbidden, "当前供应商账号未绑定有效机构"
+	}
+	preset := strings.TrimSpace(req.PresetScope)
+	if isSupplier && preset == "demo_clean_100_and_5" {
+		return jdCollectJobStatus{}, http.StatusForbidden, "仅平台内部人员有权执行 Demo 预清理采集预设"
+	}
 	bizType = store.NormalizeJdSkuBizType(bizType)
 	projectKey := "jd_graphic"
 	if bizType == "video" {
@@ -1041,7 +1048,6 @@ func (s *Server) StartJdCollectJobByBizInternal(
 		return jdCollectJobStatus{}, http.StatusBadRequest, "未配置万邦 API Key 和 Secret，无法启动批量采集"
 	}
 
-	preset := strings.TrimSpace(req.PresetScope)
 	perCatTarget := req.PerCategoryTarget
 	minPoolSize := req.MinCategoryPoolSize
 	if preset == "head_100_with_images" {
@@ -1260,7 +1266,7 @@ func (s *Server) StartJdCollectJobByBizInternal(
 	s.store.RecordBizLog(projectKey, orgID, orgName, uid, actorName, "启动后台批量采集", scopeLabel, fmt.Sprintf("共 %d 条 · 并发=%d · 失败最多采集=%d次", totalSlots, concurrency, maxAttempts))
 
 	coord := newJdCollectCoordinator(buckets, replenishOnFail)
-	go s.runJdCollectJob(ctx, cancel, st, coord, req.ForceRefresh, req.PruneUncollectedOnFinish, concurrency, maxAttempts, wbKey, wbSecret, authHeader, cookieHeader, uid, orgID, orgName, actorName)
+	go s.runJdCollectJob(ctx, cancel, st, coord, req.ForceRefresh, req.PruneUncollectedOnFinish, concurrency, maxAttempts, wbKey, wbSecret, authHeader, cookieHeader, uid, orgID, orgName, actorName, isSupplier)
 
 	return st.snapshot(), http.StatusOK, ""
 }
@@ -1365,6 +1371,7 @@ func (s *Server) runJdCollectJob(
 	orgID int64,
 	orgName string,
 	actorName string,
+	isSupplier bool,
 ) {
 	defer cancel()
 	stopAfter := context.AfterFunc(ctx, func() {
@@ -1658,7 +1665,7 @@ func (s *Server) runJdCollectJob(
 			_, _, _ = s.StartJdCollectJobByBizInternal(st.bizType, jdCollectJobStartReq{
 				Concurrency: concurrency,
 				MaxAttempts: maxAttempts,
-			}, nil, uid, orgID, orgName, actorName, false)
+			}, nil, uid, orgID, orgName, actorName, isSupplier)
 		}()
 	}
 }

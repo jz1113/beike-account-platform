@@ -1849,6 +1849,10 @@ func (s *Server) startJdFilterJobByBiz(w http.ResponseWriter, r *http.Request, b
 	var req jdFilterJobStartReq
 	_ = decodeJSON(r, &req)
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
+	if isSupplier && orgID <= 0 {
+		writeErr(w, http.StatusForbidden, "当前供应商账号未绑定有效机构")
+		return
+	}
 
 	onlyUnfiltered := true
 	if req.OnlyUnfiltered != nil {

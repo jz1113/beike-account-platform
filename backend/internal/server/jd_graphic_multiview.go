@@ -2800,6 +2800,10 @@ func (s *Server) startJdMultiviewJobByBiz(w http.ResponseWriter, r *http.Request
 	var req jdMultiviewJobStartReq
 	_ = decodeJSON(r, &req)
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
+	if isSupplier && orgID <= 0 {
+		writeErr(w, http.StatusForbidden, "当前供应商账号未绑定有效机构")
+		return
+	}
 
 	resolved := s.resolveJdProjectAiConfig(projectKey)
 	if resolved.HasRecord && !resolved.AiEnabled {

@@ -666,6 +666,10 @@ func (s *Server) handleGenerateJdSkuVideo(w http.ResponseWriter, r *http.Request
 // POST /api/jd/video/batch-job 批量队列发起 15s 种草视频生产（默认并发 2，保护 Sand AI 速率）。
 func (s *Server) handleStartJdVideoBatchJob(w http.ResponseWriter, r *http.Request) {
 	uid, orgID, _, actorName, isSupplier := s.actorOrgScope(r)
+	if isSupplier && orgID <= 0 {
+		writeErr(w, http.StatusForbidden, "当前供应商账号未绑定有效机构")
+		return
+	}
 	clientIP := extractClientIP(r)
 
 	var req struct {
