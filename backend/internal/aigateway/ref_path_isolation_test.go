@@ -217,3 +217,77 @@ func TestSubmitImageGenerationBlocksLocalRefPathsByDefault(t *testing.T) {
 		t.Fatalf("AllowLocalRefPaths=true 应触发 1 次上游调用，实际=%d", upstreamHits.Load())
 	}
 }
+
+func TestLoadMultipartImageRefRejectsLocalPaths(t *testing.T) {
+	assetLibDir := t.TempDir()
+	t.Setenv("JD_SEED_ASSET_LIB_DIR", assetLibDir)
+
+	localRefs := []string{
+		"/api/open/v1/files/a.png",
+		"/api/jd/files/1/a.jpg",
+		"/api/jd/graphic/sku-files/1/a.jpg",
+		filepath.Join(assetLibDir, "a.jpg"),
+		"file:///etc/passwd",
+	}
+	for _, ref := range localRefs {
+		if _, err := loadMultipartImageRef(context.Background(), 0, ref); err == nil {
+			t.Fatalf("loadMultipartImageRef 必须拒绝本地路径 %q", ref)
+		} else if !errors.Is(err, ErrLocalRefPathForbidden) {
+			t.Fatalf("loadMultipartImageRef 拒绝 %q 时应返回 ErrLocalRefPathForbidden，实际=%v", ref, err)
+		}
+	}
+
+	var upstreamHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"url":"https://img14.360buyimg.com/n0/jfs/out.jpg"}]}`))
+	}))
+	defer srv.Close()
+
+	// postMultipartImageEdit 拒绝本地路径时必须返回 ErrLocalRefPathForbidden 且不发包
+	if _, _, err := postMultipartImageEdit(context.Background(), srv.URL+"/v1/images/edits", "sk-test", map[string]any{
+		"model":  "gpt-image-2",
+		"prompt": "test",
+	}, []string{"/api/open/v1/files/a.png"}); !errors.Is(err, ErrLocalRefPathForbidden) {
+		t.Fatalf("postMultipartImageEdit 应直接返回 ErrLocalRefPathForbidden，实际=%v", err)
+	}
+	if upstreamHits.Load() != 0 {
+		t.Fatalf("postMultipartImageEdit 拦截本地路径时不得发包，实际=%d", upstreamHits.Load())
+	}
+
+	// SubmitImageGeneration 经 multipart /images/edits 遇到本地路径时必须保留 ErrLocalRefPathForbidden 错误链且不记 FAILED 任务
+	st := openTestStore(t)
+	if err := EnsureBuiltinCatalog(st); err != nil {
+		t.Fatalf("EnsureBuiltinCatalog failed: %v", err)
+	}
+	gptSiteID, err := st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "GPT测试中转",
+		BaseURL:         srv.URL,
+		APIKey:          "sk-test",
+		ProtocolMode:    "openai_relay",
+		SupportedModels: []string{"gpt-image-2"},
+		Priority:        200,
+		Enabled:         true,
+	})
+	if err != nil {
+		t.Fatalf("SaveAiProviderSite failed: %v", err)
+	}
+	_, err = SubmitImageGeneration(context.Background(), st, ImageInvokeRequest{
+		Model:              "gpt-image-2",
+		Prompt:             "edit local ref via multipart",
+		Refs:               []string{"/api/open/v1/files/a.png"},
+		SiteID:             gptSiteID,
+		DisablePE:          true,
+		AllowLocalRefPaths: true,
+	})
+	if !errors.Is(err, ErrLocalRefPathForbidden) {
+		t.Fatalf("SubmitImageGeneration(multipart) 必须保留 ErrLocalRefPathForbidden，实际=%v", err)
+	}
+	if upstreamHits.Load() != 0 {
+		t.Fatalf("multipart 拦截本地路径后不得向上游发包，实际=%d", upstreamHits.Load())
+	}
+	if tasks, lErr := st.ListAiTasks("image", "", "", 10); lErr == nil && len(tasks) != 0 {
+		t.Fatalf("ErrLocalRefPathForbidden 直返时不应写入 FAILED 任务记录，实际=%d", len(tasks))
+	}
+}

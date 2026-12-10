@@ -306,6 +306,9 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 				}, payload, 120*time.Second)
 			}
 			if callErr != nil {
+				if errors.Is(callErr, ErrLocalRefPathForbidden) {
+					return nil, callErr
+				}
 				errObj := fmt.Errorf("[%s] %w", site.Name, callErr)
 				lastErr = errObj
 				if firstTransientErr == nil {
@@ -319,6 +322,9 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 				strings.Contains(strings.ToLower(string(raw)), "multipart") {
 				status, raw, callErr = postMultipartImageEdit(ctx, ep, site.APIKey, payload, refs)
 				if callErr != nil {
+					if errors.Is(callErr, ErrLocalRefPathForbidden) {
+						return nil, callErr
+					}
 					errObj := fmt.Errorf("[%s] %w", site.Name, callErr)
 					lastErr = errObj
 					if firstTransientErr == nil {

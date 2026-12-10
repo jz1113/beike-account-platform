@@ -868,8 +868,18 @@ func (s *Server) fetchJdReferenceImageBytes(ctx context.Context, objectKey, remo
 	return s.fetchJdObjectBytes(ctx, objectKey, remoteURL)
 }
 
-// fetchJdObjectBytes 优先通过已配置的云端对象存储 SDK 读取资产字节，无 objectKey 时校验 SSRF 后从远端 URL 拉取。
+// fetchJdObjectBytes 优先通过已配置的云端对象存储 SDK 读取资产字节，无 objectKey 时校验 SSRF 后从远端 URL 拉取（严格仅允许安全图片或视频）。
 func (s *Server) fetchJdObjectBytes(ctx context.Context, objectKey, remoteURL string) ([]byte, error) {
+	return s.fetchJdObjectBytesWithOptions(ctx, objectKey, remoteURL, false)
+}
+
+// fetchJdExportObjectBytes 专用于 ZIP 导出拉取媒体或字幕文件：仅当导出文件名以 .vtt 结尾时额外放行合法 WEBVTT 字幕响应，其余严格按安全图片/视频校验。
+func (s *Server) fetchJdExportObjectBytes(ctx context.Context, objectKey, remoteURL, entryName string) ([]byte, error) {
+	allowVTT := strings.HasSuffix(strings.ToLower(strings.TrimSpace(entryName)), ".vtt")
+	return s.fetchJdObjectBytesWithOptions(ctx, objectKey, remoteURL, allowVTT)
+}
+
+func (s *Server) fetchJdObjectBytesWithOptions(ctx context.Context, objectKey, remoteURL string, allowVTT bool) ([]byte, error) {
 	u := strings.TrimSpace(remoteURL)
 	cleanKey := strings.TrimPrefix(strings.TrimSpace(objectKey), "/")
 	if s != nil {
@@ -921,8 +931,14 @@ func (s *Server) fetchJdObjectBytes(ctx context.Context, objectKey, remoteURL st
 		return nil, fmt.Errorf("云端回源 HTTP 拉取失败: status=%d", resp.StatusCode)
 	}
 	headerCT := resp.Header.Get("Content-Type")
-	if err := validateSafeJdMediaHeaderContentType(headerCT); err != nil {
-		return nil, fmt.Errorf("云端回源媒体类型被拒绝: %w", err)
+	if allowVTT {
+		if err := validateSafeJdVTTHeaderContentType(headerCT); err != nil {
+			return nil, fmt.Errorf("云端回源字幕类型被拒绝: %w", err)
+		}
+	} else {
+		if err := validateSafeJdMediaHeaderContentType(headerCT); err != nil {
+			return nil, fmt.Errorf("云端回源媒体类型被拒绝: %w", err)
+		}
 	}
 	const maxFetchBytes = 64 << 20
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchBytes+1))
@@ -935,10 +951,57 @@ func (s *Server) fetchJdObjectBytes(ctx context.Context, objectKey, remoteURL st
 	if len(data) > maxFetchBytes {
 		return nil, fmt.Errorf("云端回源对象超过 64MB 限制")
 	}
+	if allowVTT {
+		if err := validateJdVTTPayload(data); err != nil {
+			return nil, fmt.Errorf("云端回源内容非有效字幕文件: %w", err)
+		}
+		return data, nil
+	}
 	if err := validateSafeJdMediaResponse(headerCT, data); err != nil {
 		return nil, fmt.Errorf("云端回源内容非安全媒体文件: %w", err)
 	}
 	return data, nil
+}
+
+// validateSafeJdVTTHeaderContentType 校验远程 .vtt 字幕响应头 Content-Type：仅允许空、text/vtt、text/plain 或 application/octet-stream。
+func validateSafeJdVTTHeaderContentType(headerCT string) error {
+	raw := strings.TrimSpace(headerCT)
+	if raw == "" {
+		return nil
+	}
+	mt, _, err := mime.ParseMediaType(raw)
+	if err != nil {
+		mt = strings.TrimSpace(strings.SplitN(raw, ";", 2)[0])
+	}
+	mt = strings.ToLower(strings.TrimSpace(mt))
+	switch mt {
+	case "", "text/vtt", "text/plain", "application/octet-stream", "binary/octet-stream":
+		return nil
+	default:
+		return fmt.Errorf("拒绝非字幕响应头 Content-Type=%s", mt)
+	}
+}
+
+// validateJdVTTPayload 严格校验 WebVTT 字幕内容：必须以 WEBVTT 头部开头且不含脚本或 HTML/SVG 标签。
+func validateJdVTTPayload(payload []byte) error {
+	if len(payload) == 0 {
+		return errors.New("空文件内容")
+	}
+	trimmed := strings.TrimSpace(strings.TrimPrefix(string(payload), "\xef\xbb\xbf"))
+	if !strings.HasPrefix(trimmed, "WEBVTT") {
+		return errors.New("字幕文件内容非有效 WEBVTT 格式")
+	}
+	if len(trimmed) > len("WEBVTT") {
+		next := trimmed[len("WEBVTT")]
+		if next != '\r' && next != '\n' && next != ' ' && next != '\t' {
+			return errors.New("字幕文件内容非有效 WEBVTT 格式")
+		}
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "<script") || strings.Contains(lower, "<html") || strings.Contains(lower, "<svg") {
+		return errors.New("字幕文件包含不安全标签")
+	}
+	return nil
 }
 
 // validateSafeJdMediaHeaderContentType 校验远程媒体 HTTP 响应头 Content-Type：

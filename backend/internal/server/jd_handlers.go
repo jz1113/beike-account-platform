@@ -1525,20 +1525,22 @@ func (s *Server) handleServeJdMediaFile(w http.ResponseWriter, r *http.Request) 
 			targetName := parts[0]
 			for _, mf := range item.MediaFiles {
 				if (mf.StoredName == targetName || mf.Name == targetName) && isHTTPURL(mf.URL) {
-					if !s.isTrustedJdMediaRedirectURL(mf.URL) {
+					dest := strings.TrimSpace(mf.URL)
+					if !s.isTrustedJdMediaRedirectURL(dest) {
 						writeErr(w, http.StatusForbidden, "不支持重定向至未受信任的外部媒体域名")
 						return
 					}
-					http.Redirect(w, r, mf.URL, http.StatusFound)
+					http.Redirect(w, r, dest, http.StatusFound)
 					return
 				}
 			}
 			if strings.HasPrefix(strings.ToLower(targetName), "cover") && isHTTPURL(item.CoverURL) {
-				if !s.isTrustedJdMediaRedirectURL(item.CoverURL) {
+				dest := strings.TrimSpace(item.CoverURL)
+				if !s.isTrustedJdMediaRedirectURL(dest) {
 					writeErr(w, http.StatusForbidden, "不支持重定向至未受信任的外部媒体域名")
 					return
 				}
-				http.Redirect(w, r, item.CoverURL, http.StatusFound)
+				http.Redirect(w, r, dest, http.StatusFound)
 				return
 			}
 		}
@@ -3233,8 +3235,12 @@ func (s *Server) handleJdExportSelectedZip(w http.ResponseWriter, r *http.Reques
 		maxTotalBytes = 1 << 30
 	}
 	var totalExportedBytes int64
+	streamBroken := false
 
 	for _, it := range targets {
+		if r.Context().Err() != nil || streamBroken {
+			break
+		}
 		baseName := fmt.Sprintf("%s_%s_槽位%d_%s",
 			sanitizeZipEntrySegment(it.ItemCode),
 			sanitizeZipEntrySegment(it.SkuID),
@@ -3258,8 +3264,15 @@ func (s *Server) handleJdExportSelectedZip(w http.ResponseWriter, r *http.Reques
 		}
 		copyTxt := fmt.Sprintf("内容编号：%s\n京东SKU：%s\n槽位：#%d\n归属日期：%s\n商品名称：%s\n类目：%s\n标题：%s\n正文/口播：\n%s\n",
 			it.ItemCode, it.SkuID, it.SlotIndex, it.AssignDate, it.ProductName, it.Category, exportTitle, exportBody)
-		if fw, fErr := zw.Create(folder + "/文案.txt"); fErr == nil {
-			_, _ = fw.Write([]byte(copyTxt))
+		if fw, fErr := zw.Create(folder + "/文案.txt"); fErr != nil {
+			streamBroken = true
+			break
+		} else if _, wErr := fw.Write([]byte(copyTxt)); wErr != nil {
+			streamBroken = true
+			break
+		} else if flushErr := zw.Flush(); flushErr != nil {
+			streamBroken = true
+			break
 		}
 
 		itemDir := filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(it.ID, 10))
@@ -3267,6 +3280,9 @@ func (s *Server) handleJdExportSelectedZip(w http.ResponseWriter, r *http.Reques
 		var failedFiles []string
 
 		streamLocalFileToZip := func(localPath, entryName, rawURL string) (handled bool) {
+			if r.Context().Err() != nil || streamBroken {
+				return true
+			}
 			f, oErr := os.Open(localPath)
 			if oErr != nil {
 				return false
@@ -3287,29 +3303,40 @@ func (s *Server) handleJdExportSelectedZip(w http.ResponseWriter, r *http.Reques
 				failedFiles = append(failedFiles, fmt.Sprintf("%s (%s): %s", entryName, rawURL, err.Error()))
 				return true
 			}
-			if totalExportedBytes+st.Size() > maxTotalBytes {
+			if totalExportedBytes >= maxTotalBytes || totalExportedBytes+st.Size() > maxTotalBytes {
 				failedFiles = append(failedFiles, fmt.Sprintf("%s (%s): 超出单次导出总大小上限", entryName, rawURL))
 				return true
 			}
 			fw, cErr := zw.Create(folder + "/" + entryName)
 			if cErr != nil {
-				failedFiles = append(failedFiles, fmt.Sprintf("%s (%s): 写入压缩包失败", entryName, rawURL))
+				streamBroken = true
 				return true
 			}
 			nw, wErr := fw.Write(head)
 			totalExportedBytes += int64(nw)
 			if wErr != nil {
+				streamBroken = true
 				return true
 			}
 			remain := maxTotalBytes - totalExportedBytes
 			if remain > 0 {
-				copied, _ := io.Copy(fw, io.LimitReader(f, remain))
+				copied, copyErr := io.Copy(fw, io.LimitReader(f, remain))
 				totalExportedBytes += copied
+				if copyErr != nil {
+					streamBroken = true
+					return true
+				}
+			}
+			if flushErr := zw.Flush(); flushErr != nil {
+				streamBroken = true
 			}
 			return true
 		}
 
 		appendMediaEntry := func(entryName string, rawURL string, storedName string) {
+			if r.Context().Err() != nil || streamBroken {
+				return
+			}
 			name := sanitizeZipEntrySegment(entryName)
 			if name == "" {
 				name = sanitizeZipEntrySegment(storedName)
@@ -3334,7 +3361,11 @@ func (s *Server) handleJdExportSelectedZip(w http.ResponseWriter, r *http.Reques
 				return
 			}
 			if isHTTPURL(trimmedURL) {
-				b, fErr := s.fetchJdObjectBytes(r.Context(), s.resolveManagedObjectKeyFromURL(trimmedURL), trimmedURL)
+				if totalExportedBytes >= maxTotalBytes {
+					failedFiles = append(failedFiles, fmt.Sprintf("%s (%s): 超出单次导出总大小上限", name, rawURL))
+					return
+				}
+				b, fErr := s.fetchJdExportObjectBytes(r.Context(), s.resolveManagedObjectKeyFromURL(trimmedURL), trimmedURL, name)
 				if fErr != nil || len(b) == 0 {
 					reason := "拉取失败"
 					if fErr != nil {
@@ -3351,9 +3382,19 @@ func (s *Server) handleJdExportSelectedZip(w http.ResponseWriter, r *http.Reques
 					failedFiles = append(failedFiles, fmt.Sprintf("%s (%s): 超出单次导出总大小上限", name, rawURL))
 					return
 				}
-				if fw, fErr := zw.Create(folder + "/" + name); fErr == nil {
-					nw, _ := fw.Write(b)
-					totalExportedBytes += int64(nw)
+				fw, cErr := zw.Create(folder + "/" + name)
+				if cErr != nil {
+					streamBroken = true
+					return
+				}
+				nw, wErr := fw.Write(b)
+				totalExportedBytes += int64(nw)
+				if wErr != nil {
+					streamBroken = true
+					return
+				}
+				if flushErr := zw.Flush(); flushErr != nil {
+					streamBroken = true
 				}
 				return
 			}
@@ -3366,6 +3407,9 @@ func (s *Server) handleJdExportSelectedZip(w http.ResponseWriter, r *http.Reques
 		}
 
 		for idx, mf := range it.MediaFiles {
+			if r.Context().Err() != nil || streamBroken {
+				break
+			}
 			eName := strings.TrimSpace(mf.Name)
 			if eName == "" {
 				eName = strings.TrimSpace(mf.StoredName)
@@ -3374,6 +3418,9 @@ func (s *Server) handleJdExportSelectedZip(w http.ResponseWriter, r *http.Reques
 				eName = fmt.Sprintf("media_%d", idx+1)
 			}
 			appendMediaEntry(eName, mf.URL, mf.StoredName)
+		}
+		if r.Context().Err() != nil || streamBroken {
+			break
 		}
 		if cov := strings.TrimSpace(it.CoverURL); cov != "" && !seenEntryName["cover.jpg"] {
 			covLoaded := false
@@ -3387,15 +3434,24 @@ func (s *Server) handleJdExportSelectedZip(w http.ResponseWriter, r *http.Reques
 				appendMediaEntry("cover.jpg", cov, "cover.jpg")
 			}
 		}
+		if r.Context().Err() != nil || streamBroken {
+			break
+		}
 		if len(failedFiles) > 0 {
-			if fw, fErr := zw.Create(folder + "/下载失败清单.txt"); fErr == nil {
-				_, _ = fw.Write([]byte("以下云端或本地媒体未拉取成功：\n" + strings.Join(failedFiles, "\n") + "\n"))
+			if fw, fErr := zw.Create(folder + "/下载失败清单.txt"); fErr != nil {
+				streamBroken = true
+				break
+			} else if _, wErr := fw.Write([]byte("以下云端或本地媒体未拉取成功：\n" + strings.Join(failedFiles, "\n") + "\n")); wErr != nil {
+				streamBroken = true
+				break
 			}
 		}
 	}
 
-	if cErr := zw.Close(); cErr != nil {
-		log.Printf("[jd-export-zip] 流式写入打包 ZIP 结束失败: bizType=%s err=%v", bizType, cErr)
+	if !streamBroken {
+		if cErr := zw.Close(); cErr != nil {
+			log.Printf("[jd-export-zip] 流式写入打包 ZIP 结束失败: bizType=%s err=%v", bizType, cErr)
+		}
 	}
 }
 
@@ -3439,11 +3495,20 @@ func hostMatchesDomainSuffix(host, suffix string) bool {
 	return h == s || strings.HasSuffix(h, "."+s)
 }
 
+func containsForbiddenURLControlOrBackslash(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || r == '\\' {
+			return true
+		}
+	}
+	return false
+}
+
 // isTrustedJdMediaRedirectURL 校验外部媒体重定向目标是否合法、安全且命中可信域名白名单，
 // 防止通过 /api/jd/files/{id}/{name} 触发开放重定向钓鱼或跳往内网地址。
 func (s *Server) isTrustedJdMediaRedirectURL(rawURL string) bool {
 	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n\x00\\") {
+	if trimmed == "" || containsForbiddenURLControlOrBackslash(trimmed) {
 		return false
 	}
 	u, err := url.Parse(trimmed)
@@ -3540,12 +3605,16 @@ func validateJdMediaURLField(rawURL, fieldLabel string) error {
 	if u == "" {
 		return nil
 	}
-	if strings.ContainsAny(u, "\r\n\x00\\") {
+	if containsForbiddenURLControlOrBackslash(u) {
 		return fmt.Errorf("%s包含非法字符", fieldLabel)
 	}
 	if strings.HasPrefix(u, "/") {
 		if strings.HasPrefix(u, "//") {
 			return fmt.Errorf("%s禁止使用协议相对 URL", fieldLabel)
+		}
+		parsedRel, err := url.Parse(u)
+		if err != nil || parsedRel == nil || parsedRel.Scheme != "" || parsedRel.Host != "" || parsedRel.Opaque != "" || parsedRel.User != nil {
+			return fmt.Errorf("%s格式无效", fieldLabel)
 		}
 		return nil
 	}
@@ -3582,13 +3651,9 @@ func validateJdExportEntryPayload(entryName string, payload []byte) error {
 	if len(payload) == 0 {
 		return errors.New("空文件内容")
 	}
-	// 京东视频业务合法生成的字幕文件（.vtt）要求严格以 WEBVTT 开头且不含脚本标签
+	// 京东视频业务合法生成的字幕文件（.vtt）要求严格以 WEBVTT 开头且不含脚本/HTML 标签
 	if strings.EqualFold(filepath.Ext(strings.TrimSpace(entryName)), ".vtt") {
-		trimmed := strings.TrimSpace(strings.TrimPrefix(string(payload), "\xef\xbb\xbf"))
-		if strings.HasPrefix(trimmed, "WEBVTT") && !strings.Contains(strings.ToLower(trimmed), "<script") {
-			return nil
-		}
-		return errors.New("字幕文件内容非有效 WEBVTT 格式")
+		return validateJdVTTPayload(payload)
 	}
 	return validateSafeJdMediaResponse("", payload)
 }
