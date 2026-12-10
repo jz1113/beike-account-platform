@@ -215,11 +215,6 @@ export default function TechAiPage() {
   if (href !== canonical) return <Navigate replace to={canonical} />;
 
   const requestedView = new URLSearchParams(search).get('view');
-  if (requestedView === 'gpu-logs') {
-    const next = new URLSearchParams(search);
-    next.set('view', 'billing');
-    return <Navigate replace to={`${pathname}?${next.toString()}${hash}`} />;
-  }
   const channelView =
     channelViews.find(({ value }) => value === requestedView)?.value ?? 'table';
   const selectView = (view: ChannelView) => {

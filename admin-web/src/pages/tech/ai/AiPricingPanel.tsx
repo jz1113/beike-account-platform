@@ -455,7 +455,7 @@ export const AiPricingPanel: React.FC = () => {
           label="最低保护毛利率（%）"
           min={0}
           max={90}
-          fieldProps={{ precision: 1, addonAfter: '%' }}
+          fieldProps={{ precision: 1, suffix: '%' }}
           rules={[{ required: true }]}
         />
         <ProFormSelect

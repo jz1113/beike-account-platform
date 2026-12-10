@@ -68,7 +68,7 @@ func SubmitVideoGeneration(ctx context.Context, st *store.Store, req VideoInvoke
 	candidates := MatchSitesForModelWithContext(sites, canonical, aliases, req.SiteID, modelPreferredSiteIDs, matchCtx)
 	if len(candidates) == 0 {
 		if rctx.ProjectKey != "" && rctx.TokenIsolationMode == TokenIsolationStrict && !req.StrictSelfHost {
-			return nil, fmt.Errorf("项目「%s」已开启严格令牌隔离，未找到绑定该项目且支持视频模型「%s」的专属分组令牌，请在「渠道与密钥」配置对应分组令牌并授权该项目", rctx.ProjectKey, canonical)
+			return nil, fmt.Errorf("项目「%s」已开启严格令牌隔离，未找到绑定该项目且支持视频模型「%s」的专属分组令牌，请在「渠道与定价」配置对应分组令牌并授权该项目", rctx.ProjectKey, canonical)
 		}
 		return nil, fmt.Errorf("未找到支持视频模型「%s」的已启用站点，请先配置对应中国站或聚合站 Key", canonical)
 	}

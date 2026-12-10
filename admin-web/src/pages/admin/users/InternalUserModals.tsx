@@ -431,7 +431,7 @@ export const InternalUserModals: React.FC<InternalUserModalsProps> = ({
               label="AI 算力上限（积分）"
               min={0}
               max={100000000}
-              fieldProps={{ precision: 2, addonAfter: '积分' }}
+              fieldProps={{ precision: 2, suffix: '积分' }}
               tooltip="内部员工同样实行有限额度管控，调大可补充总额"
               rules={[{ required: true, message: '请输入 AI 算力总额度' }]}
             />

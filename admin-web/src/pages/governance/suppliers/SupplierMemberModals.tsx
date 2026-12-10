@@ -618,7 +618,7 @@ export const SupplierMemberModals: React.FC<SupplierMemberModalsProps> = ({
             label="划拨 AI 算力总额上限（积分）"
             min={0}
             max={10000000}
-            fieldProps={{ precision: 2, addonAfter: '积分' }}
+            fieldProps={{ precision: 2, suffix: '积分' }}
             tooltip="已消耗额度：可在成员列表查看实时剩余可用积分"
             rules={[
               { required: true, message: '请输入限额积分（不允许无限制）' },

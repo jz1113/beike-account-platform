@@ -21,7 +21,7 @@
 
 ## 二、提示词增强（PE）全链路控制
 
-1. **配置源**：管理端「API → 模型与定价 / AI 接口」每个模型均拥有持久化开关 `pe_enabled`（默认 `true`），编辑弹窗支持独立开关。
+1. **配置源**：管理端「API → 渠道与定价 / AI 接口」每个模型均拥有持久化开关 `pe_enabled`（默认 `true`），编辑弹窗支持独立开关。
 2. **双网关同步**：管理端保存模型状态或渠道配置时，自动通过 `YuntuBridge.SyncChannels` → `SyncEnterpriseChannels` 将 `PEEnabled` 映射同步写入 Yuntu 创作空间内存调度表 `gateway.SetModelPEStates`。
 3. **底层请求生效规则**（仅当 `PEEnabled == true` 且调用方未传 `preserve_prompt: true` / `disablePe: true`）：
    - **MAGI-2**：`/v2/generations` 注入 `"enhancePrompt": true`；`/compatible/ark/api/v3/contents/generations/tasks` 注入 `"enhance_prompt": true`

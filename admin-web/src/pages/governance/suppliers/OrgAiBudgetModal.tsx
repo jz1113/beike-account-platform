@@ -58,7 +58,7 @@ export const OrgAiBudgetModal: React.FC<Props> = ({
         label="机构算力预算池总额（积分）"
         min={0}
         max={1000000000}
-        fieldProps={{ precision: 2, addonAfter: '积分' }}
+        fieldProps={{ precision: 2, suffix: '积分' }}
         rules={[{ required: true, message: '请输入预算池总额' }]}
       />
       <ProFormText

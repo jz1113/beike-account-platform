@@ -268,8 +268,8 @@ func TestStrictProjectIsolationInvokeAndGroupPullLog(t *testing.T) {
 		ProjectKey: "jd_graphic",
 		DisablePE:  true,
 	})
-	if imgErr == nil || !strings.Contains(imgErr.Error(), "严格令牌隔离") {
-		t.Fatalf("严格隔离模式下未配置专属牌应返回明确阻断错误，实际=%v", imgErr)
+	if imgErr == nil || !strings.Contains(imgErr.Error(), "严格令牌隔离") || !strings.Contains(imgErr.Error(), "渠道与定价") {
+		t.Fatalf("严格隔离模式下未配置专属令牌应返回明确阻断错误并指引「渠道与定价」，实际=%v", imgErr)
 	}
 
 	// 3. 验证显式传入锁白名单的 SiteID 时，不会强制拿它去调用不支持的模型（防跨模型族重试串组）
