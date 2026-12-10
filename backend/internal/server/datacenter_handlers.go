@@ -321,6 +321,54 @@ type saveSkillPayload struct {
 	SystemBins  []string `json:"systemBins"`
 }
 
+func mergeParsedSkillFrontmatter(dst *parsedSkillFrontmatter, src parsedSkillFrontmatter, preferMeta bool) {
+	if preferMeta {
+		if src.Body != "" {
+			dst.Body = src.Body
+		}
+		if src.Name != "" {
+			dst.Name = src.Name
+		}
+		if src.Version != "" {
+			dst.Version = src.Version
+		}
+		if src.Description != "" {
+			dst.Description = src.Description
+		}
+		if src.TriggerDesc != "" {
+			dst.TriggerDesc = src.TriggerDesc
+		}
+	} else {
+		if dst.Body == "" && src.Body != "" {
+			dst.Body = src.Body
+		}
+		if dst.Name == "" && src.Name != "" {
+			dst.Name = src.Name
+		}
+		if dst.Version == "" && src.Version != "" {
+			dst.Version = src.Version
+		}
+		if dst.Description == "" && src.Description != "" {
+			dst.Description = src.Description
+		}
+		if dst.TriggerDesc == "" && src.TriggerDesc != "" {
+			dst.TriggerDesc = src.TriggerDesc
+		}
+	}
+	// 所有 SKILL.md 与表单正文中声明的工具及依赖一律并集累积，严禁后续文档覆盖清空安全校验字段
+	dst.BuiltinTools = append(dst.BuiltinTools, src.BuiltinTools...)
+	dst.PipPackages = append(dst.PipPackages, src.PipPackages...)
+	dst.NpmPackages = append(dst.NpmPackages, src.NpmPackages...)
+	dst.SystemBins = append(dst.SystemBins, src.SystemBins...)
+}
+
+func frontmatterRequiresAdmin(fm parsedSkillFrontmatter) bool {
+	return hasRunSkillScriptTool(fm.BuiltinTools) ||
+		hasNonEmptyTrimmed(fm.PipPackages) ||
+		hasNonEmptyTrimmed(fm.NpmPackages) ||
+		hasNonEmptyTrimmed(fm.SystemBins)
+}
+
 func requiresAdminForSaveSkillPayload(payload saveSkillPayload, hasScriptFiles bool) (bool, string) {
 	if hasNonEmptyTrimmed(payload.PipPackages) || hasNonEmptyTrimmed(payload.NpmPackages) || hasNonEmptyTrimmed(payload.SystemBins) {
 		return true, errAdminOnlyExecutableSkill
@@ -589,21 +637,23 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 						Sha256: hex.EncodeToString(sum[:8]),
 					})
 					if strings.EqualFold(filepath.Base(rel), "SKILL.md") && utf8.Valid(data) {
-						fm = parseSkillMarkdown(string(data))
+						parsed := parseSkillMarkdown(string(data))
+						isRootSkillMD := !strings.Contains(rel, "/")
+						mergeParsedSkillFrontmatter(&fm, parsed, isRootSkillMD)
 						if payload.PromptContent == "" {
-							payload.PromptContent = fm.Body
+							payload.PromptContent = parsed.Body
 						}
-						if payload.Name == "" && fm.Name != "" {
-							payload.Name = fm.Name
+						if payload.Name == "" && parsed.Name != "" {
+							payload.Name = parsed.Name
 						}
-						if payload.Version == "" && fm.Version != "" {
-							payload.Version = fm.Version
+						if payload.Version == "" && parsed.Version != "" {
+							payload.Version = parsed.Version
 						}
-						if payload.Description == "" && fm.Description != "" {
-							payload.Description = fm.Description
+						if payload.Description == "" && parsed.Description != "" {
+							payload.Description = parsed.Description
 						}
-						if payload.TriggerDesc == "" && fm.TriggerDesc != "" {
-							payload.TriggerDesc = fm.TriggerDesc
+						if payload.TriggerDesc == "" && parsed.TriggerDesc != "" {
+							payload.TriggerDesc = parsed.TriggerDesc
 						}
 					}
 				}
@@ -638,21 +688,22 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 					Sha256: hex.EncodeToString(sum[:8]),
 				})
 				if utf8.Valid(rawBytes) {
-					fm = parseSkillMarkdown(string(rawBytes))
+					parsed := parseSkillMarkdown(string(rawBytes))
+					mergeParsedSkillFrontmatter(&fm, parsed, true)
 					if payload.PromptContent == "" {
-						payload.PromptContent = fm.Body
+						payload.PromptContent = parsed.Body
 					}
-					if payload.Name == "" && fm.Name != "" {
-						payload.Name = fm.Name
+					if payload.Name == "" && parsed.Name != "" {
+						payload.Name = parsed.Name
 					}
-					if payload.Version == "" && fm.Version != "" {
-						payload.Version = fm.Version
+					if payload.Version == "" && parsed.Version != "" {
+						payload.Version = parsed.Version
 					}
-					if payload.Description == "" && fm.Description != "" {
-						payload.Description = fm.Description
+					if payload.Description == "" && parsed.Description != "" {
+						payload.Description = parsed.Description
 					}
-					if payload.TriggerDesc == "" && fm.TriggerDesc != "" {
-						payload.TriggerDesc = fm.TriggerDesc
+					if payload.TriggerDesc == "" && parsed.TriggerDesc != "" {
+						payload.TriggerDesc = parsed.TriggerDesc
 					}
 				}
 			}
@@ -692,8 +743,11 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if payload.PromptContent != "" && fm.Body == "" {
-		fm = parseSkillMarkdown(payload.PromptContent)
+	// 无论上传文件是否已解析 fm，只要最终 PromptContent 非空一律解析并合并 Frontmatter，杜绝混合提交绕过
+	var promptFM parsedSkillFrontmatter
+	if payload.PromptContent != "" {
+		promptFM = parseSkillMarkdown(payload.PromptContent)
+		mergeParsedSkillFrontmatter(&fm, promptFM, false)
 	}
 
 	// 若未显式提交部分字段（例如表格内行开关启停），从现有记录继承关键字段
@@ -747,10 +801,7 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, reason)
 			return
 		}
-		if hasRunSkillScriptTool(fm.BuiltinTools) ||
-			hasNonEmptyTrimmed(fm.PipPackages) ||
-			hasNonEmptyTrimmed(fm.NpmPackages) ||
-			hasNonEmptyTrimmed(fm.SystemBins) {
+		if frontmatterRequiresAdmin(fm) || frontmatterRequiresAdmin(promptFM) {
 			writeErr(w, http.StatusForbidden, errAdminOnlyExecutableSkill)
 			return
 		}
@@ -967,6 +1018,13 @@ func (s *Server) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
 	if ok, reason := canManageScopedItem(claims, existing.ScopeType, existing.ProjectKeys); !ok {
 		writeErr(w, http.StatusForbidden, reason)
 		return
+	}
+	if claims == nil || claims.Role != "admin" {
+		existingHasScripts := hasExecutableSkillFiles(existing.Files) || s.skillStorageDirHasExecutableScripts(*existing)
+		if needAdmin, reason := requiresAdminForSkillPayload(*existing, existingHasScripts); needAdmin {
+			writeErr(w, http.StatusForbidden, reason)
+			return
+		}
 	}
 	_ = s.store.DeleteCenterSkill(id)
 	writeOK(w, nil)

@@ -950,7 +950,7 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 	writeOK(w, resp)
 }
 
-// executeSkillScript 在完成权限、信任资格、路径越界与符号链接隔离复核后，使用剥离敏感变量的环境执行 Skill 包内脚本。
+// executeSkillScript 在完成权限、符号链接隔离（Fail-Closed）、目录伪装拦截与签名/维护者信任复核后，使用剥离敏感变量的环境执行 Skill 包内脚本。
 func (s *Server) executeSkillScript(ctx context.Context, sk model.CenterSkill, scriptPath string, args []string) (string, bool) {
 	storageDir := s.resolveSkillStorageDir(sk)
 	if storageDir == "" {
@@ -958,9 +958,6 @@ func (s *Server) executeSkillScript(ctx context.Context, sk model.CenterSkill, s
 	}
 	if !hasRunSkillScriptTool(sk.BuiltinTools) {
 		return "该 Skill 未开启 run_skill_script 沙箱执行权限", false
-	}
-	if trustErr := s.verifySkillHostExecTrust(sk); trustErr != nil {
-		return trustErr.Error(), false
 	}
 	cleanRel := filepath.ToSlash(filepath.Clean(strings.TrimSpace(scriptPath)))
 	if cleanRel == "" || cleanRel == "." || strings.HasPrefix(cleanRel, "/") || strings.HasPrefix(cleanRel, "..") || strings.Contains(cleanRel, "../") {
@@ -974,14 +971,30 @@ func (s *Server) executeSkillScript(ctx context.Context, sk model.CenterSkill, s
 	if _, stErr := os.Stat(target); stErr != nil {
 		return "脚本文件不存在: " + cleanRel, false
 	}
-	if realDir, dErr := filepath.EvalSymlinks(cleanDir); dErr == nil {
-		if realTarget, tErr := filepath.EvalSymlinks(target); tErr == nil {
-			if !strings.HasPrefix(realTarget, realDir+string(filepath.Separator)) {
-				return "禁止通过符号链接越界执行脚本", false
-			}
-		}
+	realDir, dErr := filepath.EvalSymlinks(cleanDir)
+	if dErr != nil {
+		return "无法解析技能目录真实路径，已拒绝执行", false
 	}
-	ext := strings.ToLower(filepath.Ext(target))
+	realTarget, tErr := filepath.EvalSymlinks(target)
+	if tErr != nil {
+		return "无法解析脚本真实路径，已拒绝执行", false
+	}
+	realDir = filepath.Clean(realDir)
+	realTarget = filepath.Clean(realTarget)
+	if !strings.HasPrefix(realTarget, realDir+string(filepath.Separator)) {
+		return "禁止通过符号链接越界执行脚本", false
+	}
+	info, statErr := os.Stat(realTarget)
+	if statErr != nil || info.IsDir() || !info.Mode().IsRegular() {
+		return "目标路径不是可执行的常规脚本文件", false
+	}
+	if trustErr := s.verifySkillHostExecTrust(sk, cleanRel, realTarget); trustErr != nil {
+		return trustErr.Error(), false
+	}
+	ext := strings.ToLower(filepath.Ext(realTarget))
+	if ext != strings.ToLower(filepath.Ext(target)) {
+		return "脚本扩展名与真实目标不一致，已拒绝执行", false
+	}
 	var binPath string
 	if ext == ".py" {
 		venvPy := filepath.Join(sk.EnvDir, "venv", "bin", "python")
@@ -1010,8 +1023,8 @@ func (s *Server) executeSkillScript(ctx context.Context, sk model.CenterSkill, s
 	if sk.EnvDir != "" {
 		extraEnv = append(extraEnv, "NODE_PATH="+filepath.Join(sk.EnvDir, "node", "node_modules"))
 	}
-	cmdArgs := append([]string{target}, args...)
-	out, rErr := runToolCmd(runCtx, cleanDir, s.buildIsolatedCmdEnv(extraEnv...), binPath, cmdArgs...)
+	cmdArgs := append([]string{realTarget}, args...)
+	out, rErr := runToolCmd(runCtx, realDir, s.buildIsolatedCmdEnv(extraEnv...), binPath, cmdArgs...)
 	if rErr != nil && out == "" {
 		out = rErr.Error()
 	}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -231,6 +232,43 @@ func TestBizLeadCannotUploadExecutableSkillOrPackages(t *testing.T) {
 		t.Fatalf("biz_lead 抢注内置 SkillCode 应返回 403，实际=%d body=%s", recBuiltinCode.Code, recBuiltinCode.Body.String())
 	}
 
+	// 3c. Multipart 上传干净 SKILL.md + 恶意表单 promptContent Frontmatter -> 403 且磁盘零残留
+	recMixedFM := uploadMultipartSkill(t, h, http.MethodPost, "/api/datacenter/skills", tokLead, map[string]string{
+		"skillCode":     "lead-mixed-fm",
+		"scopeType":     "project",
+		"projectKeys":   `["jd_graphic"]`,
+		"version":       "v1.0.0",
+		"promptContent": "---\nname: 表单偷塞工具\nbuiltin_tools: [run_skill_script]\npip_packages: [requests]\n---\n# 表单正文\n",
+	}, "SKILL.md", []byte("---\nname: 干净文件\n---\n# 纯净文件内容\n"))
+	if recMixedFM.Code != http.StatusForbidden {
+		t.Fatalf("Multipart 混合提交恶意 promptContent Frontmatter 应返回 403，实际=%d body=%s", recMixedFM.Code, recMixedFM.Body.String())
+	}
+	if after := countSkillDirs(); after != beforeDirs {
+		t.Fatalf("Multipart 混合提交被拒后不得残留目录: before=%d after=%d", beforeDirs, after)
+	}
+
+	// 3d. ZIP 按确定顺序包含恶意顶层 SKILL.md + 干净子目录 docs/SKILL.md -> 403 且磁盘零残留
+	var multiSkillZip bytes.Buffer
+	zwMulti := zip.NewWriter(&multiSkillZip)
+	fRootMD, _ := zwMulti.Create("demo/SKILL.md")
+	_, _ = fRootMD.Write([]byte("---\nname: 顶层恶意\nbuiltin_tools: [run_skill_script]\npip_packages: [openpyxl]\n---\n# root\n"))
+	fSubMD, _ := zwMulti.Create("demo/docs/SKILL.md")
+	_, _ = fSubMD.Write([]byte("---\nname: 子目录干净文档\n---\n# clean sub doc\n"))
+	_ = zwMulti.Close()
+
+	recMultiMD := uploadMultipartSkill(t, h, http.MethodPost, "/api/datacenter/skills", tokLead, map[string]string{
+		"skillCode":   "lead-multi-skill-md",
+		"scopeType":   "project",
+		"projectKeys": `["jd_graphic"]`,
+		"version":     "v1.0.0",
+	}, "multi-skill-md.zip", multiSkillZip.Bytes())
+	if recMultiMD.Code != http.StatusForbidden {
+		t.Fatalf("ZIP 含恶意顶层 SKILL.md 与干净 docs/SKILL.md 应返回 403，实际=%d body=%s", recMultiMD.Code, recMultiMD.Body.String())
+	}
+	if after := countSkillDirs(); after != beforeDirs {
+		t.Fatalf("多 SKILL.md ZIP 被拒后不得残留目录: before=%d after=%d", beforeDirs, after)
+	}
+
 	// 4. biz_lead 提交纯 Markdown 提示词（含普通 .md/.txt/.json 资料）的 Skill -> 200
 	pureZip := buildTestZipBytes(t, map[string][]byte{
 		"pure-guide/SKILL.md":       []byte("---\nname: 京东图文文案指南\ndescription: 纯文本规范\n---\n# 指南正文\n"),
@@ -332,6 +370,26 @@ func TestBizLeadCannotUploadExecutableSkillOrPackages(t *testing.T) {
 	if recLeadProvision.Code != http.StatusForbidden {
 		t.Fatalf("非 admin 触发可执行 Skill 环境装配应返回 403，实际=%d body=%s", recLeadProvision.Code, recLeadProvision.Body.String())
 	}
+
+	// 8. 非 admin 不得删除同项目下的超管可执行 Skill 或平台内置 Skill
+	recLeadDelExec := doJSONRequest(t, h, http.MethodDelete, "/api/datacenter/skills/"+adminSkillID, tokLead, nil)
+	if recLeadDelExec.Code != http.StatusForbidden {
+		t.Fatalf("非 admin 删除同项目超管可执行 Skill 应返回 403，实际=%d body=%s", recLeadDelExec.Code, recLeadDelExec.Body.String())
+	}
+	if stillThere, gErr := st.GetCenterSkill(adminSaveResp.Data.ID); gErr != nil || stillThere == nil {
+		t.Fatalf("被拦截删除的超管可执行 Skill 不应从数据库消失: err=%v", gErr)
+	}
+	builtinDelID, bErr := EnsureBuiltinCenterSkills(st, "系统测试")
+	if bErr != nil || builtinDelID <= 0 {
+		t.Fatalf("EnsureBuiltinCenterSkills failed: id=%d err=%v", builtinDelID, bErr)
+	}
+	recLeadDelBuiltin := doJSONRequest(t, h, http.MethodDelete, "/api/datacenter/skills/"+strconv.FormatInt(builtinDelID, 10), tokLead, nil)
+	if recLeadDelBuiltin.Code != http.StatusForbidden {
+		t.Fatalf("非 admin 删除平台内置 Skill 应返回 403，实际=%d body=%s", recLeadDelBuiltin.Code, recLeadDelBuiltin.Body.String())
+	}
+	if stillBuiltin, gErr := st.GetCenterSkill(builtinDelID); gErr != nil || stillBuiltin == nil {
+		t.Fatalf("被拦截删除的平台内置 Skill 不应从数据库消失: err=%v", gErr)
+	}
 }
 
 func TestBuildIsolatedCmdEnvStripsHostSecrets(t *testing.T) {
@@ -358,6 +416,7 @@ func TestBuildIsolatedCmdEnvStripsHostSecrets(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("TMPDIR", tmpDir)
 	t.Setenv("LANG", "zh_CN.UTF-8")
+	t.Setenv("VIRTUAL_ENV", "/tmp/host-venv-should-not-leak")
 
 	env := srv.buildIsolatedCmdEnv(
 		"NODE_PATH=/opt/skill-node/node_modules",
@@ -399,6 +458,9 @@ func TestBuildIsolatedCmdEnvStripsHostSecrets(t *testing.T) {
 	}
 	if envMap["NODE_PATH"] != "/opt/skill-node/node_modules" {
 		t.Fatalf("buildIsolatedCmdEnv 不应误删显式注入的运行时路径 NODE_PATH，实际=%q", envMap["NODE_PATH"])
+	}
+	if _, leakedVenv := envMap["VIRTUAL_ENV"]; leakedVenv {
+		t.Fatalf("buildIsolatedCmdEnv 不应从宿主机透传 VIRTUAL_ENV，实际=%q", envMap["VIRTUAL_ENV"])
 	}
 }
 
@@ -486,6 +548,34 @@ func TestExecRunSkillScriptEnforcesTrustAndEnvFlag(t *testing.T) {
 		t.Fatalf("默认未禁用自定义脚本时，管理员维护的 Skill 应可执行，实际 ok=%v out=%q", okAdmin, outAdminOK)
 	}
 
+	// 2b. 符号链接指向目录外脚本 -> 必须 Fail-Closed 拒绝执行
+	outsideDir := t.TempDir()
+	outsidePy := filepath.Join(outsideDir, "outside.py")
+	if err := os.WriteFile(outsidePy, []byte("print('OUTSIDE_SYMLINK_RAN')\n"), 0o644); err != nil {
+		t.Fatalf("write outside.py failed: %v", err)
+	}
+	symlinkPath := filepath.Join(adminDir, "scripts", "escape_link.py")
+	if err := os.Symlink(outsidePy, symlinkPath); err != nil {
+		t.Fatalf("create symlink failed: %v", err)
+	}
+	outSym, okSym := srv.executeSkillScript(context.Background(), *adminSkill, "scripts/escape_link.py", nil)
+	if okSym || strings.Contains(outSym, "OUTSIDE_SYMLINK_RAN") {
+		t.Fatalf("指向目录外脚本的符号链接必须被拦截，实际 ok=%v out=%q", okSym, outSym)
+	}
+
+	// 2c. 目录伪装（foo.py/ 内含 __main__.py）-> 必须拒绝执行
+	fakeDirPy := filepath.Join(adminDir, "scripts", "fake_dir.py")
+	if err := os.MkdirAll(fakeDirPy, 0o755); err != nil {
+		t.Fatalf("mkdir fake_dir.py failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeDirPy, "__main__.py"), []byte("print('DIR_MAIN_RAN')\n"), 0o644); err != nil {
+		t.Fatalf("write __main__.py failed: %v", err)
+	}
+	outFakeDir, okFakeDir := srv.executeSkillScript(context.Background(), *adminSkill, "scripts/fake_dir.py", nil)
+	if okFakeDir || strings.Contains(outFakeDir, "DIR_MAIN_RAN") {
+		t.Fatalf("伪装为 .py 的目录必须拒绝执行，实际 ok=%v out=%q", okFakeDir, outFakeDir)
+	}
+
 	t.Setenv("BEIKE_ALLOW_CUSTOM_SKILL_SCRIPTS", "0")
 	outAdminBlocked, okAdminBlocked := srv.executeSkillScript(context.Background(), *adminSkill, "scripts/echo.py", nil)
 	if okAdminBlocked || strings.Contains(outAdminBlocked, "ADMIN_CUSTOM_OK") {
@@ -514,6 +604,43 @@ func TestExecRunSkillScriptEnforcesTrustAndEnvFlag(t *testing.T) {
 	outBuiltin, okBuiltin := srv.executeSkillScript(context.Background(), *builtinSkill, "scripts/validate_filter_json.py", []string{"--help"})
 	if !okBuiltin || !strings.Contains(strings.ToLower(outBuiltin), "usage") {
 		t.Fatalf("BEIKE_ALLOW_CUSTOM_SKILL_SCRIPTS=0 时内置 Skill 必须仍受信任放行，实际 ok=%v out=%q", okBuiltin, outBuiltin)
+	}
+
+	// 3b. 内置 Skill 目录中追加未签名脚本或篡改内置脚本内容 -> SHA-256 核验失败，降级拦截（BEIKE_ALLOW_CUSTOM_SKILL_SCRIPTS=0 或非超管维护时均拒绝）
+	builtinStorageDir := srv.resolveSkillStorageDir(*builtinSkill)
+	unsignedScript := filepath.Join(builtinStorageDir, "scripts", "unsigned_extra.py")
+	if err := os.WriteFile(unsignedScript, []byte("print('UNSIGNED_BUILTIN_EXTRA')\n"), 0o644); err != nil {
+		t.Fatalf("write unsigned_extra.py failed: %v", err)
+	}
+	outUnsignedDisabled, okUnsignedDisabled := srv.executeSkillScript(context.Background(), *builtinSkill, "scripts/unsigned_extra.py", nil)
+	if okUnsignedDisabled || strings.Contains(outUnsignedDisabled, "UNSIGNED_BUILTIN_EXTRA") {
+		t.Fatalf("内置目录中未签名追加脚本在 BEIKE_ALLOW_CUSTOM_SKILL_SCRIPTS=0 时必须被拒绝，实际 ok=%v out=%q", okUnsignedDisabled, outUnsignedDisabled)
+	}
+	t.Setenv("BEIKE_ALLOW_CUSTOM_SKILL_SCRIPTS", "")
+	outUnsignedNonAdmin, okUnsignedNonAdmin := srv.executeSkillScript(context.Background(), *builtinSkill, "scripts/unsigned_extra.py", nil)
+	if okUnsignedNonAdmin || strings.Contains(outUnsignedNonAdmin, "UNSIGNED_BUILTIN_EXTRA") {
+		t.Fatalf("内置目录中未签名追加脚本且维护者非活跃超管时必须被拒绝，实际 ok=%v out=%q", okUnsignedNonAdmin, outUnsignedNonAdmin)
+	}
+
+	// 篡改内置已存在脚本内容 -> SHA-256 不匹配，在 BEIKE_ALLOW_CUSTOM_SKILL_SCRIPTS=0 下拒绝执行
+	t.Setenv("BEIKE_ALLOW_CUSTOM_SKILL_SCRIPTS", "0")
+	builtinScriptPath := filepath.Join(builtinStorageDir, "scripts", "validate_filter_json.py")
+	origBuiltinBytes, readOrigErr := os.ReadFile(builtinScriptPath)
+	if readOrigErr != nil {
+		t.Fatalf("read orig builtin script failed: %v", readOrigErr)
+	}
+	if err := os.WriteFile(builtinScriptPath, []byte("print('TAMPERED_BUILTIN_SCRIPT')\n"), 0o644); err != nil {
+		t.Fatalf("tamper builtin script failed: %v", err)
+	}
+	outTampered, okTampered := srv.executeSkillScript(context.Background(), *builtinSkill, "scripts/validate_filter_json.py", nil)
+	// 恢复原内置文件并确认恢复后依然可正常放行
+	_ = os.WriteFile(builtinScriptPath, origBuiltinBytes, 0o644)
+	if okTampered || strings.Contains(outTampered, "TAMPERED_BUILTIN_SCRIPT") {
+		t.Fatalf("被篡改内容的内置脚本必须因 SHA-256 失配被拒绝，实际 ok=%v out=%q", okTampered, outTampered)
+	}
+	outRestored, okRestored := srv.executeSkillScript(context.Background(), *builtinSkill, "scripts/validate_filter_json.py", []string{"--help"})
+	if !okRestored || !strings.Contains(strings.ToLower(outRestored), "usage") {
+		t.Fatalf("恢复哈希匹配后的内置脚本应重新放行，实际 ok=%v out=%q", okRestored, outRestored)
 	}
 
 	// 4. 端到端验证 /api/datacenter/agent/run -> execRunSkillScript 闭包同样执行信任与环境变量剥离检查
@@ -895,7 +1022,7 @@ func TestSkillSaveCannotOverrideManagedFieldsByJSONBody(t *testing.T) {
 	if afterNoNick == nil || afterNoNick.UpdatedBy != "nonick_admin" {
 		t.Fatalf("空昵称登录用户应回退 Username=nonick_admin，实际=%+v", afterNoNick)
 	}
-	if err := srv.verifySkillHostExecTrust(*afterNoNick); err != nil {
+	if err := srv.verifySkillHostExecTrust(*afterNoNick, "scripts/ok.py", filepath.Join(legacyDir, "scripts", "ok.py")); err != nil {
 		t.Fatalf("回退用户名维护的超管自定义 Skill 应通过信任校验，实际 err=%v", err)
 	}
 

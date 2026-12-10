@@ -3,11 +3,13 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -228,12 +230,36 @@ func isCustomSkillScriptsDisabled() bool {
 	return v == "0" || v == "false" || v == "off"
 }
 
-// verifySkillHostExecTrust 复核 Skill 是否具备合法宿主机脚本执行资格：
-// 1. 平台内置签名 Skill 始终受信任放行；
-// 2. BEIKE_ALLOW_CUSTOM_SKILL_SCRIPTS=0 时一律拒绝自定义 Skill 宿主机执行；
-// 3. 自定义 Skill 必须由活跃超级管理员创建/维护，拦截非管理员历史脏数据或身份歧义记录。
-func (s *Server) verifySkillHostExecTrust(sk model.CenterSkill) error {
-	if isBuiltinSkillCode(sk.SkillCode) {
+// isEmbeddedBuiltinScriptMatch 核验磁盘真实脚本文件是否与 //go:embed 内置签名脚本的 SHA-256 哈希完全一致
+func isEmbeddedBuiltinScriptMatch(skillCode, relPath, realTarget string) bool {
+	code := strings.ToLower(strings.TrimSpace(skillCode))
+	if !isBuiltinSkillCode(code) {
+		return false
+	}
+	relSlash := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(strings.TrimSpace(relPath))), "./")
+	if relSlash == "" || relSlash == "." || strings.HasPrefix(relSlash, "/") || strings.HasPrefix(relSlash, "..") || strings.Contains(relSlash, "../") {
+		return false
+	}
+	if strings.TrimSpace(realTarget) == "" {
+		return false
+	}
+	embeddedRaw, err := builtinSkillsFS.ReadFile(path.Join("builtin_skills", code, relSlash))
+	if err != nil || len(embeddedRaw) == 0 {
+		return false
+	}
+	diskRaw, err := os.ReadFile(realTarget)
+	if err != nil || len(diskRaw) != len(embeddedRaw) {
+		return false
+	}
+	return sha256.Sum256(diskRaw) == sha256.Sum256(embeddedRaw)
+}
+
+// verifySkillHostExecTrust 复核 Skill 与待执行脚本是否具备合法宿主机脚本执行资格：
+// 1. 仅当 SkillCode 属于平台内置 Skill 且磁盘 realTarget 内容与内置嵌入文件 SHA-256 完全一致时，直接作为内置签名脚本放行；
+// 2. 其余场景（自定义 Skill 或内置目录内被篡改/追加的未签名脚本）一律降级走自定义脚本安全策略：
+//    BEIKE_ALLOW_CUSTOM_SKILL_SCRIPTS=0 时一律拒绝，且必须由活跃超级管理员创建/维护（禁止身份歧义或非管理员历史脏数据）。
+func (s *Server) verifySkillHostExecTrust(sk model.CenterSkill, cleanRel, realTarget string) error {
+	if isEmbeddedBuiltinScriptMatch(sk.SkillCode, cleanRel, realTarget) {
 		return nil
 	}
 	if isCustomSkillScriptsDisabled() {
@@ -306,7 +332,7 @@ func (s *Server) buildIsolatedCmdEnv(extra ...string) []string {
 	setSafe("PYTHONUTF8", "1")
 	setSafe("PYTHONDONTWRITEBYTECODE", "1")
 
-	// 2. 按需透传宿主机非敏感系统运行基础变量（不破坏编码、临时目录与证书链）
+	// 2. 按需透传宿主机非敏感系统运行基础变量（不破坏编码、临时目录与证书链；不透传 VIRTUAL_ENV 防止干扰隔离环境）
 	for _, k := range []string{
 		"TMPDIR",
 		"TEMP",
@@ -314,7 +340,6 @@ func (s *Server) buildIsolatedCmdEnv(extra ...string) []string {
 		"LANG",
 		"TZ",
 		"TERM",
-		"VIRTUAL_ENV",
 		"SSL_CERT_FILE",
 		"SSL_CERT_DIR",
 		"REQUESTS_CA_BUNDLE",
