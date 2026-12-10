@@ -167,22 +167,17 @@ func (s *Server) prepareJdPostImageRouteAndQuota(
 		return jdPostImageRoute{}, noop, status, err
 	}
 	if uid > 0 {
-		user, _ := s.store.GetUserByID(uid)
-		if user != nil {
-			qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(ctx, user, route.imageModel, route.targetSiteID, nil, "")
-			if qCode != 0 {
-				return jdPostImageRoute{}, noop, qCode, errors.New(qMsg)
-			}
-			if forcedSiteID > 0 {
-				// 0 额度用户仅放行实时连通的自建站点，开启严格自建门禁并封堵后续重试回退至付费站点的穿透扣费路径
-				if route.targetSiteID == 0 {
-					route.targetSiteID = forcedSiteID
-				}
-				route.strictSelfHost = true
-				route.baseExcludedSites = s.nonSelfHostSiteIDs()
-			}
-			return route, releaseQuota, http.StatusOK, nil
+		qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuotaForRequest(ctx, nil, uid, route.imageModel, route.targetSiteID, nil, "")
+		if qCode != 0 {
+			return jdPostImageRoute{}, noop, qCode, quotaErrorForCode(qCode, qMsg)
 		}
+		if forcedSiteID > 0 {
+			// 0 额度用户仅放行实时连通的自建站点，强制覆写目标站点并封堵后续重试回退至付费站点的穿透扣费路径
+			route.targetSiteID = forcedSiteID
+			route.strictSelfHost = true
+			route.baseExcludedSites = s.nonSelfHostSiteIDs()
+		}
+		return route, releaseQuota, http.StatusOK, nil
 	}
 	return route, noop, http.StatusOK, nil
 }
@@ -564,6 +559,9 @@ func (s *Server) GenerateOneJdSkuPost(
 		useVisualAssets = *req.UseVisualAssets
 	}
 	orchResult := s.orchestrateJdPostWithSkill(ctx, sku, mv, mvRaw, mvRef, slotIndex, useVisualAssets, req.PromptSkillID, runMode, req.EnvMode, false)
+	if orchResult.QuotaStatusCode != 0 {
+		return nil, orchResult.QuotaStatusCode, errors.New(orchResult.QuotaError)
+	}
 	if orchResult.Skipped {
 		reason := firstNonEmptySkillText(orchResult.SkipReason, "当前视觉资产库暂无匹配场景或资产，已跳过生图")
 		s.store.RecordBizLog(
@@ -1178,7 +1176,7 @@ func (s *Server) GenerateOneJdSkuPost(
 		actorName,
 	)
 	if err != nil {
-		return nil, aiInvokeErrorStatus(err), errors.New("生成或校验种草文案失败：" + err.Error())
+		return nil, quotaOrAiInvokeErrorStatus(err), errors.New("生成或校验种草文案失败：" + err.Error())
 	}
 
 	// 6. 落盘至 <DataDir>/jd/<contentID>/1..4.jpg 与 文案.txt 并写入 jd_contents 待审记录
@@ -1752,7 +1750,7 @@ func (s *Server) handleEnqueueJdAutoProduceByBiz(w http.ResponseWriter, r *http.
 			gateSiteID = resolved.ImageSiteID
 		}
 	}
-	if qCode, qMsg, _, releasePre := s.reserveActorAiQuota(r.Context(), s.resolveRequestQuotaUser(r, uid), gateModel, gateSiteID, nil, ""); qCode != 0 {
+	if qCode, qMsg, _, releasePre := s.reserveActorAiQuotaForRequest(r.Context(), r, uid, gateModel, gateSiteID, nil, ""); qCode != 0 {
 		writeErr(w, qCode, qMsg)
 		return
 	} else {
@@ -1996,9 +1994,9 @@ func (s *Server) runOneJdAutoProduce(ctx context.Context, req jdAutoProduceReq) 
 		defer cancel()
 		if req.uid > 0 {
 			mvModel := s.pickJdMultiviewImageModelForProject(projectKey, resolvedProj.MultiviewModel)
-			qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(mvCtx, s.resolveRequestQuotaUser(nil, req.uid), mvModel, resolvedProj.MultiviewSiteID, nil, "")
+			qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuotaForRequest(mvCtx, nil, req.uid, mvModel, resolvedProj.MultiviewSiteID, nil, "")
 			if qCode != 0 {
-				return errors.New(qMsg)
+				return quotaErrorForCode(qCode, qMsg)
 			}
 			defer releaseQuota()
 			mvCtx = withJdQuotaAlreadyReserved(mvCtx)
@@ -2046,9 +2044,9 @@ func (s *Server) runOneJdAutoProduce(ctx context.Context, req jdAutoProduceReq) 
 			var releaseSlotQuota func() = func() {}
 			var forcedSiteID int64
 			if req.uid > 0 {
-				qCode, qMsg, fSiteID, rel := s.reserveActorAiQuota(ctx, s.resolveRequestQuotaUser(nil, req.uid), videoModel, resolved.VideoSiteID, nil, "")
+				qCode, qMsg, fSiteID, rel := s.reserveActorAiQuotaForRequest(ctx, nil, req.uid, videoModel, resolved.VideoSiteID, nil, "")
 				if qCode != 0 {
-					return errors.New(qMsg)
+					return quotaErrorForCode(qCode, qMsg)
 				}
 				releaseSlotQuota = rel
 				forcedSiteID = fSiteID

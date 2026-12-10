@@ -885,6 +885,10 @@ func (s *Server) generateAndHealJdSeedCopy(
 	copySkillID int64,
 	actorName string,
 ) (*jdCopyDraftOutput, *jdCopyLintReport, string, error) {
+	// 0 额度严格自建模式下禁止穿透调用商业文案模型，返回额度不足交由上层按 402 处理
+	if _, isStrictSelfHost := jdStrictSelfHostRouteFromContext(ctx); isStrictSelfHost {
+		return nil, nil, "", errQuotaInsufficient
+	}
 	var skillPrompt string
 	var copySkill *model.CenterSkill
 	if copySkillID > 0 {

@@ -171,9 +171,9 @@ func (s *Server) runStage2VlmPromptReintegration(
 	shotsPlan *[]JdOrchestratorShotPlan,
 	singlePrompts map[string]string,
 	enrichedSel map[string]any,
-) *vlmStage2Summary {
+) (*vlmStage2Summary, int, error) {
 	if s == nil || s.store == nil || out == nil || shotsPlan == nil || len(*shotsPlan) == 0 {
-		return nil
+		return nil, 0, nil
 	}
 
 	mvHashSrc := mvRaw
@@ -209,8 +209,37 @@ func (s *Server) runStage2VlmPromptReintegration(
 			var cached vlmOrchestrateCacheFile
 			if json.Unmarshal(rawCache, &cached) == nil && (cached.Response.Decision == "OK" || cached.Response.Decision == "SKIP") {
 				sanitizeStage2VlmSelectedEnv(&cached.Response, out, *shotsPlan)
-				return applyVlmReintegrationResult(&cached.Response, cached.Model, snap, out, effEnvMode, bodyZone, mv.HasBack, shotsPlan, singlePrompts, enrichedSel)
+				return applyVlmReintegrationResult(&cached.Response, cached.Model, snap, out, effEnvMode, bodyZone, mv.HasBack, shotsPlan, singlePrompts, enrichedSel), 0, nil
 			}
+		}
+	}
+
+	// 0 额度严格自建模式下跳过未命中缓存的商业 VLM 扩写，杜绝商业站穿透扣费
+	if _, isStrictSelfHost := jdStrictSelfHostRouteFromContext(ctx); isStrictSelfHost {
+		return nil, 0, nil
+	}
+
+	resolved := s.resolveJdGraphicAiConfig()
+	ownerSubject := jdOwnerSubjectFromContext(ctx)
+	var (
+		vlmStrictSelfHost bool
+		vlmForcedSiteID   int64
+		vlmExcludedSites  []int64
+	)
+	if !isJdQuotaAlreadyReserved(ctx) && ownerSubject != "" {
+		gateModel := strings.TrimSpace(resolved.PromptGenModel)
+		if gateModel == "" {
+			gateModel = "glm-5.3-flash"
+		}
+		qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuotaForOwnerSubject(ctx, ownerSubject, gateModel, resolved.PromptGenSiteID, nil, "")
+		if qCode != 0 {
+			return nil, qCode, quotaErrorForCode(qCode, qMsg)
+		}
+		defer releaseQuota()
+		if forcedSiteID > 0 {
+			vlmStrictSelfHost = true
+			vlmForcedSiteID = forcedSiteID
+			vlmExcludedSites = s.nonSelfHostSiteIDs()
 		}
 	}
 
@@ -265,7 +294,7 @@ func (s *Server) runStage2VlmPromptReintegration(
 	tpl := s.loadJdSkillResourceText(promptSkill, SkillCodeJdGraphicPromptOrchestrator, "resources/stage2_vlm_facts_prompt.md")
 	if strings.TrimSpace(tpl) == "" {
 		log.Printf("[jd-orchestrator] missing stage2_vlm_facts_prompt.md, skip Stage-2 VLM")
-		return nil
+		return nil, 0, nil
 	}
 	vlmPrompt := strings.NewReplacer(
 		"{{ref_labels}}", refLabelsJoined,
@@ -284,7 +313,6 @@ func (s *Server) runStage2VlmPromptReintegration(
 		"{{candidate_envs}}", candEnvsStr,
 	).Replace(tpl)
 
-	resolved := s.resolveJdGraphicAiConfig()
 	type modelCand struct {
 		modelID string
 		siteID  int64
@@ -310,7 +338,7 @@ func (s *Server) runStage2VlmPromptReintegration(
 			perModelTimeout = 60 * time.Second
 		}
 		vlmCtx, cancel := context.WithTimeout(ctx, perModelTimeout)
-		chatRes, cErr := aigateway.InvokeMultimodalChat(vlmCtx, s.store, aigateway.ChatInvokeRequest{
+		chatReq := aigateway.ChatInvokeRequest{
 			Model:        m,
 			Prompt:       vlmPrompt,
 			Images:       refURIs,
@@ -320,8 +348,14 @@ func (s *Server) runStage2VlmPromptReintegration(
 			ProjectKey:   "jd_graphic",
 			DisablePE:    true,
 			CreatedBy:    "orchestrator-v40",
-			OwnerSubject: jdOwnerSubjectFromContext(ctx),
-		})
+			OwnerSubject: ownerSubject,
+		}
+		if vlmStrictSelfHost {
+			chatReq.SiteID = vlmForcedSiteID
+			chatReq.StrictSelfHost = true
+			chatReq.ExcludeSiteIDs = vlmExcludedSites
+		}
+		chatRes, cErr := aigateway.InvokeMultimodalChat(vlmCtx, s.store, chatReq)
 		cancel()
 		if cErr != nil || chatRes == nil {
 			log.Printf("[jd-orchestrator-v40] stage2 VLM call failed sku=%d model=%s imgs=%d err=%v", sku.ID, m, len(refURIs), cErr)
@@ -336,7 +370,7 @@ func (s *Server) runStage2VlmPromptReintegration(
 		}
 	}
 	if parsed == nil {
-		return nil
+		return nil, 0, nil
 	}
 
 	if cachePath != "" {
@@ -356,7 +390,7 @@ func (s *Server) runStage2VlmPromptReintegration(
 
 	sanitizeStage2VlmSelectedEnv(parsed, out, *shotsPlan)
 	s.persistStage2VlmFactsToDB(sku, mv, strings.TrimSpace((*shotsPlan)[0].EnvUID), parsed)
-	return applyVlmReintegrationResult(parsed, usedModel, snap, out, effEnvMode, bodyZone, mv.HasBack, shotsPlan, singlePrompts, enrichedSel)
+	return applyVlmReintegrationResult(parsed, usedModel, snap, out, effEnvMode, bodyZone, mv.HasBack, shotsPlan, singlePrompts, enrichedSel), 0, nil
 }
 
 func (s *Server) persistStage2VlmFactsToDB(

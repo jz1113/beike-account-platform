@@ -563,6 +563,8 @@ type jdOrchestratorResult struct {
 	PosePlanMode       string
 	PoseCount          int
 	RefsCount          int
+	QuotaStatusCode    int
+	QuotaError         string
 	SnapshotUpdatedAt  int64
 }
 

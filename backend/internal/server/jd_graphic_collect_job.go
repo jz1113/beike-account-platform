@@ -1408,6 +1408,9 @@ func (s *Server) runJdCollectJob(
 					}
 				}
 				attemptCtx := withJdSingleWanbangAttempt(ctx)
+				if uid > 0 {
+					attemptCtx = withJdOwnerSubject(attemptCtx, fmt.Sprintf("user:%d", uid))
+				}
 				for attempt := 1; attempt <= attemptCap; attempt++ {
 					if ctx.Err() != nil {
 						if cErr == nil {

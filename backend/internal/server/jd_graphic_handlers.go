@@ -1689,6 +1689,24 @@ func (s *Server) collectOneJdSkuWithPolicy(ctx context.Context, r *http.Request,
 	if err := s.store.UpdateJdSkuCollectResult(skuItem.ID, *collected); err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
+	var (
+		actorUID        int64
+		actorOrgID      int64
+		actorOrgName    string
+		actorName       string
+		actorIsSupplier bool
+	)
+	if r != nil {
+		actorUID, actorOrgID, actorOrgName, actorName, actorIsSupplier = s.actorOrgScope(r)
+	}
+	if actorUID <= 0 {
+		actorUID = jdOwnerUserIDFromContext(ctx)
+	}
+	filterCtx := ctx
+	if actorUID > 0 {
+		filterCtx = withJdOwnerSubject(filterCtx, fmt.Sprintf("user:%d", actorUID))
+	}
+
 	updated, _ := s.store.GetJdSkuPoolItem(skuItem.ID)
 	if !skipVerify && updated != nil && len(collectMergedSkuCandidates(updated)) >= 1 {
 		updated.SiblingExcludeURLs = collected.SiblingExcludeURLs
@@ -1701,7 +1719,11 @@ func (s *Server) collectOneJdSkuWithPolicy(ctx context.Context, r *http.Request,
 		if !aiCfg.HasRecord || aiCfg.AiEnabled {
 			select {
 			case jdAutoFilterSem <- struct{}{}:
-				_, _, _, _, _, fErr := s.FilterOneJdSkuWithAIForProject(ctx, projectKey, updated, aiCfg.ImageFilterModel, "系统自动筛图", extractClientIP(r))
+				filterActor := "系统自动筛图"
+				if actorUID > 0 && strings.TrimSpace(actorName) != "" {
+					filterActor = actorName
+				}
+				_, _, _, _, _, fErr := s.FilterOneJdSkuWithAIForProject(filterCtx, projectKey, updated, aiCfg.ImageFilterModel, filterActor, extractClientIP(r))
 				<-jdAutoFilterSem
 				if fErr == nil {
 					filteredOK = true
@@ -1719,7 +1741,45 @@ func (s *Server) collectOneJdSkuWithPolicy(ctx context.Context, r *http.Request,
 		}
 	}
 	if updated != nil && (updated.ImageFilter == nil || !strings.EqualFold(strings.TrimSpace(updated.ImageFilter.Status), "manual_salvage")) {
-		s.enqueueJdAutoProduce(updated, 0, updated.OrgID, updated.OrgName, "系统自动流水线", extractClientIP(r), false)
+		enqueueOrgID := updated.OrgID
+		enqueueOrgName := updated.OrgName
+		enqueueActorName := "系统自动流水线"
+		if actorUID > 0 {
+			if actorOrgID > 0 {
+				enqueueOrgID = actorOrgID
+			}
+			if strings.TrimSpace(actorOrgName) != "" {
+				enqueueOrgName = actorOrgName
+			}
+			if strings.TrimSpace(actorName) != "" {
+				enqueueActorName = actorName
+			}
+		}
+		canEnqueue := true
+		if actorUID > 0 {
+			gateProject := "jd_graphic"
+			if store.NormalizeJdSkuBizType(updated.BizType) == "video" {
+				gateProject = "jd_video"
+			}
+			aiCfg := s.resolveJdProjectAiConfig(gateProject)
+			var gateModel string
+			var gateSiteID int64
+			if gateProject == "jd_video" {
+				gateModel = s.pickJdVideoModel(aiCfg.VideoModel)
+				gateSiteID = aiCfg.VideoSiteID
+			} else {
+				gateModel = s.pickJdPostImageModel(aiCfg.ImageModel)
+				gateSiteID = aiCfg.ImageSiteID
+			}
+			if qCode, _, _, releasePre := s.reserveActorAiQuotaForRequest(ctx, r, actorUID, gateModel, gateSiteID, nil, ""); qCode != 0 {
+				canEnqueue = false
+			} else {
+				releasePre()
+			}
+		}
+		if canEnqueue {
+			s.enqueueJdAutoProduce(updated, actorUID, enqueueOrgID, enqueueOrgName, enqueueActorName, extractClientIP(r), actorIsSupplier)
+		}
 	}
 	return updated, http.StatusOK, nil
 }

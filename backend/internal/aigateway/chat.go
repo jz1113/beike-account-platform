@@ -20,9 +20,11 @@ type ChatInvokeRequest struct {
 	Images       []string         `json:"images"`
 	Messages     []map[string]any `json:"messages"`
 	Temperature  *float64         `json:"temperature"`
-	MaxTokens    int              `json:"maxTokens"`
-	SiteID       int64            `json:"siteId"`
-	ScopeType    string           `json:"scopeType"`
+	MaxTokens      int              `json:"maxTokens"`
+	SiteID         int64            `json:"siteId"`
+	ExcludeSiteIDs []int64          `json:"excludeSiteIds,omitempty"`
+	StrictSelfHost bool             `json:"strictSelfHost,omitempty"`
+	ScopeType      string           `json:"scopeType"`
 	ProjectKey   string           `json:"projectKey"`
 	DisablePE    bool             `json:"disablePe"`
 	CreatedBy    string           `json:"createdBy"`
@@ -62,12 +64,49 @@ func InvokeMultimodalChat(ctx context.Context, st *store.Store, req ChatInvokeRe
 		return nil, err
 	}
 	rctx := ResolveRouteContextForProject(st, req.ProjectKey)
-	candidates := MatchSitesForModelWithContext(sites, canonical, aliases, req.SiteID, modelPreferredSiteIDs, rctx)
+	matchCtx := rctx
+	if req.StrictSelfHost {
+		// 严格自建算力直调允许使用未绑项目标签的自建云卡节点
+		matchCtx.TokenIsolationMode = ""
+	}
+	candidates := MatchSitesForModelWithContext(sites, canonical, aliases, req.SiteID, modelPreferredSiteIDs, matchCtx)
 	if len(candidates) == 0 {
-		if rctx.ProjectKey != "" && rctx.TokenIsolationMode == TokenIsolationStrict {
+		if rctx.ProjectKey != "" && rctx.TokenIsolationMode == TokenIsolationStrict && !req.StrictSelfHost {
 			return nil, fmt.Errorf("项目「%s」已开启严格令牌隔离，未找到绑定该项目且支持多模态模型「%s」的专属分组令牌，请在「渠道与密钥」配置对应分组令牌并授权该项目", rctx.ProjectKey, canonical)
 		}
 		return nil, fmt.Errorf("未找到支持模型「%s」的已启用站点，请先在「外部模型接入」配置站点 URL 与 API Key", canonical)
+	}
+	if req.StrictSelfHost {
+		selfHostOnly := make([]model.AiProviderSite, 0, len(candidates))
+		for _, site := range candidates {
+			if ResolveProtocol(site) == "minimax_h3" {
+				selfHostOnly = append(selfHostOnly, site)
+			}
+		}
+		if len(selfHostOnly) == 0 {
+			return nil, fmt.Errorf("当前仅允许使用自建算力路由，未找到支持模型「%s」的可用自建站点", canonical)
+		}
+		if len(req.ExcludeSiteIDs) > 0 {
+			excluded := make(map[int64]bool, len(req.ExcludeSiteIDs))
+			for _, id := range req.ExcludeSiteIDs {
+				if id > 0 {
+					excluded[id] = true
+				}
+			}
+			remaining := make([]model.AiProviderSite, 0, len(selfHostOnly))
+			for _, site := range selfHostOnly {
+				if !excluded[site.ID] {
+					remaining = append(remaining, site)
+				}
+			}
+			if len(remaining) == 0 {
+				return nil, fmt.Errorf("当前仅允许使用自建算力路由，支持模型「%s」的自建站点均已被排除", canonical)
+			}
+			selfHostOnly = remaining
+		}
+		candidates = selfHostOnly
+	} else {
+		candidates = filterExcludedSites(candidates, req.ExcludeSiteIDs)
 	}
 
 	msgs := buildChatMessages(req)

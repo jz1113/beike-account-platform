@@ -406,9 +406,14 @@ func (s *Server) handlePreviewJdVideoVoice(w http.ResponseWriter, r *http.Reques
 	if strings.EqualFold(strings.TrimSpace(body.PreferredEngine), "doubao") {
 		ttsModel = "doubao-seed-tts-2.0"
 	}
-	qCode, qMsg, _, releaseQuota := s.reserveActorAiQuota(r.Context(), s.resolveRequestQuotaUser(r, uid), ttsModel, 0, nil, "")
+	qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuotaForRequest(r.Context(), r, uid, ttsModel, 0, nil, "")
 	if qCode != 0 {
 		writeErr(w, qCode, qMsg)
+		return
+	}
+	if forcedSiteID > 0 {
+		releaseQuota()
+		writeErr(w, http.StatusPaymentRequired, errQuotaInsufficient.Error())
 		return
 	}
 	defer releaseQuota()
@@ -477,7 +482,7 @@ func (s *Server) handleGenerateJdSkuVideo(w http.ResponseWriter, r *http.Request
 		return
 	}
 	videoModel := s.pickJdVideoModel(resolvedVid.VideoModel)
-	qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(r.Context(), s.resolveRequestQuotaUser(r, uid), videoModel, resolvedVid.VideoSiteID, nil, "")
+	qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuotaForRequest(r.Context(), r, uid, videoModel, resolvedVid.VideoSiteID, nil, "")
 	if qCode != 0 {
 		writeErr(w, qCode, qMsg)
 		return
@@ -650,7 +655,7 @@ func (s *Server) handleStartJdVideoBatchJob(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	videoModel := s.pickJdVideoModel(resolvedVid.VideoModel)
-	if qCode, qMsg, _, releasePre := s.reserveActorAiQuota(r.Context(), s.resolveRequestQuotaUser(r, uid), videoModel, resolvedVid.VideoSiteID, nil, ""); qCode != 0 {
+	if qCode, qMsg, _, releasePre := s.reserveActorAiQuotaForRequest(r.Context(), r, uid, videoModel, resolvedVid.VideoSiteID, nil, ""); qCode != 0 {
 		writeErr(w, qCode, qMsg)
 		return
 	} else {
@@ -763,7 +768,7 @@ func (s *Server) handleStartJdVideoBatchJob(w http.ResponseWriter, r *http.Reque
 					slotCtx := ctx
 					if uid > 0 {
 						slotCtx = withJdOwnerSubject(slotCtx, fmt.Sprintf("user:%d", uid))
-						qCode, qMsg, forcedSiteID, rel := s.reserveActorAiQuota(slotCtx, s.resolveRequestQuotaUser(nil, uid), videoModel, resolvedVid.VideoSiteID, nil, "")
+						qCode, qMsg, forcedSiteID, rel := s.reserveActorAiQuotaForRequest(slotCtx, nil, uid, videoModel, resolvedVid.VideoSiteID, nil, "")
 						if qCode != 0 {
 							globalJdVideoBatchState.mu.Lock()
 							globalJdVideoBatchState.status.Done++
@@ -1208,9 +1213,19 @@ func (s *Server) handleRemuxJdVideoItem(w http.ResponseWriter, r *http.Request) 
 	var ttsRes *aigateway.TTSInvokeResult
 	var engineUsed string
 	if audioMode == "voiceover" {
-		qCode, qMsg, _, releaseQuota := s.reserveActorAiQuota(r.Context(), s.resolveRequestQuotaUser(r, uid), "speech-2.8-hd", 0, nil, "")
+		resolvedVid := s.resolveJdProjectAiConfig("jd_video")
+		if resolvedVid.HasRecord && !resolvedVid.AiEnabled {
+			writeErr(w, http.StatusForbidden, "京东视频项目尚未开启 AI 效能服务")
+			return
+		}
+		qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuotaForRequest(r.Context(), r, uid, "speech-2.8-hd", 0, nil, "")
 		if qCode != 0 {
 			writeErr(w, qCode, qMsg)
+			return
+		}
+		if forcedSiteID > 0 {
+			releaseQuota()
+			writeErr(w, http.StatusPaymentRequired, errQuotaInsufficient.Error())
 			return
 		}
 		defer releaseQuota()

@@ -19,14 +19,16 @@ type internalJdCollectKey struct{}
 
 // YuntuBridge 实现贝壳云图与 AIGC 管理平台的双向桥接（身份认证、配额账本同步、渠道共享与作品投递）。
 type YuntuBridge struct {
-	server         *Server
-	runtime        *yuntuembed.Runtime
-	quotaMu        sync.Mutex
-	quotaSnapshots map[int64]quotaSnapshot
-	pendingQuotaMu sync.Mutex
-	pendingQuotas  map[int64]map[string]int64
-	wbPoolOnce     sync.Once
-	wbPool         *jdWanbangGatewayPool
+	server                *Server
+	runtime               *yuntuembed.Runtime
+	quotaMu               sync.Mutex
+	quotaSnapshots        map[int64]quotaSnapshot
+	pendingQuotaUserLocks [pendingQuotaShardCount]sync.Mutex
+	pendingQuotaMu        sync.Mutex
+	pendingQuotas         map[int64]map[string]pendingQuotaEntry
+	pendingQuotaTTL       time.Duration
+	wbPoolOnce            sync.Once
+	wbPool                *jdWanbangGatewayPool
 }
 
 func (b *YuntuBridge) getWanbangPool() *jdWanbangGatewayPool {
@@ -166,16 +168,24 @@ func (b *YuntuBridge) GetUserQuotaSummary(ctx context.Context, userID int64) (in
 	return used, reserved + b.localPendingQuotaSum(userID), true
 }
 
+func (b *YuntuBridge) pendingQuotaEntryTTL() time.Duration {
+	if b != nil && b.pendingQuotaTTL > 0 {
+		return b.pendingQuotaTTL
+	}
+	return defaultPendingQuotaTTL
+}
+
 func (b *YuntuBridge) localPendingQuotaSum(userID int64) int64 {
 	if b == nil || userID <= 0 {
 		return 0
 	}
+	now := time.Now()
 	b.pendingQuotaMu.Lock()
 	defer b.pendingQuotaMu.Unlock()
-	return b.localPendingQuotaSumLocked(userID, "")
+	return b.localPendingQuotaSumLocked(userID, "", now)
 }
 
-func (b *YuntuBridge) localPendingQuotaSumLocked(userID int64, excludeOpID string) int64 {
+func (b *YuntuBridge) localPendingQuotaSumLocked(userID int64, excludeOpID string, now time.Time) int64 {
 	if b == nil || b.pendingQuotas == nil {
 		return 0
 	}
@@ -184,18 +194,25 @@ func (b *YuntuBridge) localPendingQuotaSumLocked(userID int64, excludeOpID strin
 		return 0
 	}
 	var sum int64
-	for op, micros := range ops {
+	for op, entry := range ops {
+		if !entry.expiresAt.IsZero() && !now.Before(entry.expiresAt) {
+			delete(ops, op)
+			continue
+		}
 		if excludeOpID != "" && op == excludeOpID {
 			continue
 		}
-		if micros > 0 {
-			sum += micros
+		if entry.micros > 0 {
+			sum += entry.micros
 		}
+	}
+	if len(ops) == 0 {
+		delete(b.pendingQuotas, userID)
 	}
 	return sum
 }
 
-// ReserveQuota 实现 server.YuntuQuotaReserver：对有限额度用户执行原子余额检查与本地在途微积分预占。
+// ReserveQuota 实现 server.YuntuQuotaReserver：按 userID 分片锁隔离 SQLite 账本读与内存预占写入。
 func (b *YuntuBridge) ReserveQuota(ctx context.Context, u *model.User, estimatedMicros int64, opID, modelID string) error {
 	if u == nil || u.AiQuotaMicros < 0 {
 		return nil
@@ -211,25 +228,34 @@ func (b *YuntuBridge) ReserveQuota(ctx context.Context, u *model.User, estimated
 		op = fmt.Sprintf("bridge_%d_%d", u.ID, time.Now().UnixNano())
 	}
 
-	b.pendingQuotaMu.Lock()
-	defer b.pendingQuotaMu.Unlock()
+	shard := &b.pendingQuotaUserLocks[pendingQuotaShardIndex(u.ID)]
+	shard.Lock()
+	defer shard.Unlock()
 
 	used, reserved, ok := b.runtime.GetUserQuotaSummary(ctx, u.ID)
 	if !ok {
 		return errQuotaServiceUnavailable
 	}
-	localPending := b.localPendingQuotaSumLocked(u.ID, op)
+	now := time.Now()
+	ttl := b.pendingQuotaEntryTTL()
+	b.pendingQuotaMu.Lock()
+	defer b.pendingQuotaMu.Unlock()
+
+	localPending := b.localPendingQuotaSumLocked(u.ID, op, now)
 	remaining := u.AiQuotaMicros - used - reserved - localPending
 	if remaining <= 0 || ((localPending > 0 || reserved > 0) && remaining < estimatedMicros) {
 		return errQuotaInsufficient
 	}
 	if b.pendingQuotas == nil {
-		b.pendingQuotas = make(map[int64]map[string]int64)
+		b.pendingQuotas = make(map[int64]map[string]pendingQuotaEntry)
 	}
 	if b.pendingQuotas[u.ID] == nil {
-		b.pendingQuotas[u.ID] = make(map[string]int64)
+		b.pendingQuotas[u.ID] = make(map[string]pendingQuotaEntry)
 	}
-	b.pendingQuotas[u.ID][op] = estimatedMicros
+	b.pendingQuotas[u.ID][op] = pendingQuotaEntry{
+		micros:    estimatedMicros,
+		expiresAt: now.Add(ttl),
+	}
 	return nil
 }
 
@@ -263,6 +289,7 @@ func (b *YuntuBridge) RebindQuota(userID int64, oldOpID, newOpID string) bool {
 	if b == nil || userID <= 0 || oldOp == "" || newOp == "" {
 		return false
 	}
+	now := time.Now()
 	b.pendingQuotaMu.Lock()
 	defer b.pendingQuotaMu.Unlock()
 	if b.pendingQuotas == nil {
@@ -272,12 +299,18 @@ func (b *YuntuBridge) RebindQuota(userID int64, oldOpID, newOpID string) bool {
 	if ops == nil {
 		return false
 	}
-	micros, exists := ops[oldOp]
+	entry, exists := ops[oldOp]
 	if !exists {
 		return false
 	}
 	delete(ops, oldOp)
-	ops[newOp] = micros
+	if !entry.expiresAt.IsZero() && !now.Before(entry.expiresAt) {
+		if len(ops) == 0 {
+			delete(b.pendingQuotas, userID)
+		}
+		return false
+	}
+	ops[newOp] = entry
 	return true
 }
 

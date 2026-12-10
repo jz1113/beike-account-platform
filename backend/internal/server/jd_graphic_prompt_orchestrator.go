@@ -1339,11 +1339,21 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 			prodFacts, envFacts, "", mv.HasVisibleLogo, mvLogoFact, cachedDisallowSeated, false, false,
 		)
 	} else if (runMode == "single" || runMode == "grid") && useVisualAssets && len(shotsPlan) > 0 {
-		stage2 := s.runStage2VlmPromptReintegration(
+		stage2, qCode, qErr := s.runStage2VlmPromptReintegration(
 			ctx, sku, mv, mvRaw, mvRef, mvLocalPath, snap, promptSkill,
 			out, effEnvMode, slotIndex, bodyZone, personaImgPath,
 			&shotsPlan, singlePrompts, enrichedSel,
 		)
+		if qCode != 0 {
+			errMsg := ""
+			if qErr != nil {
+				errMsg = qErr.Error()
+			}
+			return jdOrchestratorResult{
+				QuotaStatusCode: qCode,
+				QuotaError:      errMsg,
+			}
+		}
 		if stage2 != nil {
 			multimodalUsed = stage2.MultimodalUsed
 			promptGenModel = stage2.PromptGenModel
@@ -1629,6 +1639,11 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 
 // BuildJdSkuPostPreviewPayload 组装与 POST /preview-prompt 完全一致的结构化编排预演响应。
 func (s *Server) BuildJdSkuPostPreviewPayload(ctx context.Context, sku model.JdSkuPoolItem, req JdAutoGeneratePostReq) map[string]any {
+	payload, _, _ := s.buildJdSkuPostPreviewPayloadWithStatus(ctx, sku, req)
+	return payload
+}
+
+func (s *Server) buildJdSkuPostPreviewPayloadWithStatus(ctx context.Context, sku model.JdSkuPoolItem, req JdAutoGeneratePostReq) (map[string]any, int, string) {
 	slotIndex := req.SlotIndex
 	if slotIndex < 1 || slotIndex > 5 {
 		slotIndex = 1
@@ -1685,6 +1700,9 @@ func (s *Server) BuildJdSkuPostPreviewPayload(ctx context.Context, sku model.JdS
 		req.EnvMode,
 		true,
 	)
+	if res.QuotaStatusCode != 0 {
+		return nil, res.QuotaStatusCode, res.QuotaError
+	}
 
 	return map[string]any{
 		"status": func() string {
@@ -1750,7 +1768,7 @@ func (s *Server) BuildJdSkuPostPreviewPayload(ctx context.Context, sku model.JdS
 		"refs_count":           res.RefsCount,
 		"snapshotUpdatedAt":    res.SnapshotUpdatedAt,
 		"snapshot_updated_at":  res.SnapshotUpdatedAt,
-	}
+	}, 0, ""
 }
 
 // POST /api/jd/graphic/skus/{id}/preview-prompt
@@ -1763,7 +1781,7 @@ func (s *Server) handlePreviewJdSkuPostPrompt(w http.ResponseWriter, r *http.Req
 	var req JdAutoGeneratePostReq
 	_ = decodeJSON(r, &req)
 
-	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
+	uid, orgID, _, _, isSupplier := s.actorOrgScope(r)
 	sku, err := s.store.GetJdSkuPoolItem(id)
 	if err != nil || sku == nil || store.NormalizeJdSkuBizType(sku.BizType) != "graphic" {
 		writeErr(w, http.StatusNotFound, "SKU 记录不存在")
@@ -1773,5 +1791,14 @@ func (s *Server) handlePreviewJdSkuPostPrompt(w http.ResponseWriter, r *http.Req
 		writeErr(w, http.StatusForbidden, "无权操作其他机构的 SKU")
 		return
 	}
-	writeOK(w, s.BuildJdSkuPostPreviewPayload(r.Context(), *sku, req))
+	previewCtx := r.Context()
+	if uid > 0 {
+		previewCtx = withJdOwnerSubject(previewCtx, fmt.Sprintf("user:%d", uid))
+	}
+	payload, qCode, qMsg := s.buildJdSkuPostPreviewPayloadWithStatus(previewCtx, *sku, req)
+	if qCode != 0 {
+		writeErr(w, qCode, qMsg)
+		return
+	}
+	writeOK(w, payload)
 }

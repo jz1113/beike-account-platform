@@ -30,6 +30,16 @@ type jdStrictSelfHostRoute struct {
 	ExcludeSiteIDs []int64
 }
 
+const (
+	pendingQuotaShardCount = 64
+	defaultPendingQuotaTTL = 30 * time.Minute
+)
+
+type pendingQuotaEntry struct {
+	micros    int64
+	expiresAt time.Time
+}
+
 type pendingQuotaOpEntry struct {
 	userID   int64
 	hookOpID string
@@ -37,6 +47,10 @@ type pendingQuotaOpEntry struct {
 
 type yuntuQuotaRebinder interface {
 	RebindQuota(userID int64, oldOpID, newOpID string) bool
+}
+
+func pendingQuotaShardIndex(userID int64) int {
+	return int(uint64(userID) % pendingQuotaShardCount)
 }
 
 func withJdQuotaAlreadyReserved(ctx context.Context) context.Context {
@@ -357,7 +371,14 @@ func (s *Server) nextPendingQuotaOpID(userID int64) string {
 	return fmt.Sprintf("quota_op_%d_%d", userID, seq)
 }
 
-func (s *Server) localPendingQuotaSumLocked(userID int64, excludeOpID string) int64 {
+func (s *Server) pendingQuotaEntryTTL() time.Duration {
+	if s != nil && s.pendingQuotaTTL > 0 {
+		return s.pendingQuotaTTL
+	}
+	return defaultPendingQuotaTTL
+}
+
+func (s *Server) localPendingQuotaSumLocked(userID int64, excludeOpID string, now time.Time) int64 {
 	if s == nil || s.pendingQuotas == nil || userID <= 0 {
 		return 0
 	}
@@ -366,13 +387,23 @@ func (s *Server) localPendingQuotaSumLocked(userID int64, excludeOpID string) in
 		return 0
 	}
 	var sum int64
-	for op, micros := range ops {
+	for op, entry := range ops {
+		if !entry.expiresAt.IsZero() && !now.Before(entry.expiresAt) {
+			delete(ops, op)
+			if s.pendingQuotaOpMap != nil {
+				delete(s.pendingQuotaOpMap, op)
+			}
+			continue
+		}
 		if excludeOpID != "" && op == excludeOpID {
 			continue
 		}
-		if micros > 0 {
-			sum += micros
+		if entry.micros > 0 {
+			sum += entry.micros
 		}
+	}
+	if len(ops) == 0 {
+		delete(s.pendingQuotas, userID)
 	}
 	return sum
 }
@@ -381,9 +412,10 @@ func (s *Server) getLocalPendingQuotaMicros(userID int64) int64 {
 	if s == nil || userID <= 0 {
 		return 0
 	}
+	now := time.Now()
 	s.pendingQuotaMu.Lock()
 	defer s.pendingQuotaMu.Unlock()
-	return s.localPendingQuotaSumLocked(userID, "")
+	return s.localPendingQuotaSumLocked(userID, "", now)
 }
 
 func (s *Server) trackPendingQuotaOp(userID int64, opID string) {
@@ -463,18 +495,28 @@ func (s *Server) rebindPendingQuotaOp(userID int64, oldOpID, newTaskID string) b
 	}
 
 	rebound := false
+	now := time.Now()
 	s.pendingQuotaMu.Lock()
 	if s.pendingQuotas != nil {
 		if ops := s.pendingQuotas[userID]; ops != nil {
-			if micros, exists := ops[oldOp]; exists {
+			if entry, exists := ops[oldOp]; exists {
 				delete(ops, oldOp)
-				ops[newOp] = micros
-				if s.pendingQuotaOpMap == nil {
-					s.pendingQuotaOpMap = make(map[string]pendingQuotaOpEntry)
+				if entry.expiresAt.IsZero() || now.Before(entry.expiresAt) {
+					ops[newOp] = entry
+					if s.pendingQuotaOpMap == nil {
+						s.pendingQuotaOpMap = make(map[string]pendingQuotaOpEntry)
+					}
+					delete(s.pendingQuotaOpMap, oldOp)
+					s.pendingQuotaOpMap[newOp] = pendingQuotaOpEntry{userID: userID, hookOpID: newOp}
+					rebound = true
+				} else {
+					if s.pendingQuotaOpMap != nil {
+						delete(s.pendingQuotaOpMap, oldOp)
+					}
+					if len(ops) == 0 {
+						delete(s.pendingQuotas, userID)
+					}
 				}
-				delete(s.pendingQuotaOpMap, oldOp)
-				s.pendingQuotaOpMap[newOp] = pendingQuotaOpEntry{userID: userID, hookOpID: newOp}
-				rebound = true
 			}
 		}
 	}
@@ -538,37 +580,99 @@ func (s *Server) releasePendingQuotaByOp(opID string) {
 	}
 }
 
-func (s *Server) resolveRequestQuotaUser(r *http.Request, uid int64) *model.User {
+// resolveRequestQuotaUser 解析当前操作用户；若已显式指定 uid > 0 但查库失败（且请求上下文无用户），
+// 返回 errQuotaServiceUnavailable 实现 Fail-Closed，避免后台查库异常退化为免检放行。
+func (s *Server) resolveRequestQuotaUser(r *http.Request, uid int64) (*model.User, error) {
 	if r != nil {
 		if u := getCurrentUser(r); u != nil {
-			return u
+			return u, nil
 		}
 	}
-	if s != nil && s.store != nil && uid > 0 {
-		if u, err := s.store.GetUserByID(uid); err == nil && u != nil {
-			return u
-		}
+	if uid <= 0 {
+		return nil, nil
 	}
-	return nil
+	if s == nil || s.store == nil {
+		return nil, errQuotaServiceUnavailable
+	}
+	u, err := s.store.GetUserByID(uid)
+	if err != nil || u == nil {
+		return nil, errQuotaServiceUnavailable
+	}
+	return u, nil
 }
 
-func (s *Server) resolveUserFromOwnerSubject(ownerSubject string) *model.User {
-	if s == nil || s.store == nil {
-		return nil
-	}
-	subj := strings.TrimSpace(ownerSubject)
+func jdOwnerUserIDFromContext(ctx context.Context) int64 {
+	subj := jdOwnerSubjectFromContext(ctx)
 	if !strings.HasPrefix(subj, "user:") {
-		return nil
+		return 0
 	}
 	uid, err := strconv.ParseInt(strings.TrimPrefix(subj, "user:"), 10, 64)
 	if err != nil || uid <= 0 {
-		return nil
+		return 0
 	}
-	u, err := s.store.GetUserByID(uid)
+	return uid
+}
+
+// resolveUserFromOwnerSubject 从 ownerSubject（user:<uid>）解析操作用户；
+// 系统无操作者时返回 (nil, nil)，明确指定 user:<uid> 但查库异常时 Fail-Closed 返回 errQuotaServiceUnavailable。
+func (s *Server) resolveUserFromOwnerSubject(ownerSubject string) (*model.User, error) {
+	subj := strings.TrimSpace(ownerSubject)
+	if !strings.HasPrefix(subj, "user:") {
+		return nil, nil
+	}
+	uid, err := strconv.ParseInt(strings.TrimPrefix(subj, "user:"), 10, 64)
+	if err != nil || uid <= 0 {
+		return nil, nil
+	}
+	if s == nil || s.store == nil {
+		return nil, errQuotaServiceUnavailable
+	}
+	u, gErr := s.store.GetUserByID(uid)
+	if gErr != nil || u == nil {
+		return nil, errQuotaServiceUnavailable
+	}
+	return u, nil
+}
+
+// reserveActorAiQuotaForRequest 结合请求上下文或显式 uid 执行 Fail-Closed 额度门禁与原子预占。
+func (s *Server) reserveActorAiQuotaForRequest(
+	ctx context.Context,
+	r *http.Request,
+	uid int64,
+	modelID string,
+	preferredSiteID int64,
+	excludeSiteIDs []int64,
+	opID string,
+) (int, string, int64, func()) {
+	noop := func() {}
+	if s == nil || s.yuntuHook == nil {
+		return 0, "", 0, noop
+	}
+	user, err := s.resolveRequestQuotaUser(r, uid)
 	if err != nil {
-		return nil
+		return http.StatusServiceUnavailable, err.Error(), 0, noop
 	}
-	return u
+	return s.reserveActorAiQuota(ctx, user, modelID, preferredSiteID, excludeSiteIDs, opID)
+}
+
+// reserveActorAiQuotaForOwnerSubject 依据上下文中的 ownerSubject 执行 Fail-Closed 额度门禁与原子预占。
+func (s *Server) reserveActorAiQuotaForOwnerSubject(
+	ctx context.Context,
+	ownerSubject string,
+	modelID string,
+	preferredSiteID int64,
+	excludeSiteIDs []int64,
+	opID string,
+) (int, string, int64, func()) {
+	noop := func() {}
+	if s == nil || s.yuntuHook == nil {
+		return 0, "", 0, noop
+	}
+	user, err := s.resolveUserFromOwnerSubject(ownerSubject)
+	if err != nil {
+		return http.StatusServiceUnavailable, err.Error(), 0, noop
+	}
+	return s.reserveActorAiQuota(ctx, user, modelID, preferredSiteID, excludeSiteIDs, opID)
 }
 
 // checkActorAiQuotaAvailable 在执行调用前校验用户是否仍有可用 AI 积分（不做事前定额盲扣；实际用量由任务完成后统一结算）。
@@ -717,34 +821,44 @@ func (s *Server) reserveActorAiQuota(
 		return http.StatusServiceUnavailable, err.Error(), 0, noop
 	}
 
-	// 普通 YuntuSyncHook 走本进程按用户粒度的原子预占表，杜绝高并发突刺超额透支。
-	s.pendingQuotaMu.Lock()
+	// 普通 YuntuSyncHook 按 userID 分片加锁执行「读账本 + 判定 + 登记预占」，
+	// 既避免跨用户全局阻塞，又杜绝同用户高并发突刺超额透支。
+	shard := &s.pendingQuotaUserLocks[pendingQuotaShardIndex(user.ID)]
+	shard.Lock()
 	used, reserved, summaryOK := s.yuntuHook.GetUserQuotaSummary(ctx, user.ID)
 	if !summaryOK {
-		s.pendingQuotaMu.Unlock()
+		shard.Unlock()
 		return http.StatusServiceUnavailable, errQuotaServiceUnavailable.Error(), 0, noop
 	}
-	localPending := s.localPendingQuotaSumLocked(user.ID, op)
+	now := time.Now()
+	ttl := s.pendingQuotaEntryTTL()
+	s.pendingQuotaMu.Lock()
+	localPending := s.localPendingQuotaSumLocked(user.ID, op, now)
 	remaining := user.AiQuotaMicros - used - reserved - localPending
 	if remaining <= 0 || ((localPending > 0 || reserved > 0) && remaining < estimatedMicros) {
 		s.pendingQuotaMu.Unlock()
+		shard.Unlock()
 		if selfHostSiteID, liveSelfHost := s.isSelfHostRouteLiveForModel(ctx, modelID, preferredSiteID, excludeSiteIDs); liveSelfHost {
 			return 0, "", selfHostSiteID, noop
 		}
 		return http.StatusPaymentRequired, errQuotaInsufficient.Error(), 0, noop
 	}
 	if s.pendingQuotas == nil {
-		s.pendingQuotas = make(map[int64]map[string]int64)
+		s.pendingQuotas = make(map[int64]map[string]pendingQuotaEntry)
 	}
 	if s.pendingQuotas[user.ID] == nil {
-		s.pendingQuotas[user.ID] = make(map[string]int64)
+		s.pendingQuotas[user.ID] = make(map[string]pendingQuotaEntry)
 	}
-	s.pendingQuotas[user.ID][op] = estimatedMicros
+	s.pendingQuotas[user.ID][op] = pendingQuotaEntry{
+		micros:    estimatedMicros,
+		expiresAt: now.Add(ttl),
+	}
 	if s.pendingQuotaOpMap == nil {
 		s.pendingQuotaOpMap = make(map[string]pendingQuotaOpEntry)
 	}
 	s.pendingQuotaOpMap[op] = pendingQuotaOpEntry{userID: user.ID, hookOpID: op}
 	s.pendingQuotaMu.Unlock()
+	shard.Unlock()
 
 	var once sync.Once
 	rel := func() {

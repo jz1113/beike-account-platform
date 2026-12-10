@@ -1699,21 +1699,19 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 	desiredImageModel := s.pickJdMultiviewImageModelForProject(projectKey, resolved.MultiviewModel)
 	strictRoute, isStrictSelfHost := jdStrictSelfHostRouteFromContext(ctx)
 	if !isJdQuotaAlreadyReserved(ctx) {
-		if actorUser := s.resolveUserFromOwnerSubject(jdOwnerSubjectFromContext(ctx)); actorUser != nil {
-			qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(ctx, actorUser, desiredImageModel, resolved.MultiviewSiteID, nil, "")
-			if qCode != 0 {
-				return nil, quotaErrorForCode(qCode, qMsg), false
+		qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuotaForOwnerSubject(ctx, jdOwnerSubjectFromContext(ctx), desiredImageModel, resolved.MultiviewSiteID, nil, "")
+		if qCode != 0 {
+			return nil, quotaErrorForCode(qCode, qMsg), false
+		}
+		defer releaseQuota()
+		ctx = withJdQuotaAlreadyReserved(ctx)
+		if forcedSiteID > 0 {
+			strictRoute = jdStrictSelfHostRoute{
+				SiteID:         forcedSiteID,
+				ExcludeSiteIDs: s.nonSelfHostSiteIDs(),
 			}
-			defer releaseQuota()
-			ctx = withJdQuotaAlreadyReserved(ctx)
-			if forcedSiteID > 0 {
-				strictRoute = jdStrictSelfHostRoute{
-					SiteID:         forcedSiteID,
-					ExcludeSiteIDs: s.nonSelfHostSiteIDs(),
-				}
-				isStrictSelfHost = true
-				ctx = withJdStrictSelfHostRoute(ctx, forcedSiteID, strictRoute.ExcludeSiteIDs)
-			}
+			isStrictSelfHost = true
+			ctx = withJdStrictSelfHostRoute(ctx, forcedSiteID, strictRoute.ExcludeSiteIDs)
 		}
 	}
 	isFailedRetryNeedingFresh := sku.Multiview != nil && strings.EqualFold(strings.TrimSpace(sku.Multiview.Status), "failed") &&
@@ -2668,8 +2666,7 @@ func (s *Server) generateJdSkuMultiviewByBiz(w http.ResponseWriter, r *http.Requ
 	willReuseReady := req.ReuseIfReady && isJdSkuMultiviewReady(*sku) && (labelMode == "" || sku.Multiview.LabelMode == labelMode)
 	if !willReuseReady {
 		desiredImageModel := s.pickJdMultiviewImageModelForProject(projectKey, resolved.MultiviewModel)
-		actorUser := s.resolveRequestQuotaUser(r, uid)
-		qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(mvCtx, actorUser, desiredImageModel, resolved.MultiviewSiteID, nil, "")
+		qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuotaForRequest(mvCtx, r, uid, desiredImageModel, resolved.MultiviewSiteID, nil, "")
 		if qCode != 0 {
 			writeErr(w, qCode, qMsg)
 			return
@@ -2794,7 +2791,7 @@ func (s *Server) startJdMultiviewJobByBiz(w http.ResponseWriter, r *http.Request
 	}
 	imageModel := s.pickJdMultiviewImageModelForProject(projectKey, resolved.MultiviewModel)
 	promptGenModel := s.pickJdMultiviewVlmModelForProject(projectKey, resolved.PromptGenModel)
-	if qCode, qMsg, _, releasePre := s.reserveActorAiQuota(r.Context(), s.resolveRequestQuotaUser(r, uid), imageModel, resolved.MultiviewSiteID, nil, ""); qCode != 0 {
+	if qCode, qMsg, _, releasePre := s.reserveActorAiQuotaForRequest(r.Context(), r, uid, imageModel, resolved.MultiviewSiteID, nil, ""); qCode != 0 {
 		writeErr(w, qCode, qMsg)
 		return
 	} else {

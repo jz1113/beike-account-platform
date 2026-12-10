@@ -1291,23 +1291,27 @@ func (s *Server) FilterOneJdSkuWithAIForProject(ctx context.Context, projectKey 
 	}
 	ownerSubject := jdOwnerSubjectFromContext(ctx)
 	targetSiteID := resolved.ImageFilterSiteID
-	if strictRoute, isStrictSelfHost := jdStrictSelfHostRouteFromContext(ctx); isStrictSelfHost {
+	strictRoute, isStrictSelfHost := jdStrictSelfHostRouteFromContext(ctx)
+	if isStrictSelfHost {
 		targetSiteID = strictRoute.SiteID
 	}
 	if !isJdQuotaAlreadyReserved(ctx) {
-		if actorUser := s.resolveUserFromOwnerSubject(ownerSubject); actorUser != nil {
-			qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(ctx, actorUser, targetModel, targetSiteID, nil, "")
-			if qCode != 0 {
-				return nil, "", 0, 0, 0, quotaErrorForCode(qCode, qMsg)
-			}
-			defer releaseQuota()
-			if forcedSiteID > 0 {
-				targetSiteID = forcedSiteID
+		qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuotaForOwnerSubject(ctx, ownerSubject, targetModel, targetSiteID, nil, "")
+		if qCode != 0 {
+			return nil, "", 0, 0, 0, quotaErrorForCode(qCode, qMsg)
+		}
+		defer releaseQuota()
+		if forcedSiteID > 0 {
+			targetSiteID = forcedSiteID
+			isStrictSelfHost = true
+			strictRoute = jdStrictSelfHostRoute{
+				SiteID:         forcedSiteID,
+				ExcludeSiteIDs: s.nonSelfHostSiteIDs(),
 			}
 		}
 	}
 	temp := 0.1
-	callRes, callErr := s.invokeJdImageFilterAIWithRetry(ctx, aigateway.ChatInvokeRequest{
+	chatReq := aigateway.ChatInvokeRequest{
 		Model:        targetModel,
 		SystemPrompt: sysPrompt,
 		Prompt:       userPrompt,
@@ -1321,7 +1325,13 @@ func (s *Server) FilterOneJdSkuWithAIForProject(ctx context.Context, projectKey 
 		CreatedBy:    actorName,
 		OwnerSubject: ownerSubject,
 		ClientIP:     clientIP,
-	})
+	}
+	if isStrictSelfHost {
+		chatReq.SiteID = strictRoute.SiteID
+		chatReq.StrictSelfHost = true
+		chatReq.ExcludeSiteIDs = strictRoute.ExcludeSiteIDs
+	}
+	callRes, callErr := s.invokeJdImageFilterAIWithRetry(ctx, chatReq)
 	if callErr != nil {
 		return nil, "", 0, 0, 0, callErr
 	}
@@ -1508,8 +1518,7 @@ func (s *Server) filterJdSkuImagesByBiz(w http.ResponseWriter, r *http.Request, 
 		if targetModel == "" {
 			targetModel = defaultJdImageFilterModel
 		}
-		actorUser := s.resolveRequestQuotaUser(r, uid)
-		qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(r.Context(), actorUser, targetModel, resolved.ImageFilterSiteID, nil, "")
+		qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuotaForRequest(r.Context(), r, uid, targetModel, resolved.ImageFilterSiteID, nil, "")
 		if qCode != 0 {
 			writeErr(w, qCode, qMsg)
 			return
@@ -1839,7 +1848,7 @@ func (s *Server) startJdFilterJobByBiz(w http.ResponseWriter, r *http.Request, b
 		if targetModel == "" {
 			targetModel = defaultJdImageFilterModel
 		}
-		if qCode, qMsg, _, releasePre := s.reserveActorAiQuota(r.Context(), s.resolveRequestQuotaUser(r, uid), targetModel, resolved.ImageFilterSiteID, nil, ""); qCode != 0 {
+		if qCode, qMsg, _, releasePre := s.reserveActorAiQuotaForRequest(r.Context(), r, uid, targetModel, resolved.ImageFilterSiteID, nil, ""); qCode != 0 {
 			writeErr(w, qCode, qMsg)
 			return
 		} else {

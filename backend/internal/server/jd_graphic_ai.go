@@ -629,29 +629,30 @@ func (s *Server) handlePlanJdSkuDirections(w http.ResponseWriter, r *http.Reques
 	if uid > 0 {
 		ownerSubject = fmt.Sprintf("user:%d", uid)
 	}
-	actorUser := s.resolveRequestQuotaUser(r, uid)
-	qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(r.Context(), actorUser, modelID, resolved.CopywritingSiteID, nil, "")
+	qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuotaForRequest(r.Context(), r, uid, modelID, resolved.CopywritingSiteID, nil, "")
 	if qCode != 0 {
 		writeErr(w, qCode, qMsg)
 		return
 	}
 	defer releaseQuota()
 
-	targetSiteID := resolved.CopywritingSiteID
-	if forcedSiteID > 0 {
-		targetSiteID = forcedSiteID
-	}
-	res, err := aigateway.InvokeMultimodalChat(r.Context(), s.store, aigateway.ChatInvokeRequest{
+	chatReq := aigateway.ChatInvokeRequest{
 		Model:        modelID,
 		SystemPrompt: sysPrompt,
 		Prompt:       userPrompt,
-		SiteID:       targetSiteID,
+		SiteID:       resolved.CopywritingSiteID,
 		ScopeType:    "project",
 		ProjectKey:   "jd_graphic",
 		CreatedBy:    actorName,
 		OwnerSubject: ownerSubject,
 		ClientIP:     extractClientIP(r),
-	})
+	}
+	if forcedSiteID > 0 {
+		chatReq.SiteID = forcedSiteID
+		chatReq.StrictSelfHost = true
+		chatReq.ExcludeSiteIDs = s.nonSelfHostSiteIDs()
+	}
+	res, err := aigateway.InvokeMultimodalChat(r.Context(), s.store, chatReq)
 	if err != nil {
 		writeErr(w, aiInvokeErrorStatus(err), err.Error())
 		return
@@ -714,7 +715,6 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 	}
 
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
-	actorUser := s.resolveRequestQuotaUser(r, uid)
 	var ownerSubject string
 	if uid > 0 {
 		ownerSubject = fmt.Sprintf("user:%d", uid)
@@ -833,7 +833,7 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 
 		// 若「标题文案模型」与「提示词生成模型」一致，合并为单次请求以节省额度
 		if strings.EqualFold(copyModel, promptModel) {
-			qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(r.Context(), actorUser, copyModel, resolved.CopywritingSiteID, nil, "")
+			qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuotaForRequest(r.Context(), r, uid, copyModel, resolved.CopywritingSiteID, nil, "")
 			if qCode != 0 {
 				writeErr(w, qCode, qMsg)
 				return
@@ -843,22 +843,24 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 			mergedTpl := limitReplacer.Replace(s.loadJdSkillResourceText(copySk, SkillCodeJdSeedCopywriting, "resources/assist_draft_merged_sys.md"))
 			sysPrompt := strings.TrimSpace(strings.TrimSpace(mergedTpl) + "\n\n" + strings.TrimSpace(copySkillPrompt))
 
-			targetSiteID := resolved.CopywritingSiteID
-			if forcedSiteID > 0 {
-				targetSiteID = forcedSiteID
-			}
-			res, err := aigateway.InvokeMultimodalChat(r.Context(), s.store, aigateway.ChatInvokeRequest{
+			chatReq := aigateway.ChatInvokeRequest{
 				Model:        copyModel,
 				SystemPrompt: sysPrompt,
 				Prompt:       userPrompt,
 				Images:       resolvedImages,
-				SiteID:       targetSiteID,
+				SiteID:       resolved.CopywritingSiteID,
 				ScopeType:    "project",
 				ProjectKey:   "jd_graphic",
 				CreatedBy:    actorName,
 				OwnerSubject: ownerSubject,
 				ClientIP:     extractClientIP(r),
-			})
+			}
+			if forcedSiteID > 0 {
+				chatReq.SiteID = forcedSiteID
+				chatReq.StrictSelfHost = true
+				chatReq.ExcludeSiteIDs = s.nonSelfHostSiteIDs()
+			}
+			res, err := aigateway.InvokeMultimodalChat(r.Context(), s.store, chatReq)
 			if err != nil {
 				writeErr(w, aiInvokeErrorStatus(err), err.Error())
 				return
@@ -894,26 +896,22 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 			writeErr(w, http.StatusForbidden, orchSkErr.Error())
 			return
 		}
-		qCodeCopy, qMsgCopy, forcedCopySiteID, releaseCopyQuota := s.reserveActorAiQuota(r.Context(), actorUser, copyModel, resolved.CopywritingSiteID, nil, "")
+		qCodeCopy, qMsgCopy, forcedCopySiteID, releaseCopyQuota := s.reserveActorAiQuotaForRequest(r.Context(), r, uid, copyModel, resolved.CopywritingSiteID, nil, "")
 		if qCodeCopy != 0 {
 			writeErr(w, qCodeCopy, qMsgCopy)
 			return
 		}
 		defer releaseCopyQuota()
-		qCodePrompt, qMsgPrompt, forcedPromptSiteID, releasePromptQuota := s.reserveActorAiQuota(r.Context(), actorUser, promptModel, resolved.PromptGenSiteID, nil, "")
+		qCodePrompt, qMsgPrompt, forcedPromptSiteID, releasePromptQuota := s.reserveActorAiQuotaForRequest(r.Context(), r, uid, promptModel, resolved.PromptGenSiteID, nil, "")
 		if qCodePrompt != 0 {
 			writeErr(w, qCodePrompt, qMsgPrompt)
 			return
 		}
 		defer releasePromptQuota()
 
-		copySiteID := resolved.CopywritingSiteID
-		if forcedCopySiteID > 0 {
-			copySiteID = forcedCopySiteID
-		}
-		promptSiteID := resolved.PromptGenSiteID
-		if forcedPromptSiteID > 0 {
-			promptSiteID = forcedPromptSiteID
+		var nonSelfHostSites []int64
+		if forcedCopySiteID > 0 || forcedPromptSiteID > 0 {
+			nonSelfHostSites = s.nonSelfHostSiteIDs()
 		}
 		// 「标题文案模型」与「提示词生成模型」不同时，并发拆分调用并合并响应
 		copyTpl := limitReplacer.Replace(s.loadJdSkillResourceText(copySk, SkillCodeJdSeedCopywriting, "resources/assist_draft_copy_sys.md"))
@@ -931,33 +929,45 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			copyRes, copyErr = aigateway.InvokeMultimodalChat(r.Context(), s.store, aigateway.ChatInvokeRequest{
+			copyReq := aigateway.ChatInvokeRequest{
 				Model:        copyModel,
 				SystemPrompt: copySysPrompt,
 				Prompt:       userPrompt,
 				Images:       resolvedImages,
-				SiteID:       copySiteID,
+				SiteID:       resolved.CopywritingSiteID,
 				ScopeType:    "project",
 				ProjectKey:   "jd_graphic",
 				CreatedBy:    actorName,
 				OwnerSubject: ownerSubject,
 				ClientIP:     extractClientIP(r),
-			})
+			}
+			if forcedCopySiteID > 0 {
+				copyReq.SiteID = forcedCopySiteID
+				copyReq.StrictSelfHost = true
+				copyReq.ExcludeSiteIDs = nonSelfHostSites
+			}
+			copyRes, copyErr = aigateway.InvokeMultimodalChat(r.Context(), s.store, copyReq)
 		}()
 		go func() {
 			defer wg.Done()
-			promptRes, promptErr = aigateway.InvokeMultimodalChat(r.Context(), s.store, aigateway.ChatInvokeRequest{
+			promptReq := aigateway.ChatInvokeRequest{
 				Model:        promptModel,
 				SystemPrompt: promptSysPrompt,
 				Prompt:       userPrompt,
 				Images:       resolvedImages,
-				SiteID:       promptSiteID,
+				SiteID:       resolved.PromptGenSiteID,
 				ScopeType:    "project",
 				ProjectKey:   "jd_graphic",
 				CreatedBy:    actorName,
 				OwnerSubject: ownerSubject,
 				ClientIP:     extractClientIP(r),
-			})
+			}
+			if forcedPromptSiteID > 0 {
+				promptReq.SiteID = forcedPromptSiteID
+				promptReq.StrictSelfHost = true
+				promptReq.ExcludeSiteIDs = nonSelfHostSites
+			}
+			promptRes, promptErr = aigateway.InvokeMultimodalChat(r.Context(), s.store, promptReq)
 		}()
 		wg.Wait()
 		elapsedMs := time.Since(startedAt).Milliseconds()
@@ -1013,7 +1023,7 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		promptModel := resolved.PromptGenModel
-		qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(r.Context(), actorUser, promptModel, resolved.PromptGenSiteID, nil, "")
+		qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuotaForRequest(r.Context(), r, uid, promptModel, resolved.PromptGenSiteID, nil, "")
 		if qCode != 0 {
 			writeErr(w, qCode, qMsg)
 			return
@@ -1030,22 +1040,24 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 		if strings.TrimSpace(req.CustomRequest) != "" {
 			userPrompt += "\n额外要求：" + strings.TrimSpace(req.CustomRequest)
 		}
-		targetSiteID := resolved.PromptGenSiteID
-		if forcedSiteID > 0 {
-			targetSiteID = forcedSiteID
-		}
-		res, err := aigateway.InvokeMultimodalChat(r.Context(), s.store, aigateway.ChatInvokeRequest{
+		chatReq := aigateway.ChatInvokeRequest{
 			Model:        promptModel,
 			SystemPrompt: promptSysPrompt,
 			Prompt:       userPrompt,
 			Images:       resolvedImages,
-			SiteID:       targetSiteID,
+			SiteID:       resolved.PromptGenSiteID,
 			ScopeType:    "project",
 			ProjectKey:   "jd_graphic",
 			CreatedBy:    actorName,
 			OwnerSubject: ownerSubject,
 			ClientIP:     extractClientIP(r),
-		})
+		}
+		if forcedSiteID > 0 {
+			chatReq.SiteID = forcedSiteID
+			chatReq.StrictSelfHost = true
+			chatReq.ExcludeSiteIDs = s.nonSelfHostSiteIDs()
+		}
+		res, err := aigateway.InvokeMultimodalChat(r.Context(), s.store, chatReq)
 		if err != nil {
 			writeErr(w, aiInvokeErrorStatus(err), err.Error())
 			return
@@ -1082,11 +1094,15 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		imgModel := resolved.ImageModel
-		quotaOpID := ""
-		if actorUser != nil {
-			quotaOpID = s.nextPendingQuotaOpID(actorUser.ID)
+		quotaUserID := uid
+		if cu := getCurrentUser(r); cu != nil && cu.ID > 0 {
+			quotaUserID = cu.ID
 		}
-		qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(r.Context(), actorUser, imgModel, resolved.ImageSiteID, nil, quotaOpID)
+		quotaOpID := ""
+		if quotaUserID > 0 {
+			quotaOpID = s.nextPendingQuotaOpID(quotaUserID)
+		}
+		qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuotaForRequest(r.Context(), r, uid, imgModel, resolved.ImageSiteID, nil, quotaOpID)
 		if qCode != 0 {
 			writeErr(w, qCode, qMsg)
 			return
@@ -1138,10 +1154,10 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		// 异步生图（PENDING/RUNNING）将预占释放权移交 InstallAiTaskBillingObserver，待终态 SUCCEEDED/FAILED 时幂等释放。
-		if task != nil && actorUser != nil && forcedSiteID == 0 {
+		if task != nil && quotaUserID > 0 && forcedSiteID == 0 {
 			st := strings.ToUpper(strings.TrimSpace(task.Status))
 			if (st == "PENDING" || st == "RUNNING") && strings.TrimSpace(task.TaskID) != "" {
-				if s.rebindPendingQuotaOp(actorUser.ID, quotaOpID, task.TaskID) {
+				if s.rebindPendingQuotaOp(quotaUserID, quotaOpID, task.TaskID) {
 					handedOffToObserver = true
 				}
 			}
@@ -1155,7 +1171,7 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		chatModel := resolved.CopywritingModel
-		qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuota(r.Context(), actorUser, chatModel, resolved.CopywritingSiteID, nil, "")
+		qCode, qMsg, forcedSiteID, releaseQuota := s.reserveActorAiQuotaForRequest(r.Context(), r, uid, chatModel, resolved.CopywritingSiteID, nil, "")
 		if qCode != 0 {
 			writeErr(w, qCode, qMsg)
 			return
@@ -1193,21 +1209,23 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 			}
 		}
 
-		targetSiteID := resolved.CopywritingSiteID
-		if forcedSiteID > 0 {
-			targetSiteID = forcedSiteID
-		}
-		res, err := aigateway.InvokeMultimodalChat(r.Context(), s.store, aigateway.ChatInvokeRequest{
+		chatReq := aigateway.ChatInvokeRequest{
 			Model:        chatModel,
 			SystemPrompt: sysPrompt,
 			Prompt:       userPrompt,
-			SiteID:       targetSiteID,
+			SiteID:       resolved.CopywritingSiteID,
 			ScopeType:    "project",
 			ProjectKey:   "jd_graphic",
 			CreatedBy:    actorName,
 			OwnerSubject: ownerSubject,
 			ClientIP:     extractClientIP(r),
-		})
+		}
+		if forcedSiteID > 0 {
+			chatReq.SiteID = forcedSiteID
+			chatReq.StrictSelfHost = true
+			chatReq.ExcludeSiteIDs = s.nonSelfHostSiteIDs()
+		}
+		res, err := aigateway.InvokeMultimodalChat(r.Context(), s.store, chatReq)
 		if err != nil {
 			writeErr(w, aiInvokeErrorStatus(err), err.Error())
 			return

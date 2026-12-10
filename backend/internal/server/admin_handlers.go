@@ -174,10 +174,12 @@ type Server struct {
 	hostUserResolverMu    sync.RWMutex
 	hostUserResolverCache *hostUserResolver
 	hostUserResolverExp   time.Time
+	pendingQuotaUserLocks [pendingQuotaShardCount]sync.Mutex
 	pendingQuotaMu        sync.Mutex
-	pendingQuotas         map[int64]map[string]int64
+	pendingQuotas         map[int64]map[string]pendingQuotaEntry
 	pendingQuotaOpMap     map[string]pendingQuotaOpEntry
 	pendingQuotaSeq       atomic.Uint64
+	pendingQuotaTTL       time.Duration
 	estimateQuotaFn       func(modelID string) int64
 }
 
