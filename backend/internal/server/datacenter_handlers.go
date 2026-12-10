@@ -913,17 +913,52 @@ func (s *Server) handleReadSkillFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "技能文件不存在")
 		return
 	}
-	rel := filepath.ToSlash(filepath.Clean(r.URL.Query().Get("path")))
-	if rel == "" || strings.HasPrefix(rel, "..") || strings.Contains(rel, "../") {
+	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	if rawPath == "" || strings.HasPrefix(rawPath, "/") || strings.HasPrefix(rawPath, `\`) || filepath.IsAbs(rawPath) {
 		writeErr(w, http.StatusBadRequest, "无效的文件路径")
 		return
 	}
-	target := filepath.Join(storageDir, filepath.FromSlash(rel))
-	if !strings.HasPrefix(target, storageDir) {
+	rel := filepath.ToSlash(filepath.Clean(strings.ReplaceAll(rawPath, `\`, "/")))
+	if rel == "" || rel == "." || rel == ".." || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "..") || strings.Contains(rel, "../") {
+		writeErr(w, http.StatusBadRequest, "无效的文件路径")
+		return
+	}
+	realDir, err := filepath.EvalSymlinks(filepath.Clean(storageDir))
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeErr(w, http.StatusNotFound, "技能文件不存在")
+			return
+		}
+		writeErr(w, http.StatusForbidden, "无法解析技能目录真实路径，已拒绝读取")
+		return
+	}
+	realDir = filepath.Clean(realDir)
+	target := filepath.Join(realDir, filepath.FromSlash(rel))
+	realTarget, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeErr(w, http.StatusNotFound, "技能文件不存在")
+			return
+		}
+		writeErr(w, http.StatusForbidden, "无法解析目标文件真实路径，已拒绝读取")
+		return
+	}
+	realTarget = filepath.Clean(realTarget)
+	relCheck, relErr := filepath.Rel(realDir, realTarget)
+	if relErr != nil || relCheck == "" || relCheck == "." || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) || filepath.IsAbs(relCheck) {
 		writeErr(w, http.StatusForbidden, "禁止越界读取")
 		return
 	}
-	data, err := os.ReadFile(target)
+	info, statErr := os.Stat(realTarget)
+	if statErr != nil {
+		writeErr(w, http.StatusNotFound, "技能文件不存在")
+		return
+	}
+	if !info.Mode().IsRegular() {
+		writeErr(w, http.StatusForbidden, "目标路径不是可读取的常规文件")
+		return
+	}
+	data, err := os.ReadFile(realTarget)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "读取文件失败")
 		return

@@ -466,14 +466,31 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 				modelID = "gpt-image-2"
 			}
 			var forcedSelfHostSiteID int64
+			var quotaOpID string
+			releaseQuota := func() {}
+			handedOffToObserver := false
 			if cu != nil {
-				code, msg, selfHostSiteID := s.checkActorAiQuotaAvailableForRoute(r.Context(), cu, modelID, 0, nil)
+				if cu.ID > 0 {
+					quotaOpID = s.nextPendingQuotaOpID(cu.ID)
+				}
+				code, msg, selfHostSiteID, rel := s.reserveActorAiQuota(r.Context(), cu, modelID, 0, nil, quotaOpID)
 				if code != 0 {
+					if rel != nil {
+						rel()
+					}
 					resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: prompt, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
 					return msg
 				}
 				forcedSelfHostSiteID = selfHostSiteID
+				if rel != nil {
+					releaseQuota = rel
+				}
 			}
+			defer func() {
+				if !handedOffToObserver {
+					releaseQuota()
+				}
+			}()
 			imgReq := aigateway.ImageInvokeRequest{
 				Model:        modelID,
 				Prompt:       prompt,
@@ -490,6 +507,7 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 			if forcedSelfHostSiteID > 0 {
 				imgReq.SiteID = forcedSelfHostSiteID
 				imgReq.StrictSelfHost = true
+				imgReq.ExcludeSiteIDs = append(imgReq.ExcludeSiteIDs, s.nonSelfHostSiteIDs()...)
 			}
 			task, tErr := aigateway.SubmitImageGeneration(r.Context(), s.store, imgReq)
 			if tErr != nil {
@@ -497,6 +515,9 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 				safeMsg := "图像生成提交失败，请稍后重试或联系管理员检查模型渠道配置"
 				resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: prompt, Output: safeMsg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
 				return safeMsg
+			}
+			if cu != nil && s.handoffPendingQuotaToAsyncTask(cu.ID, forcedSelfHostSiteID, quotaOpID, task) {
+				handedOffToObserver = true
 			}
 			signedTask := s.signAiTaskForResponse(task)
 			b, _ := json.MarshalIndent(map[string]any{
@@ -530,14 +551,31 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 			duration = 5
 		}
 		var forcedSelfHostSiteID int64
+		var quotaOpID string
+		releaseQuota := func() {}
+		handedOffToObserver := false
 		if cu != nil {
-			code, msg, selfHostSiteID := s.checkActorAiQuotaAvailableForRoute(r.Context(), cu, modelID, 0, nil)
+			if cu.ID > 0 {
+				quotaOpID = s.nextPendingQuotaOpID(cu.ID)
+			}
+			code, msg, selfHostSiteID, rel := s.reserveActorAiQuota(r.Context(), cu, modelID, 0, nil, quotaOpID)
 			if code != 0 {
+				if rel != nil {
+					rel()
+				}
 				resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: prompt, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
 				return msg
 			}
 			forcedSelfHostSiteID = selfHostSiteID
+			if rel != nil {
+				releaseQuota = rel
+			}
 		}
+		defer func() {
+			if !handedOffToObserver {
+				releaseQuota()
+			}
+		}()
 		vidReq := aigateway.VideoInvokeRequest{
 			Model:         modelID,
 			Prompt:        prompt,
@@ -562,6 +600,9 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: prompt, Output: safeMsg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
 			return safeMsg
 		}
+		if cu != nil && s.handoffPendingQuotaToAsyncTask(cu.ID, forcedSelfHostSiteID, quotaOpID, task) {
+			handedOffToObserver = true
+		}
 		b, _ := json.MarshalIndent(map[string]any{
 			"taskId":   task.TaskID,
 			"modelId":  task.ModelID,
@@ -583,9 +624,29 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		if cu := getCurrentUser(r); cu != nil {
-			if code, msg := s.checkActorAiQuotaAvailable(r.Context(), cu, modelName); code != 0 {
+			code, msg, forcedSelfHostSiteID, releaseLLMQuota := s.reserveActorAiQuota(r.Context(), cu, modelName, 0, nil, "")
+			if code != 0 {
+				if releaseLLMQuota != nil {
+					releaseLLMQuota()
+				}
 				writeErr(w, code, msg)
 				return
+			}
+			if releaseLLMQuota != nil {
+				defer releaseLLMQuota()
+			}
+			if forcedSelfHostSiteID > 0 {
+				// 0 额度用户仅允许走已核验的自建站点；若当前选中的主 LLM 网关并非该自建站，立即拒绝防止穿透扣费
+				site, sErr := s.store.GetAiProviderSite(forcedSelfHostSiteID, false)
+				siteBase := ""
+				if site != nil {
+					siteBase = strings.ToLower(strings.TrimRight(strings.TrimSpace(site.BaseURL), "/"))
+				}
+				epLower := strings.ToLower(strings.TrimRight(strings.TrimSpace(endpoint), "/"))
+				if sErr != nil || siteBase == "" || (epLower != siteBase && !strings.HasPrefix(epLower, siteBase+"/")) {
+					writeErr(w, http.StatusPaymentRequired, errQuotaInsufficient.Error())
+					return
+				}
 			}
 		}
 	}

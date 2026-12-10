@@ -547,6 +547,24 @@ func (s *Server) rebindPendingQuotaOp(userID int64, oldOpID, newTaskID string) b
 	return rebound
 }
 
+// handoffPendingQuotaToAsyncTask 将异步未终态（PENDING/RUNNING）任务的临时预占迁移至持久化 taskID，
+// 交由账务终态观察者幂等释放，并在重绑定后执行终态兜底检查以防观察者先于重绑定完成。
+func (s *Server) handoffPendingQuotaToAsyncTask(userID int64, forcedSelfHostSiteID int64, quotaOpID string, task *model.AiTask) bool {
+	if s == nil || task == nil || userID <= 0 || forcedSelfHostSiteID > 0 || strings.TrimSpace(quotaOpID) == "" {
+		return false
+	}
+	st := strings.ToUpper(strings.TrimSpace(task.Status))
+	taskID := strings.TrimSpace(task.TaskID)
+	if (st != "PENDING" && st != "RUNNING") || taskID == "" {
+		return false
+	}
+	if !s.rebindPendingQuotaOp(userID, quotaOpID, taskID) {
+		return false
+	}
+	s.releaseIfTaskAlreadyTerminal(taskID)
+	return true
+}
+
 func (s *Server) releasePendingQuotaByOp(opID string) {
 	op := strings.TrimSpace(opID)
 	if s == nil || op == "" {

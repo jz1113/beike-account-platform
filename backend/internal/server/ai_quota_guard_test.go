@@ -2150,3 +2150,968 @@ func TestGeneratePostStrictSelfHostDistinguishesExplicitFlagFromZeroQuota(t *tes
 		t.Fatalf("0 额度用户调用成篇期间商业文案站不得收到新增调用，before=%d after=%d", beforePaid, paidChatHits.Load())
 	}
 }
+
+func TestOpenGatewayConcurrentAtomicQuotaAndFailureRelease(t *testing.T) {
+	srv, st, jwtSecret := setupTestServer(t)
+	h := srv.Handler()
+	srv.SetYuntuHook(&mockQuotaSummaryHook{used: 0, reserved: 0, ok: true})
+	srv.estimateQuotaFn = func(string) int64 { return 600_000 }
+
+	if _, err := st.UpdateProjectAiConfig("jd_graphic", true, []string{"multimodal", "text", "image", "video"}, "开放网关并发预占测试", "admin"); err != nil {
+		t.Fatalf("enable jd_graphic ai failed: %v", err)
+	}
+
+	var (
+		upstreamHits atomic.Int32
+		shouldFail   atomic.Bool
+		enteredCh    = make(chan struct{}, 1)
+		releaseCh    = make(chan struct{})
+	)
+	shouldFail.Store(true)
+
+	mockChatGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := upstreamHits.Add(1)
+		if n == 1 {
+			select {
+			case enteredCh <- struct{}{}:
+			default:
+			}
+			<-releaseCh
+		}
+		if shouldFail.Load() {
+			http.Error(w, "upstream chat failure", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":      "chat-open-ok",
+			"choices": []map[string]any{{"message": map[string]any{"content": "ok"}}},
+		})
+	}))
+	defer mockChatGW.Close()
+
+	if _, err := st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "mock-open-chat",
+		BaseURL:         mockChatGW.URL,
+		APIKey:          "sk-open-chat",
+		ProtocolMode:    "openai_relay",
+		Region:          "relay",
+		SupportedModels: []string{"glm-5.3-flash"},
+		Priority:        100,
+		Enabled:         true,
+	}); err != nil {
+		t.Fatalf("save chat site failed: %v", err)
+	}
+
+	user := mustCreateTestUser(t, st, model.User{
+		Username:         "open_concurrent_user",
+		Nickname:         "开放网关并发用户",
+		Role:             "biz_uploader",
+		DeptCode:         "jd",
+		BizLine:          "jd_graphic",
+		AllowedProjects:  []string{"jd_graphic"},
+		OrgID:            1,
+		OrgName:          "平台内部",
+		HasExplicitYuntu: true,
+		YuntuEnabled:     true,
+		AiQuotaMicros:    1_000_000,
+		Status:           1,
+	}, "Pass1234!")
+	tok := mustSignToken(t, jwtSecret, user)
+
+	const goroutines = 6
+	startCh := make(chan struct{})
+	var (
+		wg          sync.WaitGroup
+		mu          sync.Mutex
+		rejected402 int
+		upstreamErr int
+		otherCodes  []int
+	)
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-startCh
+			rec := doJSONRequest(t, h, http.MethodPost, "/api/open/v1/chat/completions", tok, map[string]any{
+				"model":      "glm-5.3-flash",
+				"prompt":     "并发配额原子预占测试",
+				"projectKey": "jd_graphic",
+			})
+			mu.Lock()
+			defer mu.Unlock()
+			switch rec.Code {
+			case http.StatusPaymentRequired:
+				rejected402++
+			case http.StatusBadGateway, http.StatusInternalServerError:
+				upstreamErr++
+			default:
+				otherCodes = append(otherCodes, rec.Code)
+			}
+		}()
+	}
+
+	close(startCh)
+	select {
+	case <-enteredCh:
+	case <-time.After(5 * time.Second):
+		close(releaseCh)
+		t.Fatal("等待首个开放对话请求进入上游超时")
+	}
+	// 等待其余并发请求完成 402 判定后再放行在途失败请求
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		got402 := rejected402
+		mu.Unlock()
+		if got402 == goroutines-1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if pending := srv.getLocalPendingQuotaMicros(user.ID); pending != 600_000 {
+		close(releaseCh)
+		wg.Wait()
+		t.Fatalf("在途开放对话期间应持有 600,000 预占，实际=%d", pending)
+	}
+	close(releaseCh)
+	wg.Wait()
+
+	if upstreamHits.Load() != 1 || upstreamErr != 1 || rejected402 != goroutines-1 || len(otherCodes) != 0 {
+		t.Fatalf("期望 1 次进入上游(失败)+%d 次 402，实际 hits=%d upstreamErr=%d rejected402=%d other=%v",
+			goroutines-1, upstreamHits.Load(), upstreamErr, rejected402, otherCodes)
+	}
+	if pending := srv.getLocalPendingQuotaMicros(user.ID); pending != 0 {
+		t.Fatalf("上游失败返回后开放对话预占必须立即释放至 0，实际=%d", pending)
+	}
+
+	// 失败释放后再次请求成功，返回后预占同样归零
+	shouldFail.Store(false)
+	recOK := doJSONRequest(t, h, http.MethodPost, "/api/open/v1/chat/completions", tok, map[string]any{
+		"model":      "glm-5.3-flash",
+		"prompt":     "失败释放后的正常请求",
+		"projectKey": "jd_graphic",
+	})
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("失败释放后再次调用开放对话应返回 200，实际=%d body=%s", recOK.Code, recOK.Body.String())
+	}
+	if pending := srv.getLocalPendingQuotaMicros(user.ID); pending != 0 {
+		t.Fatalf("成功返回后开放对话预占应归零，实际=%d", pending)
+	}
+
+	// 纯入站 AppKey（caller.user == nil）仍可正常调用（安全 no-op release）
+	if err := st.SaveTechApiKey(model.TechApiKey{
+		Name:        "开放并发测试Key",
+		AppSecret:   "open-noop-key-123",
+		Direction:   "inbound",
+		ScopeType:   "project",
+		ProjectKeys: []string{"jd_graphic"},
+		Enabled:     true,
+	}); err != nil {
+		t.Fatalf("save inbound key failed: %v", err)
+	}
+	recKey := doJSONRequest(t, h, http.MethodPost, "/api/open/v1/chat/completions", "open-noop-key-123", map[string]any{
+		"model":      "glm-5.3-flash",
+		"prompt":     "AppKey 调用测试",
+		"projectKey": "jd_graphic",
+	})
+	if recKey.Code != http.StatusOK {
+		t.Fatalf("纯 AppKey 调用开放对话应返回 200，实际=%d body=%s", recKey.Code, recKey.Body.String())
+	}
+}
+
+func TestOpenGatewayAsyncImageAndVideoQuotaRebindAndRelease(t *testing.T) {
+	srv, st, jwtSecret := setupTestServer(t)
+	h := srv.Handler()
+	srv.SetYuntuHook(&mockQuotaSummaryHook{used: 0, reserved: 0, ok: true})
+	srv.estimateQuotaFn = func(modelID string) int64 {
+		if strings.Contains(strings.ToLower(modelID), "magi") {
+			return 700_000
+		}
+		return 600_000
+	}
+
+	if _, err := st.UpdateProjectAiConfig("jd_graphic", true, []string{"multimodal", "text", "image", "video"}, "异步重绑定测试", "admin"); err != nil {
+		t.Fatalf("enable jd_graphic ai failed: %v", err)
+	}
+
+	var (
+		imgSubmitHits atomic.Int32
+		vidSubmitHits atomic.Int32
+		stateMu       sync.Mutex
+		imgPollStatus = "RUNNING"
+		vidPollStatus = "RUNNING"
+		imgShouldFail = false
+	)
+	setStates := func(imgSt, vidSt string, failImg bool) {
+		stateMu.Lock()
+		imgPollStatus = imgSt
+		vidPollStatus = vidSt
+		imgShouldFail = failImg
+		stateMu.Unlock()
+	}
+
+	mockMediaGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stateMu.Lock()
+		curImgSt := imgPollStatus
+		curVidSt := vidPollStatus
+		failImg := imgShouldFail
+		stateMu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/v1/images/generations"):
+			if failImg {
+				http.Error(w, "mock image submit error", http.StatusInternalServerError)
+				return
+			}
+			n := imgSubmitHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"task_id": fmt.Sprintf("open-img-%d", n)})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/v1/images/tasks/"):
+			switch curImgSt {
+			case "SUCCEEDED":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status": "SUCCEEDED",
+					"data":   []map[string]any{{"url": "https://example.invalid/open-img.png"}},
+				})
+			case "FAILED":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status": "FAILED",
+					"error":  map[string]any{"message": "mock image failed"},
+				})
+			default:
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": "RUNNING"})
+			}
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/v2/generations"):
+			n := vidSubmitHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"generation_id": fmt.Sprintf("open-vid-%d", n)})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/v2/generations/"):
+			switch curVidSt {
+			case "SUCCEEDED":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status":    "SUCCEEDED",
+					"video_url": "https://example.invalid/open-vid.mp4",
+				})
+			case "FAILED":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status": "FAILED",
+					"error":  map[string]any{"message": "mock video failed"},
+				})
+			default:
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": "RUNNING"})
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockMediaGW.Close()
+
+	if _, err := st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "mock-open-media",
+		BaseURL:         mockMediaGW.URL,
+		APIKey:          "sk-open-media",
+		ProtocolMode:    "openai_relay",
+		Region:          "relay",
+		SupportedModels: []string{"gpt-image-2", "magi-2"},
+		Priority:        100,
+		Enabled:         true,
+	}); err != nil {
+		t.Fatalf("save media site failed: %v", err)
+	}
+
+	user := mustCreateTestUser(t, st, model.User{
+		Username:         "open_async_user",
+		Nickname:         "开放异步预占用户",
+		Role:             "biz_uploader",
+		DeptCode:         "jd",
+		BizLine:          "jd_graphic",
+		AllowedProjects:  []string{"jd_graphic"},
+		OrgID:            1,
+		OrgName:          "平台内部",
+		HasExplicitYuntu: true,
+		YuntuEnabled:     true,
+		AiQuotaMicros:    1_000_000,
+		Status:           1,
+	}, "Pass1234!")
+	tok := mustSignToken(t, jwtSecret, user)
+
+	// 1. 异步图片生成：提交返回 RUNNING 时预占应重绑定到 task.TaskID 并持续持锁
+	recImg1 := doJSONRequest(t, h, http.MethodPost, "/api/open/v1/images/generations", tok, map[string]any{
+		"model":      "gpt-image-2",
+		"prompt":     "异步开放生图测试",
+		"projectKey": "jd_graphic",
+		"disablePe":  true,
+	})
+	if recImg1.Code != http.StatusOK {
+		t.Fatalf("首次开放异步生图期望 200，实际=%d body=%s", recImg1.Code, recImg1.Body.String())
+	}
+	var imgResp1 struct {
+		Data model.AiTask `json:"data"`
+	}
+	_ = json.Unmarshal(recImg1.Body.Bytes(), &imgResp1)
+	if imgResp1.Data.TaskID == "" || imgResp1.Data.Status != "RUNNING" {
+		t.Fatalf("期望返回 RUNNING 异步生图任务，实际=%+v", imgResp1.Data)
+	}
+	if pending := srv.getLocalPendingQuotaMicros(user.ID); pending != 600_000 {
+		t.Fatalf("异步生图在途应持续持有 600,000 预占，实际=%d", pending)
+	}
+
+	// 2. 在途期间发起第 2 次开放生图应立即被 402 拦断
+	recImg2 := doJSONRequest(t, h, http.MethodPost, "/api/open/v1/images/generations", tok, map[string]any{
+		"model":      "gpt-image-2",
+		"prompt":     "在途超支测试",
+		"projectKey": "jd_graphic",
+		"disablePe":  true,
+	})
+	if recImg2.Code != http.StatusPaymentRequired {
+		t.Fatalf("异步生图在途期间第 2 次请求应返回 402，实际=%d body=%s", recImg2.Code, recImg2.Body.String())
+	}
+	if imgSubmitHits.Load() != 1 {
+		t.Fatalf("被拦截后上游生图不应收到第 2 次提交，实际=%d", imgSubmitHits.Load())
+	}
+
+	// 3. 通过 /api/open/v1/tasks/{taskId} 推进至 SUCCEEDED，观察者自动释放预占
+	setStates("SUCCEEDED", "RUNNING", false)
+	recPollImg := doJSONRequest(t, h, http.MethodGet, "/api/open/v1/tasks/"+imgResp1.Data.TaskID, tok, nil)
+	if recPollImg.Code != http.StatusOK {
+		t.Fatalf("轮询开放生图任务失败: %d %s", recPollImg.Code, recPollImg.Body.String())
+	}
+	if pending := srv.getLocalPendingQuotaMicros(user.ID); pending != 0 {
+		t.Fatalf("开放生图进入 SUCCEEDED 后预占应自动释放至 0，实际=%d", pending)
+	}
+
+	// 4. 上游生图提交失败时，defer releaseQuota 立即释放预占
+	setStates("RUNNING", "RUNNING", true)
+	recImgFail := doJSONRequest(t, h, http.MethodPost, "/api/open/v1/images/generations", tok, map[string]any{
+		"model":      "gpt-image-2",
+		"prompt":     "上游失败释放测试",
+		"projectKey": "jd_graphic",
+		"disablePe":  true,
+	})
+	if recImgFail.Code == http.StatusOK {
+		t.Fatalf("上游返回 500 时开放生图不应返回 200")
+	}
+	if pending := srv.getLocalPendingQuotaMicros(user.ID); pending != 0 {
+		t.Fatalf("开放生图提交失败后预占应立即释放至 0，实际=%d", pending)
+	}
+
+	// 5. 异步视频生成：提交返回 RUNNING 时预占重绑定到 task.TaskID，终态 FAILED 时自动释放
+	setStates("RUNNING", "RUNNING", false)
+	recVid1 := doJSONRequest(t, h, http.MethodPost, "/api/open/v1/videos/generations", tok, map[string]any{
+		"model":      "magi-2",
+		"prompt":     "异步开放视频测试",
+		"projectKey": "jd_graphic",
+		"disablePe":  true,
+	})
+	if recVid1.Code != http.StatusOK {
+		t.Fatalf("首次开放异步视频期望 200，实际=%d body=%s", recVid1.Code, recVid1.Body.String())
+	}
+	var vidResp1 struct {
+		Data model.AiTask `json:"data"`
+	}
+	_ = json.Unmarshal(recVid1.Body.Bytes(), &vidResp1)
+	if vidResp1.Data.TaskID == "" || vidResp1.Data.Status != "RUNNING" {
+		t.Fatalf("期望返回 RUNNING 异步视频任务，实际=%+v", vidResp1.Data)
+	}
+	if pending := srv.getLocalPendingQuotaMicros(user.ID); pending != 700_000 {
+		t.Fatalf("异步视频在途应持续持有 700,000 预占，实际=%d", pending)
+	}
+
+	// 在途期间第 2 次视频提交被 402 拦断
+	recVid2 := doJSONRequest(t, h, http.MethodPost, "/api/open/v1/videos/generations", tok, map[string]any{
+		"model":      "magi-2",
+		"prompt":     "视频在途超支测试",
+		"projectKey": "jd_graphic",
+		"disablePe":  true,
+	})
+	if recVid2.Code != http.StatusPaymentRequired {
+		t.Fatalf("异步视频在途期间第 2 次提交应返回 402，实际=%d body=%s", recVid2.Code, recVid2.Body.String())
+	}
+	if vidSubmitHits.Load() != 1 {
+		t.Fatalf("被拦截后上游视频不应收到第 2 次提交，实际=%d", vidSubmitHits.Load())
+	}
+
+	// 推进至 FAILED 终态，验证观察者自动释放预占
+	setStates("RUNNING", "FAILED", false)
+	recPollVid := doJSONRequest(t, h, http.MethodGet, "/api/open/v1/tasks/"+vidResp1.Data.TaskID, tok, nil)
+	if recPollVid.Code != http.StatusOK {
+		t.Fatalf("轮询开放视频任务失败: %d %s", recPollVid.Code, recPollVid.Body.String())
+	}
+	if pending := srv.getLocalPendingQuotaMicros(user.ID); pending != 0 {
+		t.Fatalf("开放视频进入 FAILED 后预占应自动释放至 0，实际=%d", pending)
+	}
+}
+
+func TestOpenChatZeroQuotaStrictSelfHostNeverFallsBackToPaidSite(t *testing.T) {
+	srv, st, jwtSecret := setupTestServer(t)
+	h := srv.Handler()
+	srv.SetYuntuHook(&mockQuotaSummaryHook{used: 0, reserved: 0, ok: true})
+
+	if _, err := st.UpdateProjectAiConfig("jd_graphic", true, []string{"multimodal", "text"}, "开放对话自建锁测试", "admin"); err != nil {
+		t.Fatalf("enable jd_graphic ai failed: %v", err)
+	}
+
+	var paidHits, selfHostChatHits atomic.Int32
+	paidGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paidHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"paid-chat","choices":[{"message":{"content":"paid fallback"}}]}`))
+	}))
+	defer paidGW.Close()
+
+	selfHostGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok","model":"minimax-h3-image"}`))
+		default:
+			selfHostChatHits.Add(1)
+			http.Error(w, "self-host chat route not found", http.StatusNotFound)
+		}
+	}))
+	defer selfHostGW.Close()
+
+	if _, err := st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "商业付费对话站",
+		BaseURL:         paidGW.URL,
+		APIKey:          "sk-paid-open",
+		ProtocolMode:    "openai_relay",
+		Region:          "relay",
+		SupportedModels: []string{"minimax-h3-image"},
+		AllowAnyModel:   true,
+		Priority:        100,
+		Enabled:         true,
+	}); err != nil {
+		t.Fatalf("save paid site failed: %v", err)
+	}
+	selfHostID, err := st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "自建对话故障站",
+		BaseURL:         selfHostGW.URL,
+		APIKey:          "none",
+		ProtocolMode:    "minimax_h3",
+		Region:          "cn",
+		SupportedModels: []string{"minimax-h3-image"},
+		Priority:        150,
+		Enabled:         true,
+	})
+	if err != nil {
+		t.Fatalf("save self-host site failed: %v", err)
+	}
+
+	zeroUser := mustCreateTestUser(t, st, model.User{
+		Username:         "open_chat_zero_selfhost",
+		Nickname:         "零额度开放对话用户",
+		Role:             "biz_uploader",
+		DeptCode:         "jd",
+		BizLine:          "jd_graphic",
+		AllowedProjects:  []string{"jd_graphic"},
+		OrgID:            1,
+		OrgName:          "平台内部",
+		HasExplicitYuntu: true,
+		YuntuEnabled:     true,
+		AiQuotaMicros:    0,
+		Status:           1,
+	}, "Pass1234!")
+	if err := st.UpdateUserYuntuQuota(zeroUser.ID, true, 0); err != nil {
+		t.Fatalf("force zero quota failed: %v", err)
+	}
+	tok := mustSignToken(t, jwtSecret, zeroUser)
+
+	// 1. 0 额度用户命中连通自建站但自建对话返回 404（可回退状态码）：必须失败且绝不回退至在线商业付费站
+	recFail := doJSONRequest(t, h, http.MethodPost, "/api/open/v1/chat/completions", tok, map[string]any{
+		"model":      "minimax-h3-image",
+		"prompt":     "零额度自建对话失败不得回退商业站",
+		"projectKey": "jd_graphic",
+	})
+	if recFail.Code == http.StatusOK {
+		t.Fatalf("自建站返回 404 时开放对话不应返回 200，body=%s", recFail.Body.String())
+	}
+	if selfHostChatHits.Load() == 0 {
+		t.Fatalf("期望先请求自建站点，实际 selfHostChatHits=0")
+	}
+	if paidHits.Load() != 0 {
+		t.Fatalf("0 额度用户自建站失败时商业付费站必须收到 0 次调用，实际=%d", paidHits.Load())
+	}
+
+	// 2. 0 额度用户传入 excludeSiteIds 排除自建站点时，authorizeOpenSubmission 必须直接 402 拦断
+	recExcl := doJSONRequest(t, h, http.MethodPost, "/api/open/v1/chat/completions", tok, map[string]any{
+		"model":          "minimax-h3-image",
+		"prompt":         "排除自建站测试",
+		"projectKey":     "jd_graphic",
+		"excludeSiteIds": []int64{selfHostID},
+	})
+	if recExcl.Code != http.StatusPaymentRequired {
+		t.Fatalf("0 额度用户排除自建站后应返回 402，实际=%d body=%s", recExcl.Code, recExcl.Body.String())
+	}
+	if paidHits.Load() != 0 {
+		t.Fatalf("排除自建站后商业付费站仍必须收到 0 次调用，实际=%d", paidHits.Load())
+	}
+}
+
+func TestInternalAgentAtomicQuotaConcurrentAndMediaTools(t *testing.T) {
+	t.Run("并发调用Agent受主LLM原子预占保护且失败自动释放", func(t *testing.T) {
+		srv, st, jwtSecret := setupTestServer(t)
+		h := srv.Handler()
+		srv.SetYuntuHook(&mockQuotaSummaryHook{used: 0, reserved: 0, ok: true})
+		srv.estimateQuotaFn = func(string) int64 { return 100_000 }
+
+		if _, err := st.UpdateProjectAiConfig("jd_graphic", true, []string{"multimodal", "text", "skill_agent", "ai_databank"}, "Agent并发预占测试", "admin"); err != nil {
+			t.Fatalf("enable jd_graphic ai failed: %v", err)
+		}
+
+		var (
+			llmHits    atomic.Int32
+			shouldFail atomic.Bool
+			enteredCh  = make(chan struct{}, 1)
+			releaseCh  = make(chan struct{})
+		)
+		shouldFail.Store(true)
+		mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := llmHits.Add(1)
+			if n == 1 {
+				select {
+				case enteredCh <- struct{}{}:
+				default:
+				}
+				<-releaseCh
+			}
+			if shouldFail.Load() {
+				http.Error(w, "mock agent llm fail", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{"role": "assistant", "content": "Agent 并发测试完成"},
+				}},
+			})
+		}))
+		defer mockLLM.Close()
+
+		if _, err := st.SaveAiProviderSite(model.AiProviderSite{
+			Name:            "mock-agent-llm-conc",
+			BaseURL:         mockLLM.URL,
+			APIKey:          "sk-agent-conc",
+			ProtocolMode:    "openai_relay",
+			Region:          "relay",
+			SupportedModels: []string{"glm-5.3-flash"},
+			Priority:        200,
+			Enabled:         true,
+		}); err != nil {
+			t.Fatalf("save llm site failed: %v", err)
+		}
+
+		user := mustCreateTestUser(t, st, model.User{
+			Username:         "agent_conc_user",
+			Nickname:         "Agent并发用户",
+			Role:             "biz_lead",
+			DeptCode:         "jd",
+			BizLine:          "jd_graphic",
+			AllowedProjects:  []string{"jd_graphic"},
+			OrgID:            1,
+			OrgName:          "平台内部",
+			HasExplicitYuntu: true,
+			YuntuEnabled:     true,
+			AiQuotaMicros:    150_000,
+			Status:           1,
+		}, "Pass1234!")
+		tok := mustSignToken(t, jwtSecret, user)
+
+		const goroutines = 5
+		startCh := make(chan struct{})
+		var (
+			wg          sync.WaitGroup
+			mu          sync.Mutex
+			rejected402 int
+			upstreamErr int
+			otherCodes  []int
+		)
+		for i := 0; i < goroutines; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-startCh
+				rec := doJSONRequest(t, h, http.MethodPost, "/api/datacenter/agent/run", tok, map[string]any{
+					"prompt":     "并发执行检查",
+					"projectKey": "jd_graphic",
+				})
+				mu.Lock()
+				defer mu.Unlock()
+				switch rec.Code {
+				case http.StatusPaymentRequired:
+					rejected402++
+				case http.StatusBadGateway, http.StatusInternalServerError:
+					upstreamErr++
+				default:
+					otherCodes = append(otherCodes, rec.Code)
+				}
+			}()
+		}
+
+		close(startCh)
+		select {
+		case <-enteredCh:
+		case <-time.After(5 * time.Second):
+			close(releaseCh)
+			t.Fatal("等待首个 Agent 请求进入 mock LLM 超时")
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			got402 := rejected402
+			mu.Unlock()
+			if got402 == goroutines-1 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if pending := srv.getLocalPendingQuotaMicros(user.ID); pending != 100_000 {
+			close(releaseCh)
+			wg.Wait()
+			t.Fatalf("Agent 主 LLM 在途期间应持有 100,000 预占，实际=%d", pending)
+		}
+		close(releaseCh)
+		wg.Wait()
+
+		if llmHits.Load() != 1 || upstreamErr != 1 || rejected402 != goroutines-1 || len(otherCodes) != 0 {
+			t.Fatalf("Agent 并发期望 1 次进入上游(失败)+%d 次 402，实际 hits=%d upstreamErr=%d rejected402=%d other=%v",
+				goroutines-1, llmHits.Load(), upstreamErr, rejected402, otherCodes)
+		}
+		if pending := srv.getLocalPendingQuotaMicros(user.ID); pending != 0 {
+			t.Fatalf("Agent 上游失败返回后预占应释放至 0，实际=%d", pending)
+		}
+
+		shouldFail.Store(false)
+		recOK := doJSONRequest(t, h, http.MethodPost, "/api/datacenter/agent/run", tok, map[string]any{
+			"prompt":     "释放后再次执行",
+			"projectKey": "jd_graphic",
+		})
+		if recOK.Code != http.StatusOK {
+			t.Fatalf("释放后再次调用 Agent 应返回 200，实际=%d body=%s", recOK.Code, recOK.Body.String())
+		}
+		if pending := srv.getLocalPendingQuotaMicros(user.ID); pending != 0 {
+			t.Fatalf("Agent 成功返回后预占应归零，实际=%d", pending)
+		}
+	})
+
+	t.Run("Agent图像与视频工具原子预占重绑定及失败释放", func(t *testing.T) {
+		srv, st, jwtSecret := setupTestServer(t)
+		h := srv.Handler()
+		srv.SetYuntuHook(&mockQuotaSummaryHook{used: 0, reserved: 0, ok: true})
+		srv.estimateQuotaFn = func(modelID string) int64 {
+			low := strings.ToLower(modelID)
+			if strings.Contains(low, "magi") {
+				return 700_000
+			}
+			if strings.Contains(low, "image") {
+				return 600_000
+			}
+			return 100_000
+		}
+
+		if _, err := st.UpdateProjectAiConfig("jd_graphic", true, []string{"multimodal", "text", "image", "video", "skill_agent", "ai_databank"}, "Agent媒体工具测试", "admin"); err != nil {
+			t.Fatalf("enable jd_graphic ai failed: %v", err)
+		}
+
+		skillID, err := st.SaveCenterSkill(model.CenterSkill{
+			SkillCode:     "agent-media-quota-skill",
+			Name:          "媒体额度测试技能",
+			ScopeType:     "project",
+			ProjectKeys:   []string{"jd_graphic"},
+			BuiltinTools:  []string{"generate_image", "generate_video"},
+			PromptContent: "# 测试技能",
+			Enabled:       true,
+			UpdatedBy:     "admin",
+		})
+		if err != nil {
+			t.Fatalf("save skill failed: %v", err)
+		}
+
+		var (
+			modeMu        sync.Mutex
+			llmScenario   = "double_image"
+			llmRound      = 0
+			imgPollStatus = "RUNNING"
+			vidPollStatus = "RUNNING"
+			imgFailSubmit = false
+			imgSubmitHits atomic.Int32
+			vidSubmitHits atomic.Int32
+		)
+		setScenario := func(sc string, failImg bool) {
+			modeMu.Lock()
+			llmScenario = sc
+			llmRound = 0
+			imgFailSubmit = failImg
+			modeMu.Unlock()
+		}
+
+		mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Tools []any `json:"tools"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			w.Header().Set("Content-Type", "application/json")
+			// 非 Agent 工具调用（例如上游 PE 扩写）直接放行返回纯文本
+			if len(body.Tools) == 0 {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []map[string]any{{"message": map[string]any{"role": "assistant", "content": "enhanced"}}},
+				})
+				return
+			}
+			modeMu.Lock()
+			sc := llmScenario
+			round := llmRound
+			llmRound++
+			modeMu.Unlock()
+
+			if round == 0 {
+				var tcs []map[string]any
+				switch sc {
+				case "double_image":
+					tcs = []map[string]any{
+						{
+							"id": "call_img_1", "type": "function",
+							"function": map[string]any{
+								"name":      "generate_image",
+								"arguments": `{"skill_code":"agent-media-quota-skill","prompt":"第一张图","model":"gpt-image-2"}`,
+							},
+						},
+						{
+							"id": "call_img_2", "type": "function",
+							"function": map[string]any{
+								"name":      "generate_image",
+								"arguments": `{"skill_code":"agent-media-quota-skill","prompt":"第二张图超支测试","model":"gpt-image-2"}`,
+							},
+						},
+					}
+				case "image_fail":
+					tcs = []map[string]any{{
+						"id": "call_img_fail", "type": "function",
+						"function": map[string]any{
+							"name":      "generate_image",
+							"arguments": `{"skill_code":"agent-media-quota-skill","prompt":"触发失败释放","model":"gpt-image-2"}`,
+						},
+					}}
+				case "video_async":
+					tcs = []map[string]any{{
+						"id": "call_vid_1", "type": "function",
+						"function": map[string]any{
+							"name":      "generate_video",
+							"arguments": `{"skill_code":"agent-media-quota-skill","prompt":"异步视频测试","model":"magi-2","duration":5}`,
+						},
+					}}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []map[string]any{{
+						"message": map[string]any{
+							"role":       "assistant",
+							"content":    "",
+							"tool_calls": tcs,
+						},
+					}},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{"role": "assistant", "content": "工具执行完毕"},
+				}},
+			})
+		}))
+		defer mockLLM.Close()
+
+		mockMedia := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			modeMu.Lock()
+			curImgSt := imgPollStatus
+			curVidSt := vidPollStatus
+			failImg := imgFailSubmit
+			modeMu.Unlock()
+
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/v1/images/generations"):
+				if failImg {
+					http.Error(w, "mock image submit error", http.StatusInternalServerError)
+					return
+				}
+				n := imgSubmitHits.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{"task_id": fmt.Sprintf("agent-img-%d", n)})
+			case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/v1/images/tasks/"):
+				if curImgSt == "SUCCEEDED" {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"status": "SUCCEEDED",
+						"data":   []map[string]any{{"url": "https://example.invalid/agent-img.png"}},
+					})
+				} else {
+					_ = json.NewEncoder(w).Encode(map[string]any{"status": "RUNNING"})
+				}
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/v2/generations"):
+				n := vidSubmitHits.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{"generation_id": fmt.Sprintf("agent-vid-%d", n)})
+			case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/v2/generations/"):
+				if curVidSt == "FAILED" {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"status": "FAILED",
+						"error":  map[string]any{"message": "mock video fail"},
+					})
+				} else {
+					_ = json.NewEncoder(w).Encode(map[string]any{"status": "RUNNING"})
+				}
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer mockMedia.Close()
+
+		if _, err := st.SaveAiProviderSite(model.AiProviderSite{
+			Name:            "mock-agent-llm-media",
+			BaseURL:         mockLLM.URL,
+			APIKey:          "sk-agent-llm",
+			ProtocolMode:    "openai_relay",
+			Region:          "relay",
+			SupportedModels: []string{"glm-5.3-flash"},
+			Priority:        200,
+			Enabled:         true,
+		}); err != nil {
+			t.Fatalf("save llm site failed: %v", err)
+		}
+		if _, err := st.SaveAiProviderSite(model.AiProviderSite{
+			Name:            "mock-agent-media-site",
+			BaseURL:         mockMedia.URL,
+			APIKey:          "sk-agent-media",
+			ProtocolMode:    "openai_relay",
+			Region:          "relay",
+			SupportedModels: []string{"gpt-image-2", "magi-2"},
+			Priority:        100,
+			Enabled:         true,
+		}); err != nil {
+			t.Fatalf("save media site failed: %v", err)
+		}
+
+		user := mustCreateTestUser(t, st, model.User{
+			Username:         "agent_media_user",
+			Nickname:         "Agent媒体用户",
+			Role:             "biz_lead",
+			DeptCode:         "jd",
+			BizLine:          "jd_graphic",
+			AllowedProjects:  []string{"jd_graphic"},
+			OrgID:            1,
+			OrgName:          "平台内部",
+			HasExplicitYuntu: true,
+			YuntuEnabled:     true,
+			AiQuotaMicros:    1_000_000,
+			Status:           1,
+		}, "Pass1234!")
+		tok := mustSignToken(t, jwtSecret, user)
+
+		// 1. 同轮两次 generate_image：总额 1,000,000（主 LLM 占 100,000 + 首图占 600,000 后仅余 300,000），第 2 次必须被额度拦断
+		setScenario("double_image", false)
+		recImg := doJSONRequest(t, h, http.MethodPost, "/api/datacenter/agent/run", tok, map[string]any{
+			"prompt":     "连续生两张图",
+			"projectKey": "jd_graphic",
+			"skillId":    skillID,
+		})
+		if recImg.Code != http.StatusOK {
+			t.Fatalf("Agent 图像工具调用应返回 200，实际=%d body=%s", recImg.Code, recImg.Body.String())
+		}
+		var runResp1 struct {
+			Data agentRunResponse `json:"data"`
+		}
+		_ = json.Unmarshal(recImg.Body.Bytes(), &runResp1)
+		if imgSubmitHits.Load() != 1 {
+			t.Fatalf("同轮第 2 次 generate_image 应被原子预占拦断，期望上游生图 1 次，实际=%d toolCalls=%+v", imgSubmitHits.Load(), runResp1.Data.ToolCalls)
+		}
+		var imgTaskID string
+		var okImgCount, blockedImgCount int
+		for _, tc := range runResp1.Data.ToolCalls {
+			if tc.Tool != "generate_image" {
+				continue
+			}
+			if tc.Success {
+				okImgCount++
+				// Output 格式: "任务 <taskId> (RUNNING)"
+				fields := strings.Fields(tc.Output)
+				if len(fields) >= 2 {
+					imgTaskID = fields[1]
+				}
+			} else if strings.Contains(tc.Output, "额度不足") {
+				blockedImgCount++
+			}
+		}
+		if okImgCount != 1 || blockedImgCount != 1 || imgTaskID == "" {
+			t.Fatalf("期望 1 次 generate_image 成功 + 1 次额度不足拦截，实际 ok=%d blocked=%d taskID=%q toolCalls=%+v",
+				okImgCount, blockedImgCount, imgTaskID, runResp1.Data.ToolCalls)
+		}
+		// HTTP 返回后主 LLM 的 100,000 已释放，但异步图片任务的 600,000 仍应由观察者持有
+		if pending := srv.getLocalPendingQuotaMicros(user.ID); pending != 600_000 {
+			t.Fatalf("Agent 返回后主 LLM 预占应已释放且异步图片任务持续持有 600,000，实际=%d", pending)
+		}
+
+		// 推进异步图片任务至 SUCCEEDED，验证观察者释放
+		modeMu.Lock()
+		imgPollStatus = "SUCCEEDED"
+		modeMu.Unlock()
+		recPollImg := doJSONRequest(t, h, http.MethodGet, "/api/open/v1/tasks/"+imgTaskID, tok, nil)
+		if recPollImg.Code != http.StatusOK {
+			t.Fatalf("轮询 Agent 生成的图片任务失败: %d %s", recPollImg.Code, recPollImg.Body.String())
+		}
+		if pending := srv.getLocalPendingQuotaMicros(user.ID); pending != 0 {
+			t.Fatalf("Agent 图片任务进入 SUCCEEDED 后预占应释放至 0，实际=%d", pending)
+		}
+
+		// 2. generate_image 上游提交失败：闭包内 defer 准确释放预占，不泄漏
+		setScenario("image_fail", true)
+		recImgFail := doJSONRequest(t, h, http.MethodPost, "/api/datacenter/agent/run", tok, map[string]any{
+			"prompt":     "触发失败的生图",
+			"projectKey": "jd_graphic",
+			"skillId":    skillID,
+		})
+		if recImgFail.Code != http.StatusOK {
+			t.Fatalf("Agent 失败工具调用仍应返回 200，实际=%d body=%s", recImgFail.Code, recImgFail.Body.String())
+		}
+		if pending := srv.getLocalPendingQuotaMicros(user.ID); pending != 0 {
+			t.Fatalf("Agent 图片工具失败后不得泄漏预占，实际=%d", pending)
+		}
+
+		// 3. generate_video 异步任务：重绑定至 task.TaskID 并持续持锁，FAILED 终态自动释放
+		setScenario("video_async", false)
+		recVid := doJSONRequest(t, h, http.MethodPost, "/api/datacenter/agent/run", tok, map[string]any{
+			"prompt":     "生成一段视频",
+			"projectKey": "jd_graphic",
+			"skillId":    skillID,
+		})
+		if recVid.Code != http.StatusOK {
+			t.Fatalf("Agent 视频工具调用应返回 200，实际=%d body=%s", recVid.Code, recVid.Body.String())
+		}
+		var runRespVid struct {
+			Data agentRunResponse `json:"data"`
+		}
+		_ = json.Unmarshal(recVid.Body.Bytes(), &runRespVid)
+		var vidTaskID string
+		for _, tc := range runRespVid.Data.ToolCalls {
+			if tc.Tool == "generate_video" && tc.Success {
+				fields := strings.Fields(tc.Output)
+				if len(fields) >= 2 {
+					vidTaskID = fields[1]
+				}
+			}
+		}
+		if vidTaskID == "" || vidSubmitHits.Load() != 1 {
+			t.Fatalf("期望 generate_video 成功提交 1 次，实际 taskID=%q hits=%d toolCalls=%+v", vidTaskID, vidSubmitHits.Load(), runRespVid.Data.ToolCalls)
+		}
+		if pending := srv.getLocalPendingQuotaMicros(user.ID); pending != 700_000 {
+			t.Fatalf("Agent 返回后异步视频任务应持续持有 700,000 预占，实际=%d", pending)
+		}
+
+		modeMu.Lock()
+		vidPollStatus = "FAILED"
+		modeMu.Unlock()
+		recPollVid := doJSONRequest(t, h, http.MethodGet, "/api/open/v1/tasks/"+vidTaskID, tok, nil)
+		if recPollVid.Code != http.StatusOK {
+			t.Fatalf("轮询 Agent 视频任务失败: %d %s", recPollVid.Code, recPollVid.Body.String())
+		}
+		if pending := srv.getLocalPendingQuotaMicros(user.ID); pending != 0 {
+			t.Fatalf("Agent 视频任务进入 FAILED 后预占应释放至 0，实际=%d", pending)
+		}
+	})
+}

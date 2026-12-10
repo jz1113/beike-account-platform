@@ -97,31 +97,32 @@ func openProjectContains(allowed []string, target string) bool {
 	return false
 }
 
-func (s *Server) authorizeOpenSubmission(w http.ResponseWriter, r *http.Request, caller openAPICaller, projectKey, modelID string, siteID int64, excludeSiteIDs []int64, media bool) (string, int64, bool) {
+func (s *Server) authorizeOpenSubmission(w http.ResponseWriter, r *http.Request, caller openAPICaller, projectKey, modelID string, siteID int64, excludeSiteIDs []int64, media bool) (string, int64, string, func(), bool) {
+	noop := func() {}
 	resolvedPK := strings.TrimSpace(projectKey)
 	if caller.user == nil {
 		// 绑定了项目白名单的入站 API Key 严禁越权或借用 "global" 绕过隔离；单项目 Key 空传时自动收敛至唯一绑定项目
 		if len(caller.projectKeys) > 0 || strings.EqualFold(strings.TrimSpace(caller.scopeType), "project") {
 			if len(caller.projectKeys) == 0 {
 				writeErr(w, http.StatusForbidden, "当前 API Key 未配置有效的业务项目授权")
-				return "", 0, false
+				return "", 0, "", noop, false
 			}
 			if resolvedPK == "" || strings.EqualFold(resolvedPK, "global") {
 				if len(caller.projectKeys) == 1 {
 					resolvedPK = strings.TrimSpace(caller.projectKeys[0])
 				} else {
 					writeErr(w, http.StatusForbidden, "当前 API Key 绑定多个业务项目，请明确指定授权范围内的 projectKey")
-					return "", 0, false
+					return "", 0, "", noop, false
 				}
 			} else if !openProjectContains(caller.projectKeys, resolvedPK) {
 				writeErr(w, http.StatusForbidden, "当前 API Key 无权访问目标业务项目")
-				return "", 0, false
+				return "", 0, "", noop, false
 			}
 		}
 	} else if !caller.admin && resolvedPK != "" && !strings.EqualFold(resolvedPK, "global") {
 		if !openProjectContains(caller.projectKeys, resolvedPK) {
 			writeErr(w, http.StatusForbidden, "当前账号无权访问目标业务项目")
-			return "", 0, false
+			return "", 0, "", noop, false
 		}
 	}
 
@@ -130,12 +131,12 @@ func (s *Server) authorizeOpenSubmission(w http.ResponseWriter, r *http.Request,
 		cfg, err := s.store.GetProjectAiConfig(resolvedPK)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "校验业务项目 AI 配置失败")
-			return "", 0, false
+			return "", 0, "", noop, false
 		}
 		if cfg != nil {
 			if !cfg.AiEnabled {
 				writeErr(w, http.StatusForbidden, "目标业务项目暂未开启 AI 效能服务")
-				return "", 0, false
+				return "", 0, "", noop, false
 			}
 			projectCfg = cfg
 		}
@@ -144,22 +145,32 @@ func (s *Server) authorizeOpenSubmission(w http.ResponseWriter, r *http.Request,
 	if media {
 		if resolvedPK == model.QuarkProjectKey || model.OnlyQuarkProject(caller.projectKeys) || (projectCfg != nil && projectCfg.CreativeStudioLocked) {
 			writeErr(w, http.StatusForbidden, model.ErrQuarkCreativeStudioLocked.Error())
-			return "", 0, false
+			return "", 0, "", noop, false
 		}
 		if caller.user != nil && !s.isUserYuntuEffective(caller.user) {
 			writeErr(w, http.StatusForbidden, "当前账号未开放创作权限")
-			return "", 0, false
+			return "", 0, "", noop, false
 		}
 	}
 	if caller.user != nil {
-		code, msg, forcedSelfHostSiteID := s.checkActorAiQuotaAvailableForRoute(r.Context(), caller.user, modelID, siteID, excludeSiteIDs)
-		if code != 0 {
-			writeErr(w, code, msg)
-			return "", 0, false
+		quotaOpID := ""
+		if caller.user.ID > 0 {
+			quotaOpID = s.nextPendingQuotaOpID(caller.user.ID)
 		}
-		return resolvedPK, forcedSelfHostSiteID, true
+		code, msg, forcedSelfHostSiteID, releaseQuota := s.reserveActorAiQuota(r.Context(), caller.user, modelID, siteID, excludeSiteIDs, quotaOpID)
+		if code != 0 {
+			if releaseQuota != nil {
+				releaseQuota()
+			}
+			writeErr(w, code, msg)
+			return "", 0, "", noop, false
+		}
+		if releaseQuota == nil {
+			releaseQuota = noop
+		}
+		return resolvedPK, forcedSelfHostSiteID, quotaOpID, releaseQuota, true
 	}
-	return resolvedPK, 0, true
+	return resolvedPK, 0, "", noop, true
 }
 
 func (s *Server) handleOpenListModels(w http.ResponseWriter, _ *http.Request, _ openAPICaller) {
@@ -199,16 +210,20 @@ func (s *Server) handleOpenChatCompletions(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, "JSON 参数格式错误")
 		return
 	}
-	resolvedPK, forcedSelfHostSiteID, ok := s.authorizeOpenSubmission(w, r, caller, req.ProjectKey, req.Model, req.SiteID, nil, false)
+	resolvedPK, forcedSelfHostSiteID, _, releaseQuota, ok := s.authorizeOpenSubmission(w, r, caller, req.ProjectKey, req.Model, req.SiteID, req.ExcludeSiteIDs, false)
 	if !ok {
 		return
 	}
+	defer releaseQuota()
 	if resolvedPK != "" && !strings.EqualFold(resolvedPK, "global") {
 		req.ProjectKey = resolvedPK
 		req.ScopeType = "project"
 	}
 	if forcedSelfHostSiteID > 0 {
+		// 0 额度用户仅放行实时连通的免费自建站点，严格封堵故障回退至商业付费站点的穿透扣费路径
 		req.SiteID = forcedSelfHostSiteID
+		req.StrictSelfHost = true
+		req.ExcludeSiteIDs = append(req.ExcludeSiteIDs, s.nonSelfHostSiteIDs()...)
 	}
 	req.CreatedBy = caller.label
 	req.OwnerSubject = caller.subject
@@ -239,10 +254,16 @@ func (s *Server) handleOpenImageGenerations(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusBadRequest, "JSON 参数格式错误")
 		return
 	}
-	resolvedPK, forcedSelfHostSiteID, ok := s.authorizeOpenSubmission(w, r, caller, req.ProjectKey, req.Model, req.SiteID, req.ExcludeSiteIDs, true)
+	resolvedPK, forcedSelfHostSiteID, quotaOpID, releaseQuota, ok := s.authorizeOpenSubmission(w, r, caller, req.ProjectKey, req.Model, req.SiteID, req.ExcludeSiteIDs, true)
 	if !ok {
 		return
 	}
+	handedOffToObserver := false
+	defer func() {
+		if !handedOffToObserver {
+			releaseQuota()
+		}
+	}()
 	if resolvedPK != "" && !strings.EqualFold(resolvedPK, "global") {
 		req.ProjectKey = resolvedPK
 		req.ScopeType = "project"
@@ -269,6 +290,9 @@ func (s *Server) handleOpenImageGenerations(w http.ResponseWriter, r *http.Reque
 		writeErr(w, status, err.Error())
 		return
 	}
+	if caller.user != nil && s.handoffPendingQuotaToAsyncTask(caller.user.ID, forcedSelfHostSiteID, quotaOpID, task) {
+		handedOffToObserver = true
+	}
 	_ = s.store.InsertPullLog(model.PullLog{
 		Direction: "inbound", ScopeType: "global", Channel: "通用开放API", Endpoint: "/api/open/v1/images/generations",
 		ModelName: task.ModelID, TaskID: task.TaskID, ClientIP: req.ClientIP, SignValid: true, StatusCode: http.StatusOK,
@@ -284,10 +308,16 @@ func (s *Server) handleOpenVideoGenerations(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusBadRequest, "JSON 参数格式错误")
 		return
 	}
-	resolvedPK, forcedSelfHostSiteID, ok := s.authorizeOpenSubmission(w, r, caller, req.ProjectKey, req.Model, req.SiteID, nil, true)
+	resolvedPK, forcedSelfHostSiteID, quotaOpID, releaseQuota, ok := s.authorizeOpenSubmission(w, r, caller, req.ProjectKey, req.Model, req.SiteID, nil, true)
 	if !ok {
 		return
 	}
+	handedOffToObserver := false
+	defer func() {
+		if !handedOffToObserver {
+			releaseQuota()
+		}
+	}()
 	if resolvedPK != "" && !strings.EqualFold(resolvedPK, "global") {
 		req.ProjectKey = resolvedPK
 		req.ScopeType = "project"
@@ -309,6 +339,9 @@ func (s *Server) handleOpenVideoGenerations(w http.ResponseWriter, r *http.Reque
 		})
 		writeErr(w, status, err.Error())
 		return
+	}
+	if caller.user != nil && s.handoffPendingQuotaToAsyncTask(caller.user.ID, forcedSelfHostSiteID, quotaOpID, task) {
+		handedOffToObserver = true
 	}
 	_ = s.store.InsertPullLog(model.PullLog{
 		Direction: "inbound", ScopeType: "global", Channel: "通用开放API", Endpoint: "/api/open/v1/videos/generations",

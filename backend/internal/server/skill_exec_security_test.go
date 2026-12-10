@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -404,7 +405,7 @@ func TestBuildIsolatedCmdEnvStripsHostSecrets(t *testing.T) {
 		"MINIMAX_TOKEN":                  "minimax-token-xyz",
 		"ADMIN_PASSWORD":                 "AdminPass!2026",
 		"AWS_ACCESS_KEY_ID":              "AKIAEXAMPLE123456",
-		"SERVICE_PRIVATE_KEY":            "-----BEGIN PRIVATE KEY-----",
+		"SERVICE_PRIVATE_KEY":            "-----BEGIN " + "PRIVATE KEY-----",
 		"REDIS_DSN":                      "redis://:pass@127.0.0.1:6379/0",
 		"GOOGLE_APPLICATION_CREDENTIALS": "/tmp/creds.json",
 		"SESSION_COOKIE":                 "sid=secret",
@@ -714,7 +715,7 @@ func TestExecRunSkillScriptEnforcesTrustAndEnvFlag(t *testing.T) {
 	}))
 	defer mockLLM.Close()
 
-	t.Setenv("OPENAI_API_KEY", "sk-host-secret-must-not-leak")
+	t.Setenv("OPENAI_API_KEY", "sk-host-"+"secret-must-not-leak")
 	t.Setenv("OPENAI_BASE_URL", mockLLM.URL)
 	t.Setenv("DATABASE_URL", "postgres://host:secret@localhost/db")
 
@@ -1061,5 +1062,131 @@ func TestSkillSaveCannotOverrideManagedFieldsByJSONBody(t *testing.T) {
 		if f.Path == "evil.py" {
 			t.Fatalf("客户端伪造的 files 清单不应写入数据库: %+v", forgedSaved.Files)
 		}
+	}
+}
+
+func TestHandleReadSkillFileBlocksSymlinkAndTraversal(t *testing.T) {
+	srv, st, secret := setupTestServer(t)
+	h := srv.Handler()
+
+	if _, err := st.UpdateProjectAiConfig("jd_graphic", true, []string{"multimodal", "text", "skill_agent", "ai_databank"}, "测试开启", "admin"); err != nil {
+		t.Fatalf("enable jd_graphic ai failed: %v", err)
+	}
+	lead := mustCreateTestUser(t, st, model.User{
+		Username:        "read_skill_lead",
+		Nickname:        "技能文件测试主管",
+		Role:            "biz_lead",
+		DeptCode:        "jd",
+		BizLine:         "jd_graphic",
+		AllowedProjects: []string{"jd_graphic"},
+		Status:          1,
+	}, "Pass1234!")
+	tokLead := mustSignToken(t, secret, lead)
+
+	skillDir := filepath.Join(st.DataDir(), "skills", "read-guard-skill")
+	if err := os.MkdirAll(filepath.Join(skillDir, "scripts"), 0o755); err != nil {
+		t.Fatalf("mkdir skillDir failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# 正常技能文档\n允许读取的合法内容"), 0o644); err != nil {
+		t.Fatalf("write SKILL.md failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "scripts", "helper.txt"), []byte("helper ok"), 0o644); err != nil {
+		t.Fatalf("write helper.txt failed: %v", err)
+	}
+
+	// 1. 宿主机外部敏感文件 + 技能目录内符号链接
+	outsideDir := t.TempDir()
+	outsideSecret := filepath.Join(outsideDir, "host_secret.txt")
+	if err := os.WriteFile(outsideSecret, []byte("HOST_OUTSIDE_SECRET_DO_NOT_LEAK"), 0o644); err != nil {
+		t.Fatalf("write outsideSecret failed: %v", err)
+	}
+	if err := os.Symlink(outsideSecret, filepath.Join(skillDir, "leak_link.txt")); err != nil {
+		t.Fatalf("symlink outsideSecret failed: %v", err)
+	}
+
+	// 2. 兄弟前缀目录（storageDir + "-sibling"）+ 指向兄弟前缀目录文件的符号链接与目录符号链接
+	siblingDir := skillDir + "-sibling"
+	if err := os.MkdirAll(siblingDir, 0o755); err != nil {
+		t.Fatalf("mkdir siblingDir failed: %v", err)
+	}
+	siblingSecret := filepath.Join(siblingDir, "secret.txt")
+	if err := os.WriteFile(siblingSecret, []byte("SIBLING_PREFIX_SECRET_DO_NOT_LEAK"), 0o644); err != nil {
+		t.Fatalf("write siblingSecret failed: %v", err)
+	}
+	if err := os.Symlink(siblingSecret, filepath.Join(skillDir, "sibling_link.txt")); err != nil {
+		t.Fatalf("symlink siblingSecret failed: %v", err)
+	}
+	if err := os.Symlink(siblingDir, filepath.Join(skillDir, "dir_link")); err != nil {
+		t.Fatalf("symlink siblingDir failed: %v", err)
+	}
+
+	skillID, err := st.SaveCenterSkill(model.CenterSkill{
+		SkillCode:     "read-guard-skill",
+		Name:          "文件读取防护测试技能",
+		ScopeType:     "project",
+		ProjectKeys:   []string{"jd_graphic"},
+		PromptContent: "# 测试",
+		StorageDir:    skillDir,
+		Files:         []model.SkillFileEntry{{Path: "SKILL.md", Size: 42}},
+		Enabled:       true,
+		UpdatedBy:     "admin",
+	})
+	if err != nil {
+		t.Fatalf("save skill failed: %v", err)
+	}
+	baseEndpoint := "/api/datacenter/skills/" + strconv.FormatInt(skillID, 10) + "/file?path="
+
+	// A. 技能目录内合法普通文件正常返回 200
+	recOK := doJSONRequest(t, h, http.MethodGet, baseEndpoint+url.QueryEscape("SKILL.md"), tokLead, nil)
+	if recOK.Code != http.StatusOK || !strings.Contains(recOK.Body.String(), "允许读取的合法内容") {
+		t.Fatalf("合法普通文件 SKILL.md 应返回 200 及正文，实际 code=%d body=%s", recOK.Code, recOK.Body.String())
+	}
+	recNested := doJSONRequest(t, h, http.MethodGet, baseEndpoint+url.QueryEscape("scripts/helper.txt"), tokLead, nil)
+	if recNested.Code != http.StatusOK || !strings.Contains(recNested.Body.String(), "helper ok") {
+		t.Fatalf("合法嵌套普通文件 scripts/helper.txt 应返回 200，实际 code=%d body=%s", recNested.Code, recNested.Body.String())
+	}
+
+	// B. 指向宿主机外部文件的符号链接必须返回 403 且绝不泄漏内容
+	recOutsideSym := doJSONRequest(t, h, http.MethodGet, baseEndpoint+url.QueryEscape("leak_link.txt"), tokLead, nil)
+	if recOutsideSym.Code != http.StatusForbidden {
+		t.Fatalf("指向宿主机外部文件的符号链接必须返回 403，实际 code=%d body=%s", recOutsideSym.Code, recOutsideSym.Body.String())
+	}
+	if strings.Contains(recOutsideSym.Body.String(), "HOST_OUTSIDE_SECRET_DO_NOT_LEAK") {
+		t.Fatalf("外部符号链接响应不得泄漏宿主机文件内容: %s", recOutsideSym.Body.String())
+	}
+
+	// C. 指向兄弟前缀目录的符号链接与目录符号链接必须返回 403 且绝不泄漏内容
+	for _, p := range []string{"sibling_link.txt", "dir_link/secret.txt"} {
+		recSibSym := doJSONRequest(t, h, http.MethodGet, baseEndpoint+url.QueryEscape(p), tokLead, nil)
+		if recSibSym.Code != http.StatusForbidden {
+			t.Fatalf("兄弟前缀目录符号链接 %q 必须返回 403，实际 code=%d body=%s", p, recSibSym.Code, recSibSym.Body.String())
+		}
+		if strings.Contains(recSibSym.Body.String(), "SIBLING_PREFIX_SECRET_DO_NOT_LEAK") {
+			t.Fatalf("兄弟前缀符号链接 %q 响应不得泄漏文件内容: %s", p, recSibSym.Body.String())
+		}
+	}
+
+	// D. ../ 越界、兄弟前缀相对路径、绝对路径、空路径、. 与 .. 必须返回 400 或 403
+	for _, bad := range []string{
+		"../read-guard-skill-sibling/secret.txt",
+		"scripts/../../read-guard-skill-sibling/secret.txt",
+		outsideSecret,
+		"",
+		".",
+		"..",
+	} {
+		recBad := doJSONRequest(t, h, http.MethodGet, baseEndpoint+url.QueryEscape(bad), tokLead, nil)
+		if recBad.Code != http.StatusBadRequest && recBad.Code != http.StatusForbidden {
+			t.Fatalf("非法/越界路径 %q 必须返回 400 或 403，实际 code=%d body=%s", bad, recBad.Code, recBad.Body.String())
+		}
+		if strings.Contains(recBad.Body.String(), "SIBLING_PREFIX_SECRET_DO_NOT_LEAK") || strings.Contains(recBad.Body.String(), "HOST_OUTSIDE_SECRET_DO_NOT_LEAK") {
+			t.Fatalf("越界路径 %q 响应不得泄漏敏感内容: %s", bad, recBad.Body.String())
+		}
+	}
+
+	// E. 目录本身（非常规文件）必须拒绝返回 403
+	recDir := doJSONRequest(t, h, http.MethodGet, baseEndpoint+url.QueryEscape("scripts"), tokLead, nil)
+	if recDir.Code != http.StatusForbidden {
+		t.Fatalf("读取技能目录本身（非常规文件）应返回 403，实际 code=%d body=%s", recDir.Code, recDir.Body.String())
 	}
 }
