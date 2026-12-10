@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -156,7 +157,7 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 
 	allSkills, err := s.store.ListCenterSkills()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "加载可用 Skill 失败")
+		writeInternalErr(w, r, http.StatusInternalServerError, "加载可用 Skill 失败", err)
 		return
 	}
 
@@ -326,10 +327,11 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 		start := time.Now()
 		hits, sErr := s.store.SearchScopedMaterials(allowedProjs, claims.Role == "admin", nil, query, category, 5)
 		if sErr != nil {
+			log.Printf("[internal-error] method=%s path=%s tool=search_ai_database err=%v", r.Method, r.URL.Path, sErr)
 			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{
-				Tool: "search_ai_database", Input: query, Output: sErr.Error(), Success: false, ElapsedMs: time.Since(start).Milliseconds(),
+				Tool: "search_ai_database", Input: query, Output: "知识库检索失败，请稍后重试", Success: false, ElapsedMs: time.Since(start).Milliseconds(),
 			})
-			return "检索失败: " + sErr.Error()
+			return "知识库检索失败，请稍后重试"
 		}
 		appendMatHits(hits)
 		b, _ := json.MarshalIndent(hits, "", "  ")
@@ -490,8 +492,10 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 			}
 			task, tErr := aigateway.SubmitImageGeneration(r.Context(), s.store, imgReq)
 			if tErr != nil {
-				resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: prompt, Output: tErr.Error(), Success: false, ElapsedMs: time.Since(start).Milliseconds()})
-				return "图像生成提交失败: " + tErr.Error()
+				log.Printf("[internal-error] method=%s path=%s tool=%s err=%v", r.Method, r.URL.Path, toolName, tErr)
+				safeMsg := "图像生成提交失败，请稍后重试或联系管理员检查模型渠道配置"
+				resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: prompt, Output: safeMsg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
+				return safeMsg
 			}
 			signedTask := s.signAiTaskForResponse(task)
 			b, _ := json.MarshalIndent(map[string]any{
@@ -552,8 +556,10 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 		}
 		task, tErr := aigateway.SubmitVideoGeneration(r.Context(), s.store, vidReq)
 		if tErr != nil {
-			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: prompt, Output: tErr.Error(), Success: false, ElapsedMs: time.Since(start).Milliseconds()})
-			return "视频生成提交失败: " + tErr.Error()
+			log.Printf("[internal-error] method=%s path=%s tool=%s err=%v", r.Method, r.URL.Path, toolName, tErr)
+			safeMsg := "视频生成提交失败，请稍后重试或联系管理员检查模型渠道配置"
+			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: prompt, Output: safeMsg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
+			return safeMsg
 		}
 		b, _ := json.MarshalIndent(map[string]any{
 			"taskId":   task.TaskID,
@@ -572,7 +578,7 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 	}
 	if apiKey != "" {
 		if err := ValidateSafeExternalEndpoint(endpoint, !isProductionEnv()); err != nil {
-			writeErr(w, http.StatusBadRequest, "大模型网关地址未通过安全校验: "+err.Error())
+			writeInternalErr(w, r, http.StatusBadRequest, "大模型网关地址未通过安全校验，请联系管理员检查配置", err)
 			return
 		}
 		if cu := getCurrentUser(r); cu != nil {
@@ -794,20 +800,24 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 		})
 		httpReq, reqErr := http.NewRequestWithContext(r.Context(), http.MethodPost, endpoint+"/chat/completions", bytes.NewReader(reqBody))
 		if reqErr != nil {
-			writeErr(w, http.StatusBadRequest, "构造大模型网关请求失败: "+reqErr.Error())
+			writeInternalErr(w, r, http.StatusBadRequest, "构造大模型网关请求失败，请联系管理员检查模型渠道配置", reqErr)
 			return
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		httpReq.Header.Set("Authorization", "Bearer "+apiKey)
 		httpResp, hErr := client.Do(httpReq)
 		if hErr != nil {
-			writeErr(w, http.StatusBadGateway, "调用大模型网关失败: "+hErr.Error())
+			writeInternalErr(w, r, http.StatusBadGateway, "调用大模型网关失败，请稍后重试", hErr)
 			return
 		}
 		rawResp, _ := io.ReadAll(io.LimitReader(httpResp.Body, 4<<20))
 		httpResp.Body.Close()
 		if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-			writeErr(w, http.StatusBadGateway, fmt.Sprintf("大模型网关返回异常 HTTP %d: %s", httpResp.StatusCode, string(rawResp)))
+			loggedBody := truncateLogBody(rawResp, 512)
+			if apiKey != "" {
+				loggedBody = strings.ReplaceAll(loggedBody, apiKey, "[REDACTED]")
+			}
+			writeInternalErr(w, r, http.StatusBadGateway, fmt.Sprintf("大模型网关返回异常（HTTP %d），请稍后重试", httpResp.StatusCode), fmt.Errorf("upstream status=%d body=%s", httpResp.StatusCode, loggedBody))
 			return
 		}
 
@@ -828,7 +838,7 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 			} `json:"choices"`
 		}
 		if json.Unmarshal(rawResp, &parsed) != nil || len(parsed.Choices) == 0 {
-			writeErr(w, http.StatusBadGateway, "大模型网关响应解析失败")
+			writeInternalErr(w, r, http.StatusBadGateway, "大模型网关响应解析失败", fmt.Errorf("invalid upstream payload body=%s", truncateLogBody(rawResp, 512)))
 			return
 		}
 		msg := parsed.Choices[0].Message

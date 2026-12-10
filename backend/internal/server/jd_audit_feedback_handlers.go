@@ -328,7 +328,7 @@ func (s *Server) handleUpdateJdVisualAssetTags(w http.ResponseWriter, r *http.Re
 
 	item, err := s.store.UpdateJdVisualAssetMetaTags(id, patch)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "更新视觉资产标签失败："+err.Error())
+		writeInternalErr(w, r, http.StatusInternalServerError, "更新视觉资产标签失败", err)
 		return
 	}
 	if item == nil {
@@ -374,7 +374,7 @@ func (s *Server) handleUpdateJdVisualSceneGroupTags(w http.ResponseWriter, r *ht
 
 	updated, err := s.store.UpdateJdVisualSceneGroupMetaTags(groupID, patch)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "更新空镜组标签失败："+err.Error())
+		writeInternalErr(w, r, http.StatusInternalServerError, "更新空镜组标签失败", err)
 		return
 	}
 	if updated == 0 {
@@ -460,7 +460,7 @@ func (s *Server) handleGetJdAuditStats(w http.ResponseWriter, r *http.Request) {
 	}
 	stats, err := s.store.GetJdAuditQualityStats("graphic", scopeOrg)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "查询图文审核统计失败："+err.Error())
+		writeInternalErr(w, r, http.StatusInternalServerError, "查询图文审核统计失败", err)
 		return
 	}
 	writeOK(w, stats)
@@ -497,7 +497,7 @@ func (s *Server) handleListJdAuditFeedback(w http.ResponseWriter, r *http.Reques
 		Limit:       limit,
 	})
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "查询审核与删图反馈日志失败："+err.Error())
+		writeInternalErr(w, r, http.StatusInternalServerError, "查询审核与删图反馈日志失败", err)
 		return
 	}
 	writeOK(w, map[string]any{

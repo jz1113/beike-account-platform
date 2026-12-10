@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -267,6 +269,83 @@ func writeErr(w http.ResponseWriter, httpCode int, msg string) {
 	writeJSON(w, httpCode, apiReply{Success: false, Code: httpCode, Msg: msg, ErrorMessage: msg})
 }
 
+// writeInternalErr 在服务端日志记录请求方法、路径与底层错误详情，向客户端仅返回脱敏后的安全提示文案，
+// 避免泄露底层 SQL 报错、表名/列名、宿主机路径或上游敏感信息（日志不记录请求头与查询串密钥）。
+func writeInternalErr(w http.ResponseWriter, r *http.Request, status int, publicMsg string, err error) {
+	if status < 400 {
+		status = http.StatusInternalServerError
+	}
+	msg := strings.TrimSpace(publicMsg)
+	if msg == "" {
+		msg = "服务内部错误，请稍后重试"
+	}
+	if err != nil {
+		method, path := "-", "-"
+		if r != nil {
+			if r.Method != "" {
+				method = r.Method
+			}
+			if r.URL != nil && r.URL.Path != "" {
+				path = r.URL.Path
+			}
+		}
+		log.Printf("[internal-error] method=%s path=%s status=%d msg=%s err=%v", method, path, status, msg, err)
+	}
+	writeErr(w, status, msg)
+}
+
+// isInternalErrorDetail 判断错误是否疑似包含底层 SQL/存储驱动、文件系统路径或底层网络细节，
+// 用于在返回 4xx 业务提示的接口上兜底拦截意外穿透的内部异常。
+func isInternalErrorDetail(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"sql:", "sqlite", "pq:", "postgres", "no such table", "no such column",
+		"syntax error", "database is locked", "database is closed", "constraint failed",
+		"cannot open", "open /", "stat /", "mkdir /", "permission denied",
+		"/var/", "/etc/", "/usr/", "/opt/", "/home/", "/users/", "/private/", "/tmp/",
+		"connection refused", "dial tcp", "unexpected eof",
+	} {
+		if strings.Contains(low, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// writeClientOrInternalErr 若错误疑似底层内部异常则按 500 脱敏记录返回；否则返回业务校验提示。
+func writeClientOrInternalErr(w http.ResponseWriter, r *http.Request, clientStatus int, fallbackPublicMsg string, err error) {
+	if isInternalErrorDetail(err) {
+		writeInternalErr(w, r, http.StatusInternalServerError, fallbackPublicMsg, err)
+		return
+	}
+	writeErr(w, clientStatus, err.Error())
+}
+
+// truncateLogBody 截断过长上游响应并压平换行，避免大文本污染服务端日志。
+func truncateLogBody(raw []byte, maxLen int) string {
+	s := strings.TrimSpace(string(raw))
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	if maxLen > 0 && len(s) > maxLen {
+		return s[:maxLen] + "...(truncated)"
+	}
+	return s
+}
+
+func isTrustedProxyIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate()
+}
+
 func decodeJSON(r *http.Request, dst interface{}) error {
 	defer r.Body.Close()
 	return json.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(dst)
@@ -287,23 +366,47 @@ func getCurrentUser(r *http.Request) *model.User {
 }
 
 func extractClientIP(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
 	remoteHost := strings.TrimSpace(r.RemoteAddr)
 	if host, _, err := net.SplitHostPort(remoteHost); err == nil && host != "" {
 		remoteHost = host
 	}
-	// 仅当直连来源为本机回环或内网可信反代时，才读取反代透传的真实客户端 IP，防止公网直连伪造请求头绕过限流
-	if ip := net.ParseIP(remoteHost); ip != nil && (ip.IsLoopback() || ip.IsPrivate()) {
-		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" && net.ParseIP(xri) != nil {
-			return xri
-		}
-		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-			parts := strings.Split(xff, ",")
-			for i := len(parts) - 1; i >= 0; i-- {
-				cand := strings.TrimSpace(parts[i])
-				if cand != "" && net.ParseIP(cand) != nil {
-					return cand
-				}
+	remoteHost = strings.Trim(remoteHost, "[]")
+	remoteIP := net.ParseIP(remoteHost)
+	// 仅当直连来源为本机回环或私网可信反代时，才读取反代头，防止公网直连伪造请求头绕过限流或白名单
+	if !isTrustedProxyIP(remoteIP) {
+		return remoteHost
+	}
+	// 优先从右向左解析 X-Forwarded-For：由最近一层可信代理（$proxy_add_x_forwarded_for）追加，
+	// 跳过内网/回环反代节点取最右侧公网合法 IP；若全为私网/回环合法 IP 则取最右侧合法 IP，防止伪造 X-Real-IP。
+	if xffValues := r.Header.Values("X-Forwarded-For"); len(xffValues) > 0 {
+		xff := strings.Join(xffValues, ",")
+		parts := strings.Split(xff, ",")
+		rightmostValid := ""
+		for i := len(parts) - 1; i >= 0; i-- {
+			cand := strings.TrimSpace(parts[i])
+			ip := net.ParseIP(cand)
+			if ip == nil {
+				continue
 			}
+			ipStr := ip.String()
+			if rightmostValid == "" {
+				rightmostValid = ipStr
+			}
+			if !isTrustedProxyIP(ip) {
+				return ipStr
+			}
+		}
+		if rightmostValid != "" {
+			return rightmostValid
+		}
+	}
+	// 仅当 X-Forwarded-For 为空或不含合法 IP 时，回退读取合法的 X-Real-IP
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		if ip := net.ParseIP(xri); ip != nil {
+			return ip.String()
 		}
 	}
 	return remoteHost
@@ -678,7 +781,7 @@ func (s *Server) handleProLogin(w http.ResponseWriter, r *http.Request) {
 	s.store.TouchUserLogin(user.ID)
 	token, err := auth.SignTokenWithVer(s.jwtSecret, user.ID, user.Username, user.Role, user.BizLine, user.TokenVersion)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "签发登录令牌失败")
+		writeInternalErr(w, r, http.StatusInternalServerError, "签发登录令牌失败", err)
 		return
 	}
 	SetSSOCookie(w, r, token)
@@ -766,7 +869,7 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	updated, err := s.store.UpdateUserProfile(claims.UserID, req, claims.Role == "admin")
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeClientOrInternalErr(w, r, http.StatusBadRequest, "更新个人资料失败", err)
 		return
 	}
 	updated.YuntuEnabled = s.isUserYuntuEffective(updated)
@@ -797,7 +900,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.UpdateUserPassword(claims.UserID, req.NewPassword); err != nil {
-		writeErr(w, http.StatusInternalServerError, "修改密码失败")
+		writeInternalErr(w, r, http.StatusInternalServerError, "修改密码失败", err)
 		return
 	}
 	writeOK(w, nil)
@@ -810,7 +913,7 @@ func (s *Server) handleAdminSuppliersOverview(w http.ResponseWriter, r *http.Req
 	case "organizations":
 		orgs, groups, err := s.store.GetAdminSupplierDirectory()
 		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "读取供应商机构和小组失败")
+			writeInternalErr(w, r, http.StatusInternalServerError, "读取供应商机构和小组失败", err)
 			return
 		}
 		writeOK(w, map[string]any{"organizations": orgs, "groups": groups})
@@ -818,7 +921,7 @@ func (s *Server) handleAdminSuppliersOverview(w http.ResponseWriter, r *http.Req
 	case "summary":
 		rows, err := s.store.GetAdminSupplierBusinessSummary()
 		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "汇总供应商业务指标失败")
+			writeInternalErr(w, r, http.StatusInternalServerError, "汇总供应商业务指标失败", err)
 			return
 		}
 		writeOK(w, map[string]any{"byBiz": rows})
@@ -826,7 +929,7 @@ func (s *Server) handleAdminSuppliersOverview(w http.ResponseWriter, r *http.Req
 	}
 	overview, err := s.store.GetAdminSuppliersOverview()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "汇总全平台供应商统计失败: "+err.Error())
+		writeInternalErr(w, r, http.StatusInternalServerError, "汇总全平台供应商统计失败", err)
 		return
 	}
 	for i := range overview.Users {
@@ -835,11 +938,11 @@ func (s *Server) handleAdminSuppliersOverview(w http.ResponseWriter, r *http.Req
 	writeOK(w, overview)
 }
 
-func (s *Server) handleAdminSystemStatus(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleAdminSystemStatus(w http.ResponseWriter, r *http.Request) {
 	uptime := int64(time.Since(s.startedAt).Seconds())
 	status, err := s.store.GetAdminSystemStatus(uptime)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "采集系统状态失败: "+err.Error())
+		writeInternalErr(w, r, http.StatusInternalServerError, "采集系统状态失败", err)
 		return
 	}
 	writeOK(w, status)
@@ -858,7 +961,7 @@ func (s *Server) handleAdminOperationLogs(w http.ResponseWriter, r *http.Request
 		pageSize,
 	)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "查询全平台操作日志失败: "+err.Error())
+		writeInternalErr(w, r, http.StatusInternalServerError, "查询全平台操作日志失败", err)
 		return
 	}
 	writeOK(w, res)
@@ -867,7 +970,7 @@ func (s *Server) handleAdminOperationLogs(w http.ResponseWriter, r *http.Request
 func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	users, err := s.store.ListUsers()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "查询账号列表失败")
+		writeInternalErr(w, r, http.StatusInternalServerError, "查询账号列表失败", err)
 		return
 	}
 	s.enrichUsersQuota(r.Context(), users)
@@ -911,7 +1014,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "该登录账号已存在")
 			return
 		}
-		writeErr(w, http.StatusInternalServerError, "创建账号失败: "+err.Error())
+		writeInternalErr(w, r, http.StatusInternalServerError, "创建账号失败", err)
 		return
 	}
 	s.syncUserQuotaToYuntu(r.Context(), created)
@@ -941,7 +1044,7 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	updated, err := s.store.AdminUpdateUser(id, req.User)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeClientOrInternalErr(w, r, http.StatusBadRequest, "更新账号信息失败", err)
 		return
 	}
 	actor := getCurrentUser(r)
@@ -969,7 +1072,7 @@ func (s *Server) handleAdminResetPassword(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := s.store.UpdateUserPassword(id, req.NewPassword); err != nil {
-		writeErr(w, http.StatusInternalServerError, "重置密码失败")
+		writeInternalErr(w, r, http.StatusInternalServerError, "重置密码失败", err)
 		return
 	}
 	if target, err := s.store.GetUserByID(id); err == nil && target != nil {
@@ -990,7 +1093,11 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.DeleteUser(id); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, http.StatusNotFound, "用户不存在")
+			return
+		}
+		writeClientOrInternalErr(w, r, http.StatusBadRequest, "删除账号失败", err)
 		return
 	}
 	writeOK(w, nil)
@@ -1007,7 +1114,7 @@ func (s *Server) handleDashboardStats(w http.ResponseWriter, r *http.Request) {
 		}
 		metrics, err := s.store.GetWorkplaceBusinessStats()
 		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "加载业务指标失败")
+			writeInternalErr(w, r, http.StatusInternalServerError, "加载业务指标失败", err)
 			return
 		}
 		writeOK(w, metrics)
@@ -1015,7 +1122,7 @@ func (s *Server) handleDashboardStats(w http.ResponseWriter, r *http.Request) {
 	}
 	stats, err := s.store.GetScopedDashboardStats(claims.Role, claims.BizLine, claims.AllowedProjects, claims.OrgID)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "加载统计指标失败")
+		writeInternalErr(w, r, http.StatusInternalServerError, "加载统计指标失败", err)
 		return
 	}
 	writeOK(w, stats)
@@ -1038,7 +1145,7 @@ func (s *Server) handleListBooks(w http.ResponseWriter, r *http.Request) {
 	_, orgID, _, _, _ := s.actorOrgScope(r)
 	books, err := s.store.ListBooksScoped(false, orgID)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "加载书籍列表失败")
+		writeInternalErr(w, r, http.StatusInternalServerError, "加载书籍列表失败", err)
 		return
 	}
 	writeOK(w, books)
@@ -1083,11 +1190,15 @@ func (s *Server) handleSaveBook(w http.ResponseWriter, r *http.Request) {
 		b.AuditStatus = "pending"
 	}
 	if err := s.store.SaveBook(b); err != nil {
-		if strings.Contains(err.Error(), "同名同作者") || store.IsUniqueViolation(err) {
+		if strings.Contains(err.Error(), "同名同作者") {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeErr(w, http.StatusInternalServerError, "保存书籍失败: "+err.Error())
+		if store.IsUniqueViolation(err) {
+			writeErr(w, http.StatusBadRequest, "书号或书籍信息已存在，请勿重复创建")
+			return
+		}
+		writeInternalErr(w, r, http.StatusInternalServerError, "保存书籍失败", err)
 		return
 	}
 	s.store.RecordBizLog("meituan_novel", orgID, orgName, uid, actorName, "新建书籍", b.BookName, fmt.Sprintf("bookId=%s, 频道=%s", b.BookID, b.Cate1Name))
@@ -1136,11 +1247,15 @@ func (s *Server) handleUpdateBook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.store.SaveBook(b); err != nil {
-		if strings.Contains(err.Error(), "同名同作者") || store.IsUniqueViolation(err) {
+		if strings.Contains(err.Error(), "同名同作者") {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeErr(w, http.StatusInternalServerError, "更新书籍失败: "+err.Error())
+		if store.IsUniqueViolation(err) {
+			writeErr(w, http.StatusBadRequest, "书籍信息与现有记录冲突，请检查书名或作者")
+			return
+		}
+		writeInternalErr(w, r, http.StatusInternalServerError, "更新书籍失败", err)
 		return
 	}
 	s.store.RecordBizLog("meituan_novel", orgID, orgName, uid, actorName, "更新书籍", b.BookName, "bookId="+b.BookID)
@@ -1181,7 +1296,7 @@ func (s *Server) handlePublishBook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.store.SetBookPublish(bookID, req.Published); err != nil {
-		writeErr(w, http.StatusInternalServerError, "切换上架状态失败")
+		writeInternalErr(w, r, http.StatusInternalServerError, "切换上架状态失败", err)
 		return
 	}
 	title := bookID
@@ -1220,7 +1335,7 @@ func (s *Server) handleAuditBook(w http.ResponseWriter, r *http.Request) {
 	}
 	existing, _ := s.store.GetBook(bookID)
 	if err := s.store.AuditBook(bookID, req.Status); err != nil {
-		writeErr(w, http.StatusInternalServerError, "审核书籍失败")
+		writeInternalErr(w, r, http.StatusInternalServerError, "审核书籍失败", err)
 		return
 	}
 	title := bookID
@@ -1244,7 +1359,7 @@ func (s *Server) handleDeleteBook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.DeleteBook(bookID); err != nil {
-		writeErr(w, http.StatusInternalServerError, "删除书籍失败")
+		writeInternalErr(w, r, http.StatusInternalServerError, "删除书籍失败", err)
 		return
 	}
 	title := bookID
@@ -1266,7 +1381,7 @@ func (s *Server) handleListVolumes(w http.ResponseWriter, r *http.Request) {
 	}
 	vols, err := s.store.ListVolumes(bookID)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "加载卷列表失败")
+		writeInternalErr(w, r, http.StatusInternalServerError, "加载卷列表失败", err)
 		return
 	}
 	writeOK(w, vols)
@@ -1295,7 +1410,7 @@ func (s *Server) handleSaveVolume(w http.ResponseWriter, r *http.Request) {
 		v.VolumeID = pathVolID
 	}
 	if err := s.store.SaveVolume(v); err != nil {
-		writeErr(w, http.StatusInternalServerError, "保存卷信息失败")
+		writeInternalErr(w, r, http.StatusInternalServerError, "保存卷信息失败", err)
 		return
 	}
 	s.demoteBookOnLowPrivEdit(claims, isSupplier, existing)
@@ -1313,7 +1428,7 @@ func (s *Server) handleDeleteVolume(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.store.DeleteVolume(bookID, volumeID); err != nil {
-		writeErr(w, http.StatusInternalServerError, "删除卷失败")
+		writeInternalErr(w, r, http.StatusInternalServerError, "删除卷失败", err)
 		return
 	}
 	writeOK(w, nil)
@@ -1330,7 +1445,7 @@ func (s *Server) handleListChapters(w http.ResponseWriter, r *http.Request) {
 	}
 	chapters, err := s.store.ListChapters(bookID)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "加载章节列表失败")
+		writeInternalErr(w, r, http.StatusInternalServerError, "加载章节列表失败", err)
 		return
 	}
 	writeOK(w, chapters)
@@ -1369,7 +1484,7 @@ func (s *Server) handleSaveChapter(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.store.SaveChapter(c); err != nil {
-		writeErr(w, http.StatusInternalServerError, "保存章节失败: "+err.Error())
+		writeInternalErr(w, r, http.StatusInternalServerError, "保存章节失败", err)
 		return
 	}
 	s.demoteBookOnLowPrivEdit(claims, isSupplier, existing)
@@ -1416,7 +1531,7 @@ func (s *Server) handleBatchChapters(w http.ResponseWriter, r *http.Request) {
 	}
 	count, err := s.store.BatchImportChapters(bookID, req.VolumeID, req.Chapters)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "批量导入章节失败: "+err.Error())
+		writeInternalErr(w, r, http.StatusInternalServerError, "批量导入章节失败", err)
 		return
 	}
 	s.demoteBookOnLowPrivEdit(claims, isSupplier, existing)
@@ -1438,17 +1553,17 @@ func (s *Server) handleDeleteChapter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.DeleteChapter(bookID, chapterID); err != nil {
-		writeErr(w, http.StatusInternalServerError, "删除章节失败")
+		writeInternalErr(w, r, http.StatusInternalServerError, "删除章节失败", err)
 		return
 	}
 	s.store.RecordBizLog("meituan_novel", existing.OrgID, orgName, uid, actorName, "删除章节", existing.BookName, "bookId="+bookID+", chapterId="+chapterID)
 	writeOK(w, nil)
 }
 
-func (s *Server) handleGetConfig(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.store.GetConfig()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "读取配置失败")
+		writeInternalErr(w, r, http.StatusInternalServerError, "读取配置失败", err)
 		return
 	}
 	writeOK(w, cfg)
@@ -1461,7 +1576,7 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.UpdateConfig(cfg); err != nil {
-		writeErr(w, http.StatusInternalServerError, "更新配置失败")
+		writeInternalErr(w, r, http.StatusInternalServerError, "更新配置失败", err)
 		return
 	}
 	s.store.RecordBizLog("meituan_novel", 1, "平台管理部", 0, s.actorNameForLog(r), "config", "美团小说供稿接口配置", fmt.Sprintf("更新网关 %s://%s（严格验签=%v）", cfg.Protocol, cfg.Host, cfg.StrictSignCheck))
@@ -1478,25 +1593,25 @@ func (s *Server) handleDebugSign(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg, err := s.store.GetConfig()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "读取密钥失败")
+		writeInternalErr(w, r, http.StatusInternalServerError, "读取密钥失败", err)
 		return
 	}
 	steps := sign.Compute(req.Params, cfg.AppSecret, cfg.AppSeverAuthStaticKey)
 	writeOK(w, steps)
 }
 
-func (s *Server) handleListLogs(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleListLogs(w http.ResponseWriter, r *http.Request) {
 	logs, err := s.store.ListPullLogs(100)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "读取日志失败")
+		writeInternalErr(w, r, http.StatusInternalServerError, "读取日志失败", err)
 		return
 	}
 	writeOK(w, logs)
 }
 
-func (s *Server) handleClearLogs(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleClearLogs(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.ClearPullLogs(); err != nil {
-		writeErr(w, http.StatusInternalServerError, "清空日志失败")
+		writeInternalErr(w, r, http.StatusInternalServerError, "清空日志失败", err)
 		return
 	}
 	writeOK(w, nil)

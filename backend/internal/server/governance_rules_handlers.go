@@ -67,7 +67,7 @@ func (s *Server) handleGovernanceRulesOverview(w http.ResponseWriter, r *http.Re
 	}
 	overview, err := s.store.GetGovernanceRulesOverview(projs)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "汇总业务规则与模板失败: "+err.Error())
+		writeInternalErr(w, r, http.StatusInternalServerError, "汇总业务规则与模板失败", err)
 		return
 	}
 	writeOK(w, overview)
@@ -88,7 +88,7 @@ func (s *Server) handleDownloadBizTemplate(w http.ResponseWriter, r *http.Reques
 	}
 	data, fname, err := s.store.BuildBizTemplateWorkbookBytes(bizLine, kind)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeClientOrInternalErr(w, r, http.StatusBadRequest, "生成导入模板失败", err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -137,7 +137,7 @@ func (s *Server) handleInspectBizTemplate(w http.ResponseWriter, r *http.Request
 	}
 	headers, err := quarknorm.InspectTemplateHeaders(raw, kind)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeClientOrInternalErr(w, r, http.StatusBadRequest, "解析模板表头失败", err)
 		return
 	}
 	cols := make([]model.ImportTemplateColumn, 0, len(headers))
@@ -195,7 +195,7 @@ func (s *Server) handlePublishBizTemplate(w http.ResponseWriter, r *http.Request
 		if req.Reset {
 			ver, err := s.store.ResetBizImportTemplate(bizLine, kind, actor.Nickname)
 			if err != nil {
-				writeErr(w, http.StatusBadRequest, err.Error())
+				writeClientOrInternalErr(w, r, http.StatusBadRequest, "重置导入模板失败", err)
 				return
 			}
 			writeOK(w, map[string]int{"version": ver})
@@ -206,7 +206,7 @@ func (s *Server) handlePublishBizTemplate(w http.ResponseWriter, r *http.Request
 
 	ver, err := s.store.PublishBizImportTemplate(bizLine, kind, cols, wbBytes, actor.Nickname)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeClientOrInternalErr(w, r, http.StatusBadRequest, "发布导入模板失败", err)
 		return
 	}
 	if store.IsNonQuarkGovernanceBiz(bizLine) {
@@ -225,7 +225,7 @@ func (s *Server) handleGovernanceDatabankSummary(w http.ResponseWriter, r *http.
 	}
 	sum, err := s.store.GetGovernanceDatabankSummary(projs)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "汇总数据底库失败: "+err.Error())
+		writeInternalErr(w, r, http.StatusInternalServerError, "汇总数据底库失败", err)
 		return
 	}
 	writeOK(w, sum)
@@ -261,7 +261,7 @@ func (s *Server) handleListGovernanceDatabankItems(w http.ResponseWriter, r *htt
 		PageSize:           pageSize,
 	})
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "查询数据底库失败: "+err.Error())
+		writeInternalErr(w, r, http.StatusInternalServerError, "查询数据底库失败", err)
 		return
 	}
 	writeOK(w, map[string]any{
@@ -336,12 +336,12 @@ func (s *Server) handleImportGovernanceDatabank(w http.ResponseWriter, r *http.R
 		}
 		flags, flagErr := quarknorm.InspectXlsxSheet1Flags(rawBytes, idColName)
 		if flagErr != nil {
-			writeErr(w, http.StatusBadRequest, flagErr.Error())
+			writeClientOrInternalErr(w, r, http.StatusBadRequest, "解析历史查重表失败", flagErr)
 			return
 		}
 		batch, bErr := s.store.ImportAccountsWorkbook(1, 0, actor.ID, actor.Nickname, "HISTORY", hdr.Filename, fileHash, sheetRows, flags)
 		if bErr != nil {
-			writeErr(w, http.StatusBadRequest, bErr.Error())
+			writeClientOrInternalErr(w, r, http.StatusBadRequest, "导入夸克历史查重表失败", bErr)
 			return
 		}
 		writeOK(w, batch)
@@ -367,7 +367,7 @@ func (s *Server) handleImportGovernanceDatabank(w http.ResponseWriter, r *http.R
 	}
 	batch, iErr := s.store.ImportBizDatabankRows(bizLine, databankKind, hdr.Filename, rawBytes, actor.ID, actor.Nickname, allSheetRows[0].rows)
 	if iErr != nil {
-		writeErr(w, http.StatusBadRequest, iErr.Error())
+		writeClientOrInternalErr(w, r, http.StatusBadRequest, "导入数据底库失败", iErr)
 		return
 	}
 	writeOK(w, batch)
@@ -411,7 +411,7 @@ func (s *Server) handleGovernanceDedupCheckXlsx(w http.ResponseWriter, r *http.R
 	}
 	outBytes, err := s.store.CheckBizDatabankReadonlyRows(bizLine, allSheets[0].rows)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeClientOrInternalErr(w, r, http.StatusBadRequest, "执行查重比对失败", err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -456,7 +456,7 @@ func (s *Server) handleExportGovernanceDatabankXlsx(w http.ResponseWriter, r *ht
 		Keyword:            strings.TrimSpace(q.Get("keyword")),
 	})
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "导出数据底库失败: "+err.Error())
+		writeInternalErr(w, r, http.StatusInternalServerError, "导出数据底库失败", err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -481,7 +481,7 @@ func (s *Server) handleDeleteGovernanceDatabankItem(w http.ResponseWriter, r *ht
 		return
 	}
 	if err := s.store.DeleteBizDatabankItem(bizLine, id); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeClientOrInternalErr(w, r, http.StatusBadRequest, "删除底库记录失败", err)
 		return
 	}
 	s.store.RecordBizLog(bizLine, 0, "", actor.ID, actor.Nickname, "删除底库记录", fmt.Sprintf("#%d", id), "清理数据底库条目并释放排重键")
