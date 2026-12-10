@@ -3235,6 +3235,7 @@ func (s *Server) handleJdExportSelectedZip(w http.ResponseWriter, r *http.Reques
 		maxTotalBytes = 1 << 30
 	}
 	var totalExportedBytes int64
+	limitReached := false
 	streamBroken := false
 
 	for _, it := range targets {
@@ -3303,7 +3304,8 @@ func (s *Server) handleJdExportSelectedZip(w http.ResponseWriter, r *http.Reques
 				failedFiles = append(failedFiles, fmt.Sprintf("%s (%s): %s", entryName, rawURL, err.Error()))
 				return true
 			}
-			if totalExportedBytes >= maxTotalBytes || totalExportedBytes+st.Size() > maxTotalBytes {
+			if limitReached || totalExportedBytes >= maxTotalBytes || totalExportedBytes+st.Size() > maxTotalBytes {
+				limitReached = true
 				failedFiles = append(failedFiles, fmt.Sprintf("%s (%s): 超出单次导出总大小上限", entryName, rawURL))
 				return true
 			}
@@ -3361,7 +3363,8 @@ func (s *Server) handleJdExportSelectedZip(w http.ResponseWriter, r *http.Reques
 				return
 			}
 			if isHTTPURL(trimmedURL) {
-				if totalExportedBytes >= maxTotalBytes {
+				if limitReached || totalExportedBytes >= maxTotalBytes {
+					limitReached = true
 					failedFiles = append(failedFiles, fmt.Sprintf("%s (%s): 超出单次导出总大小上限", name, rawURL))
 					return
 				}
@@ -3379,6 +3382,7 @@ func (s *Server) handleJdExportSelectedZip(w http.ResponseWriter, r *http.Reques
 					return
 				}
 				if totalExportedBytes+int64(len(b)) > maxTotalBytes {
+					limitReached = true
 					failedFiles = append(failedFiles, fmt.Sprintf("%s (%s): 超出单次导出总大小上限", name, rawURL))
 					return
 				}
@@ -3448,7 +3452,7 @@ func (s *Server) handleJdExportSelectedZip(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	if !streamBroken {
+	if !streamBroken && r.Context().Err() == nil {
 		if cErr := zw.Close(); cErr != nil {
 			log.Printf("[jd-export-zip] 流式写入打包 ZIP 结束失败: bizType=%s err=%v", bizType, cErr)
 		}
@@ -3601,12 +3605,12 @@ func (s *Server) isTrustedJdMediaRedirectURL(rawURL string) bool {
 
 // validateJdMediaURLField 校验入库的封面或媒体 URL：允许空值、站内单斜杠相对路径或合法 http(s) URL。
 func validateJdMediaURLField(rawURL, fieldLabel string) error {
+	if containsForbiddenURLControlOrBackslash(rawURL) {
+		return fmt.Errorf("%s包含非法字符", fieldLabel)
+	}
 	u := strings.TrimSpace(rawURL)
 	if u == "" {
 		return nil
-	}
-	if containsForbiddenURLControlOrBackslash(u) {
-		return fmt.Errorf("%s包含非法字符", fieldLabel)
 	}
 	if strings.HasPrefix(u, "/") {
 		if strings.HasPrefix(u, "//") {

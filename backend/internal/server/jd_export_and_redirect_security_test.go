@@ -163,6 +163,7 @@ func TestHandleServeJdMediaFileBlocksUntrustedRedirect(t *testing.T) {
 		`{"skuId":"9001005","title":"协议相对路径拦截测试标题","bodyText":"测试正文内容需要包含标点符号，用来通过规则检查。","coverUrl":"//evil.example.com/x.jpg"}`,
 		`{"skuId":"9001006","title":"制表符协议相对绕过拦截标题","bodyText":"测试正文内容需要包含标点符号，用来通过规则检查。","coverUrl":"/\t/evil.example.com/a.jpg"}`,
 		`{"skuId":"9001007","title":"控制字符媒体路径拦截标题","bodyText":"测试正文内容需要包含标点符号，用来通过规则检查。","mediaFiles":[{"name":"1.jpg","url":"/api/jd/files/1/a\u001f.jpg"}]}`,
+		`{"skuId":"9001008","title":"首尾制表符控制字符拦截标题","bodyText":"测试正文内容需要包含标点符号，用来通过规则检查。","coverUrl":"\thttps://img14.360buyimg.com/n0/jfs/ok.jpg"}`,
 	}
 	for idx, payload := range badPostPayloads {
 		req := httptest.NewRequest(http.MethodPost, "/api/jd/graphic/items", strings.NewReader(payload))
@@ -239,7 +240,7 @@ func TestHandleJdExportSelectedZipStreamsAndSkipsNonMedia(t *testing.T) {
 	validVTT := []byte("WEBVTT\n\n00:00:00.000 --> 00:00:02.500\n真实实拍冲锋衣测评字幕\n")
 
 	var mp4Hits atomic.Int32
-	var afterLimitHits atomic.Int32
+	var postLimitHits atomic.Int32
 
 	srv.storageProbeClient = &http.Client{
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -254,39 +255,47 @@ func TestHandleJdExportSelectedZipStreamsAndSkipsNonMedia(t *testing.T) {
 				hdr.Set("Content-Type", "application/octet-stream")
 				return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(bytes.NewReader(validMP4))}, nil
 			case "/subtitles.vtt":
+				postLimitHits.Add(1)
 				hdr := make(http.Header)
 				hdr.Set("Content-Type", "text/vtt; charset=utf-8")
 				return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(bytes.NewReader(validVTT))}, nil
 			case "/fake_html.vtt":
+				postLimitHits.Add(1)
 				hdr := make(http.Header)
 				hdr.Set("Content-Type", "text/html; charset=utf-8")
 				return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(strings.NewReader("<html><body>not vtt</body></html>"))}, nil
 			case "/fake_xss.vtt":
+				postLimitHits.Add(1)
 				hdr := make(http.Header)
 				hdr.Set("Content-Type", "text/vtt; charset=utf-8")
 				return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(strings.NewReader("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n<script>alert(1)</script>\n"))}, nil
 			case "/fake_plain.vtt":
+				postLimitHits.Add(1)
 				hdr := make(http.Header)
 				hdr.Set("Content-Type", "text/plain")
 				return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(strings.NewReader("plain text without header"))}, nil
 			case "/after_limit.jpg":
-				afterLimitHits.Add(1)
+				postLimitHits.Add(1)
 				hdr := make(http.Header)
 				hdr.Set("Content-Type", "image/jpeg")
 				return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(bytes.NewReader(validJPEG))}, nil
 			case "/fake_html.jpg":
+				postLimitHits.Add(1)
 				hdr := make(http.Header)
 				hdr.Set("Content-Type", "text/html; charset=utf-8")
 				return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(strings.NewReader("<html><body>error page</body></html>"))}, nil
 			case "/fake_json.jpg":
+				postLimitHits.Add(1)
 				hdr := make(http.Header)
 				hdr.Set("Content-Type", "application/json")
 				return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(strings.NewReader(`{"code":403,"msg":"denied"}`))}, nil
 			case "/fake_svg.png":
+				postLimitHits.Add(1)
 				hdr := make(http.Header)
 				hdr.Set("Content-Type", "image/svg+xml")
 				return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(strings.NewReader(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`))}, nil
 			case "/spoof_magic.jpg":
+				postLimitHits.Add(1)
 				hdr := make(http.Header)
 				hdr.Set("Content-Type", "image/jpeg")
 				return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(strings.NewReader("<!DOCTYPE html><html>fake jpeg</html>"))}, nil
@@ -412,12 +421,12 @@ func TestHandleJdExportSelectedZipStreamsAndSkipsNonMedia(t *testing.T) {
 		}
 	}
 
-	// 验证单次导出总字节上限保护：达到上限后后续远端 URL 必须短路跳过（HTTP 请求计数为 0）并记入下载失败清单
+	// 验证非整除上限保护：第 1 个打包后余量 10B，第 2 个(24B)超限触发 limitReached 后，第 3 个及全部后续远端 URL HTTP 请求计数严格为 0
 	origLimit := jdZipExportMaxTotalBytes
-	jdZipExportMaxTotalBytes = int64(len(validJPEG))
+	jdZipExportMaxTotalBytes = int64(len(validJPEG) + 10)
 	t.Cleanup(func() { jdZipExportMaxTotalBytes = origLimit })
 	mp4Hits.Store(0)
-	afterLimitHits.Store(0)
+	postLimitHits.Store(0)
 
 	reqLim := httptest.NewRequest(http.MethodGet, "/api/jd/graphic/export-selected.zip?ids="+strconv.FormatInt(itemID, 10), nil)
 	reqLim.Header.Set("Authorization", "Bearer "+tok)
@@ -426,8 +435,11 @@ func TestHandleJdExportSelectedZipStreamsAndSkipsNonMedia(t *testing.T) {
 	if recLim.Code != http.StatusOK {
 		t.Fatalf("超上限降级导出应仍返回 200 ZIP，实际=%d", recLim.Code)
 	}
-	if mp4Hits.Load() != 0 || afterLimitHits.Load() != 0 {
-		t.Fatalf("达到单次导出上限后不得继续拉取后续远端媒体，实际 mp4Hits=%d afterLimitHits=%d", mp4Hits.Load(), afterLimitHits.Load())
+	if mp4Hits.Load() != 1 {
+		t.Fatalf("非整除余量下第 2 个远端媒体应拉取 1 次以触发超限，实际 mp4Hits=%d", mp4Hits.Load())
+	}
+	if postLimitHits.Load() != 0 {
+		t.Fatalf("触发超限后第 3 个及后续远端 URL 不得继续拉取，实际 postLimitHits=%d", postLimitHits.Load())
 	}
 	zrLim, err := zip.NewReader(bytes.NewReader(recLim.Body.Bytes()), int64(recLim.Body.Len()))
 	if err != nil {
@@ -446,20 +458,25 @@ func TestHandleJdExportSelectedZipStreamsAndSkipsNonMedia(t *testing.T) {
 	if _, hasSecond := limEntries["2_valid.mp4"]; hasSecond {
 		t.Fatalf("超出总字节上限的第二个媒体应被跳过")
 	}
-	if !strings.Contains(string(limEntries["下载失败清单.txt"]), "2_valid.mp4") || !strings.Contains(string(limEntries["下载失败清单.txt"]), "10_after_limit.jpg") {
+	if _, hasThird := limEntries["subtitles.vtt"]; hasThird {
+		t.Fatalf("超限短路后的第三个条目不得被打包")
+	}
+	if !strings.Contains(string(limEntries["下载失败清单.txt"]), "2_valid.mp4") ||
+		!strings.Contains(string(limEntries["下载失败清单.txt"]), "subtitles.vtt") ||
+		!strings.Contains(string(limEntries["下载失败清单.txt"]), "10_after_limit.jpg") {
 		t.Fatalf("超上限跳过的媒体应记入 下载失败清单.txt，实际:\n%s", string(limEntries["下载失败清单.txt"]))
 	}
 
 	// 验证客户端写入断连（streamBroken）时立即停止后续远端拉取
 	jdZipExportMaxTotalBytes = origLimit
 	mp4Hits.Store(0)
-	afterLimitHits.Store(0)
+	postLimitHits.Store(0)
 	reqBroken := httptest.NewRequest(http.MethodGet, "/api/jd/graphic/export-selected.zip?ids="+strconv.FormatInt(itemID, 10), nil)
 	reqBroken.Header.Set("Authorization", "Bearer "+tok)
 	brokenWriter := &failingResponseWriter{header: make(http.Header)}
 	h.ServeHTTP(brokenWriter, reqBroken)
-	if mp4Hits.Load() != 0 || afterLimitHits.Load() != 0 {
-		t.Fatalf("客户端断连写失败后应立即中断后续远端拉取，实际 mp4Hits=%d afterLimitHits=%d", mp4Hits.Load(), afterLimitHits.Load())
+	if mp4Hits.Load() != 0 || postLimitHits.Load() != 0 {
+		t.Fatalf("客户端断连写失败后应立即中断后续远端拉取，实际 mp4Hits=%d postLimitHits=%d", mp4Hits.Load(), postLimitHits.Load())
 	}
 }
 
