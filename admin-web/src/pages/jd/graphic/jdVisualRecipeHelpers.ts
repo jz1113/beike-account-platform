@@ -1534,6 +1534,8 @@ export function normalizeInitialVisualKind(initialKind?: string): {
 export interface VisualAssetFilterState {
   kindFilter: string;
   ruleSubKindFilter: string;
+  catL1Filter: string;
+  catL2Filter: string;
   catL3Filter: string;
   bodyZoneFilter: string;
   shotScaleFilter: string;
@@ -1552,15 +1554,31 @@ export interface VisualAssetFilterState {
   carrierTypeFilter: string;
   spaceEnvFilter: string;
   seasonTagFilter: string;
+  aestheticTierFilter: string;
+  categoryDomainFilter?: string;
+  presenceModeFilter?: string;
+  styleClusterFilter?: string;
+  sensorPresetFilter?: string;
+  toneKeyFilter?: string;
+  collarHoodFilter?: string;
+  sceneCategoryFilter?: string;
   assetStatusFilter: 'ALL' | 'active' | 'needs_adjust';
   enabledFilter: 'ALL' | 'true' | 'false';
   usageFilter: 'ALL' | 'unused' | 'used' | 'hot' | 'rejected';
-  sortBy: 'default' | 'reject_desc' | 'usage_desc' | 'usage_asc';
+  sortBy:
+    | 'default'
+    | 'reject_desc'
+    | 'usage_desc'
+    | 'usage_asc'
+    | 'qa_pass_rate_desc'
+    | 'qa_pass_rate_asc';
 }
 
 export const DEFAULT_VISUAL_ASSET_FILTERS: VisualAssetFilterState = {
   kindFilter: 'ALL',
   ruleSubKindFilter: 'ALL',
+  catL1Filter: 'ALL',
+  catL2Filter: 'ALL',
   catL3Filter: 'ALL',
   bodyZoneFilter: 'ALL',
   shotScaleFilter: 'ALL',
@@ -1579,6 +1597,14 @@ export const DEFAULT_VISUAL_ASSET_FILTERS: VisualAssetFilterState = {
   carrierTypeFilter: 'ALL',
   spaceEnvFilter: 'ALL',
   seasonTagFilter: 'ALL',
+  aestheticTierFilter: 'ALL',
+  categoryDomainFilter: 'ALL',
+  presenceModeFilter: 'ALL',
+  styleClusterFilter: 'ALL',
+  sensorPresetFilter: 'ALL',
+  toneKeyFilter: 'ALL',
+  collarHoodFilter: 'ALL',
+  sceneCategoryFilter: 'ALL',
   assetStatusFilter: 'ALL',
   enabledFilter: 'ALL',
   usageFilter: 'ALL',
@@ -1684,7 +1710,7 @@ export function sanitizeVisualAssetFiltersForKind(
   }
 
   let genderFilter = 'ALL';
-  if (kindFilter === 'pose_single') {
+  if (kindFilter === 'pose_single' || kindFilter === 'scene_recipe') {
     genderFilter = POSE_ALLOWED_GENDERS.has(prev.genderFilter)
       ? prev.genderFilter
       : 'ALL';
@@ -1802,19 +1828,77 @@ export function sanitizeVisualAssetFiltersForKind(
   const spaceEnvFilter =
     kindFilter === 'env_sheet' ? prev.spaceEnvFilter || 'ALL' : 'ALL';
   const seasonTagFilter =
-    kindFilter === 'env_sheet' ? prev.seasonTagFilter || 'ALL' : 'ALL';
+    kindFilter === 'env_sheet' || kindFilter === 'scene_recipe'
+      ? prev.seasonTagFilter || 'ALL'
+      : 'ALL';
+  let catL1Filter = 'ALL';
+  let catL2Filter = 'ALL';
+  if (kindFilter === 'pose_single' || kindFilter === 'env_sheet') {
+    const validL1s =
+      kindFilter === 'pose_single'
+        ? stats?.poseCatL1Options || stats?.catL1Options
+        : stats?.envCatL1Options || stats?.catL1Options;
+    const validL2Map =
+      kindFilter === 'pose_single'
+        ? stats?.poseCatL2ByL1 || stats?.catL2ByL1
+        : stats?.envCatL2ByL1 || stats?.catL2ByL1;
+    const candL1 = prev.catL1Filter || 'ALL';
+    if (candL1 !== 'ALL') {
+      catL1Filter =
+        validL1s && validL1s.length > 0 && !validL1s.includes(candL1)
+          ? 'ALL'
+          : candL1;
+    }
+    const candL2 = prev.catL2Filter || 'ALL';
+    if (candL2 !== 'ALL') {
+      const allowedL2s =
+        catL1Filter !== 'ALL'
+          ? validL2Map?.[catL1Filter]
+          : validL2Map
+            ? Array.from(new Set(Object.values(validL2Map).flat()))
+            : undefined;
+      catL2Filter =
+        allowedL2s && allowedL2s.length > 0 && !allowedL2s.includes(candL2)
+          ? 'ALL'
+          : candL2;
+    }
+  }
+
+  const aestheticTierFilter =
+    kindFilter === 'env_sheet' ? prev.aestheticTierFilter || 'ALL' : 'ALL';
+  const categoryDomainFilter =
+    kindFilter === 'scene_recipe' ? prev.categoryDomainFilter || 'ALL' : 'ALL';
+  const presenceModeFilter =
+    kindFilter === 'scene_recipe' ? prev.presenceModeFilter || 'ALL' : 'ALL';
+  const styleClusterFilter =
+    kindFilter === 'scene_recipe' ? prev.styleClusterFilter || 'ALL' : 'ALL';
+  const sensorPresetFilter =
+    kindFilter === 'scene_recipe' ? prev.sensorPresetFilter || 'ALL' : 'ALL';
+  const toneKeyFilter =
+    kindFilter === 'scene_recipe' ? prev.toneKeyFilter || 'ALL' : 'ALL';
+  const collarHoodFilter =
+    kindFilter === 'scene_recipe' ? prev.collarHoodFilter || 'ALL' : 'ALL';
+  const sceneCategoryFilter =
+    kindFilter === 'scene_recipe' ? prev.sceneCategoryFilter || 'ALL' : 'ALL';
+
   const usageFilter =
-    kindFilter === 'pose_single' || kindFilter === 'env_sheet'
+    kindFilter === 'pose_single' ||
+    kindFilter === 'env_sheet' ||
+    kindFilter === 'scene_recipe'
       ? prev.usageFilter || 'ALL'
       : 'ALL';
   const sortBy =
-    kindFilter === 'pose_single' || kindFilter === 'env_sheet'
+    kindFilter === 'pose_single' ||
+    kindFilter === 'env_sheet' ||
+    kindFilter === 'scene_recipe'
       ? prev.sortBy || 'default'
       : 'default';
 
   return {
     kindFilter,
     ruleSubKindFilter,
+    catL1Filter,
+    catL2Filter,
     catL3Filter,
     bodyZoneFilter,
     shotScaleFilter,
@@ -1833,6 +1917,14 @@ export function sanitizeVisualAssetFiltersForKind(
     carrierTypeFilter,
     spaceEnvFilter,
     seasonTagFilter,
+    aestheticTierFilter,
+    categoryDomainFilter,
+    presenceModeFilter,
+    styleClusterFilter,
+    sensorPresetFilter,
+    toneKeyFilter,
+    collarHoodFilter,
+    sceneCategoryFilter,
     assetStatusFilter: prev.assetStatusFilter || 'ALL',
     enabledFilter: prev.enabledFilter || 'ALL',
     usageFilter,

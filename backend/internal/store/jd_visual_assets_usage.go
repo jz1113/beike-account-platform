@@ -22,24 +22,32 @@ type JdVisualAssetUsageSummary struct {
 	AssetLastUsed        map[string]int64
 	SceneGroupCounts     map[string]int
 	SceneGroupRecent7d   map[string]int
-	SceneGroupLastUsed   map[string]int64
-	RecentCooldownGroups []string
-	PairCounts           map[string]int
+	SceneGroupLastUsed    map[string]int64
+	RecentCooldownGroups  []string
+	PairCounts            map[string]int
+	RecipeCounts          map[string]int
+	RecipeRecent7d        map[string]int
+	RecipeLastUsed        map[string]int64
+	RecentCooldownRecipes []string
 }
 
 func newEmptyJdVisualAssetUsageSummary() JdVisualAssetUsageSummary {
 	return JdVisualAssetUsageSummary{
-		AssetCounts:          make(map[string]int),
-		AssetRecent7d:        make(map[string]int),
-		EnvAssetCounts:       make(map[string]int),
-		PoseAssetCounts:      make(map[string]int),
-		PoseAssetRecent7d:    make(map[string]int),
-		AssetLastUsed:        make(map[string]int64),
-		SceneGroupCounts:     make(map[string]int),
-		SceneGroupRecent7d:   make(map[string]int),
-		SceneGroupLastUsed:   make(map[string]int64),
-		RecentCooldownGroups: make([]string, 0),
-		PairCounts:           make(map[string]int),
+		AssetCounts:           make(map[string]int),
+		AssetRecent7d:         make(map[string]int),
+		EnvAssetCounts:        make(map[string]int),
+		PoseAssetCounts:       make(map[string]int),
+		PoseAssetRecent7d:     make(map[string]int),
+		AssetLastUsed:         make(map[string]int64),
+		SceneGroupCounts:      make(map[string]int),
+		SceneGroupRecent7d:    make(map[string]int),
+		SceneGroupLastUsed:    make(map[string]int64),
+		RecentCooldownGroups:  make([]string, 0),
+		PairCounts:            make(map[string]int),
+		RecipeCounts:          make(map[string]int),
+		RecipeRecent7d:        make(map[string]int),
+		RecipeLastUsed:        make(map[string]int64),
+		RecentCooldownRecipes: make([]string, 0),
 	}
 }
 
@@ -156,6 +164,65 @@ func (s *Store) RecordJdVisualAssetUsageForContent(
 		}
 	}()
 	if err = recordJdVisualAssetUsageInTx(tx, contentID, skuPoolID, skuID, slotIndex, sceneGroupID, envUIDs, poseUIDs, usedAt); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	s.jdUsageBackfillMu.Lock()
+	s.jdUsageChecked = true
+	s.jdUsageBackfillMu.Unlock()
+	s.InvalidateJdVisualAssetStatsCache()
+	return nil
+}
+
+// RecordJdSceneRecipeUsageForContent 幂等记录单篇成片使用的摄影剧本 (scene_recipe) 使用事件，支撑全局 LFU 与冷却统计。
+func (s *Store) RecordJdSceneRecipeUsageForContent(
+	contentID int64,
+	skuPoolID int64,
+	skuID string,
+	slotIndex int,
+	recipeUID string,
+	usedAt int64,
+) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	cleanUID := strings.TrimSpace(recipeUID)
+	if cleanUID == "" || cleanUID == "<nil>" {
+		return nil
+	}
+	if !strings.HasPrefix(cleanUID, "recipe:") {
+		cleanUID = "recipe:" + cleanUID
+	}
+	if usedAt <= 0 {
+		usedAt = time.Now().Unix()
+	} else if usedAt > 1_000_000_000_000 {
+		usedAt = usedAt / 1000
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	if contentID > 0 {
+		if _, err = tx.Exec(`DELETE FROM jd_visual_asset_usage_events WHERE content_id = ?`, contentID); err != nil {
+			return err
+		}
+	}
+	const insertSQL = `INSERT INTO jd_visual_asset_usage_events (
+		content_id, sku_pool_id, sku_id, slot_index,
+		asset_uid, asset_kind, scene_group_id, paired_scene_group_id, created_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	if _, err = tx.Exec(
+		insertSQL,
+		contentID, skuPoolID, strings.TrimSpace(skuID), slotIndex,
+		cleanUID, model.JdVisualAssetKindSceneRecipe, "", "", usedAt,
+	); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -398,6 +465,7 @@ func (s *Store) GetJdVisualAssetUsageSummary(cooldownPosts int) (JdVisualAssetUs
 
 	cutoff7d := time.Now().Unix() - 7*86400
 	seenCooldown := make(map[string]struct{})
+	seenCooldownRecipe := make(map[string]struct{})
 	for rows.Next() {
 		var uid, kind, sg, pairedSG string
 		var createdAt int64
@@ -445,6 +513,20 @@ func (s *Store) GetJdVisualAssetUsageSummary(cooldownPosts int) (JdVisualAssetUs
 				summary.PoseAssetCounts[uid]++
 				if createdAt >= cutoff7d {
 					summary.PoseAssetRecent7d[uid]++
+				}
+			} else if kind == model.JdVisualAssetKindSceneRecipe {
+				summary.RecipeCounts[uid]++
+				if createdAt >= cutoff7d {
+					summary.RecipeRecent7d[uid]++
+				}
+				if createdAt > summary.RecipeLastUsed[uid] {
+					summary.RecipeLastUsed[uid] = createdAt
+				}
+				if cooldownPosts > 0 && len(summary.RecentCooldownRecipes) < cooldownPosts {
+					if _, dup := seenCooldownRecipe[uid]; !dup {
+						seenCooldownRecipe[uid] = struct{}{}
+						summary.RecentCooldownRecipes = append(summary.RecentCooldownRecipes, uid)
+					}
 				}
 			}
 			if createdAt > summary.AssetLastUsed[uid] {

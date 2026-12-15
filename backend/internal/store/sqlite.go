@@ -987,6 +987,7 @@ CREATE TABLE IF NOT EXISTS ai_provider_sites (
 	region TEXT NOT NULL DEFAULT 'cn',
 	supported_models_json TEXT NOT NULL DEFAULT '[]',
 	model_mapping_json TEXT NOT NULL DEFAULT '{}',
+	model_prices_json TEXT NOT NULL DEFAULT '{}',
 	allow_any_model INTEGER NOT NULL DEFAULT 1,
 	priority INTEGER NOT NULL DEFAULT 100,
 	enabled INTEGER NOT NULL DEFAULT 1,
@@ -1048,6 +1049,7 @@ CREATE TABLE IF NOT EXISTS ai_tasks (
 	raw_response_json TEXT NOT NULL DEFAULT '{}',
 	error_msg TEXT NOT NULL DEFAULT '',
 	duration_ms INTEGER NOT NULL DEFAULT 0,
+	estimated_cost_rmb REAL NOT NULL DEFAULT 0,
 	poll_count INTEGER NOT NULL DEFAULT 0,
 	last_polled_at INTEGER NOT NULL DEFAULT 0,
 	created_by TEXT NOT NULL DEFAULT '',
@@ -1285,6 +1287,8 @@ CREATE INDEX IF NOT EXISTS idx_cloud_gpu_logs_job ON cloud_gpu_logs(job_id, id D
 	s.addColumnIfMissing("ai_provider_sites", "project_keys TEXT NOT NULL DEFAULT '[]'")
 	s.addColumnIfMissing("ai_provider_sites", "group_name TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("ai_provider_sites", "lock_models INTEGER NOT NULL DEFAULT 0")
+	s.addColumnIfMissing("ai_provider_sites", "model_prices_json TEXT NOT NULL DEFAULT '{}'")
+	s.addColumnIfMissing("ai_tasks", "estimated_cost_rmb REAL NOT NULL DEFAULT 0")
 
 	// 百万级夸克真实业务表高性能复合索引
 	_, _ = s.db.Exec(`

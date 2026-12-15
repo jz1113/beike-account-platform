@@ -24,6 +24,9 @@ type skuInFlightRecipeEntry struct {
 	SpaceType        string
 	LightingTag      string
 	PersonaID        string
+	RecipeUID        string
+	StyleCluster     string
+	SensorPreset     string
 	EnvUIDs          []string
 	PoseUIDs         []string
 	PoseFamilies     []string
@@ -127,9 +130,15 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 	globalPoseCounts := make(map[string]int)
 	globalPoseRecent7d := make(map[string]int)
 	globalPairCounts := make(map[string]int)
+	globalRecipeCounts := make(map[string]int)
+	recentCooldownRecipes := make([]string, 0)
 	usedPersonasMap := make(map[string]struct{})
 	usedPosesMap := make(map[string]struct{})
+	usedRecipesMap := make(map[string]struct{})
+	usedStylesMap := make(map[string]struct{})
+	usedSensorsMap := make(map[string]struct{})
 	inFlightPosesMap := make(map[string]struct{})
+	inFlightRecipesMap := make(map[string]struct{})
 	familyCounts := make(map[string]int)
 	persistedGlobalSlotTs := make(map[string]int64)
 	persistedSkuSlotTs := make(map[string]int64)
@@ -171,6 +180,10 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 			for pk, v := range usageSum.PairCounts {
 				globalPairCounts[pk] = v
 			}
+			for ruid, v := range usageSum.RecipeCounts {
+				globalRecipeCounts[ruid] = v
+			}
+			recentCooldownRecipes = append(recentCooldownRecipes, usageSum.RecentCooldownRecipes...)
 		}
 
 		// 1. 统计全库跨 SKU 场景组、空间地貌与动作线稿全局使用频次（账本已命中时仅补充 spaceCounts 与已落盘槽位时间戳）
@@ -303,6 +316,21 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 							}
 						}
 					}
+					if ruid := strings.TrimSpace(fmt.Sprintf("%v", sel["recipe_uid"])); ruid != "" && ruid != "<nil>" {
+						usedRecipesMap[ruid] = struct{}{}
+					}
+					if sc := strings.ToLower(strings.TrimSpace(fmt.Sprintf("%v", sel["style_cluster"]))); sc != "" && sc != "<nil>" {
+						usedStylesMap[sc] = struct{}{}
+					}
+					if sp := strings.ToLower(strings.TrimSpace(fmt.Sprintf("%v", sel["sensor_preset"]))); sp != "" && sp != "<nil>" {
+						usedSensorsMap[sp] = struct{}{}
+					}
+				}
+				if puid := strings.TrimSpace(fmt.Sprintf("%v", rm["persona_uid"])); puid != "" && puid != "<nil>" {
+					usedPersonasMap[puid] = struct{}{}
+				}
+				if ruid := strings.TrimSpace(fmt.Sprintf("%v", rm["recipe_uid"])); ruid != "" && ruid != "<nil>" {
+					usedRecipesMap[ruid] = struct{}{}
 				}
 				if rawShots, ok := rm["shots_plan"].([]any); ok {
 					for _, rs := range rawShots {
@@ -375,6 +403,11 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 					globalPairCounts[pk]++
 				}
 			}
+			if entry.RecipeUID != "" {
+				globalRecipeCounts[entry.RecipeUID]++
+				inFlightRecipesMap[entry.RecipeUID] = struct{}{}
+				recentCooldownRecipes = append([]string{entry.RecipeUID}, recentCooldownRecipes...)
+			}
 		}
 		skuAlreadyPersisted := false
 		if pTs, ok := persistedSkuSlotTs[k]; ok && entry.ReservedAtMillis > 0 && pTs >= entry.ReservedAtMillis {
@@ -382,6 +415,15 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 		}
 		if sku.ID <= 0 || !strings.HasPrefix(k, prefix) || skuAlreadyPersisted {
 			continue
+		}
+		if entry.RecipeUID != "" {
+			usedRecipesMap[entry.RecipeUID] = struct{}{}
+		}
+		if entry.StyleCluster != "" {
+			usedStylesMap[entry.StyleCluster] = struct{}{}
+		}
+		if entry.SensorPreset != "" {
+			usedSensorsMap[entry.SensorPreset] = struct{}{}
 		}
 		if entry.SceneGroupID != "" {
 			usedGroupsMap[entry.SceneGroupID] = struct{}{}
@@ -428,6 +470,26 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 		inFlightPoses = append(inFlightPoses, k)
 	}
 	sort.Strings(inFlightPoses)
+	usedRecipes := make([]string, 0, len(usedRecipesMap))
+	for k := range usedRecipesMap {
+		usedRecipes = append(usedRecipes, k)
+	}
+	sort.Strings(usedRecipes)
+	inFlightRecipes := make([]string, 0, len(inFlightRecipesMap))
+	for k := range inFlightRecipesMap {
+		inFlightRecipes = append(inFlightRecipes, k)
+	}
+	sort.Strings(inFlightRecipes)
+	usedStyles := make([]string, 0, len(usedStylesMap))
+	for k := range usedStylesMap {
+		usedStyles = append(usedStyles, k)
+	}
+	sort.Strings(usedStyles)
+	usedSensors := make([]string, 0, len(usedSensorsMap))
+	for k := range usedSensorsMap {
+		usedSensors = append(usedSensors, k)
+	}
+	sort.Strings(usedSensors)
 
 	return map[string]any{
 		"used_scene_group_ids":         groups,
@@ -445,6 +507,12 @@ func (s *Server) collectSkuRecipeHistoryWithStatus(sku model.JdSkuPoolItem, curr
 		"used_pose_uids":               poses,
 		"in_flight_pose_uids":          inFlightPoses,
 		"used_pose_family_counts":      familyCounts,
+		"used_recipe_uids":             usedRecipes,
+		"in_flight_recipe_uids":        inFlightRecipes,
+		"used_style_clusters":          usedStyles,
+		"used_sensor_presets":          usedSensors,
+		"global_recipe_counts":         globalRecipeCounts,
+		"recent_cooldown_recipes":      recentCooldownRecipes,
 	}, slotHasExistingPost
 }
 
@@ -453,6 +521,22 @@ func reserveSkuRecipeSlotFromRaw(skuID int64, slotIndex int, out *rawPromptOrche
 		return
 	}
 	reserveSkuRecipeSlot(skuID, slotIndex, out.Persona, out.ShotsPlan)
+	if skuID > 0 && slotIndex > 0 && strings.TrimSpace(out.RecipeUID) != "" {
+		key := fmt.Sprintf("%d:%d", skuID, slotIndex)
+		skuRecipeLedgerMu.Lock()
+		entry := skuInFlightSlotRecipes[key]
+		entry.RecipeUID = strings.TrimSpace(out.RecipeUID)
+		entry.StyleCluster = strings.ToLower(strings.TrimSpace(out.StyleCluster))
+		entry.SensorPreset = strings.ToLower(strings.TrimSpace(out.SensorPreset))
+		if entry.ReservedAtMillis == 0 {
+			entry.ReservedAtMillis = time.Now().UnixMilli()
+		}
+		if entry.ExpiresAt.IsZero() {
+			entry.ExpiresAt = time.Now().Add(15 * time.Minute)
+		}
+		skuInFlightSlotRecipes[key] = entry
+		skuRecipeLedgerMu.Unlock()
+	}
 }
 
 func releaseSkuRecipeSlot(skuID int64, slotIndex int) {
@@ -534,6 +618,66 @@ func (s *Server) orchestrateJdPostWithSkill(
 ) jdOrchestratorResult {
 	return s.orchestrateJdPostWithSkillOpts(ctx, sku, mv, mvRaw, mvRef, slotIndex, useVisualAssets, promptSkillID, mode, envMode, previewOnly, false)
 }
+
+type jdExcludedRecipeUIDsCtxKey struct{}
+
+func withJdExcludedRecipeUIDs(ctx context.Context, uids []string) context.Context {
+	if len(uids) == 0 {
+		return ctx
+	}
+	copied := append([]string(nil), uids...)
+	return context.WithValue(ctx, jdExcludedRecipeUIDsCtxKey{}, copied)
+}
+
+func jdExcludedRecipeUIDsFromContext(ctx context.Context) []string {
+	if ctx == nil {
+		return nil
+	}
+	if v, ok := ctx.Value(jdExcludedRecipeUIDsCtxKey{}).([]string); ok && len(v) > 0 {
+		return v
+	}
+	return nil
+}
+
+type jdPreferredRecipeUIDCtxKey struct{}
+
+func withJdPreferredRecipeUID(ctx context.Context, uid string) context.Context {
+	trimmed := strings.TrimSpace(uid)
+	if trimmed == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, jdPreferredRecipeUIDCtxKey{}, trimmed)
+}
+
+func jdPreferredRecipeUIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if v, ok := ctx.Value(jdPreferredRecipeUIDCtxKey{}).(string); ok {
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
+
+func withJdSlotStrategyOverride(ctx context.Context, strategy string) context.Context {
+	s := strings.TrimSpace(strategy)
+	if s == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, jdSlotStrategyCtxKey{}, s)
+}
+
+func jdSlotStrategyOverrideFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if v, ok := ctx.Value(jdSlotStrategyCtxKey{}).(string); ok {
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
+
+type jdSlotStrategyCtxKey struct{}
 
 // orchestrateJdPostWithSkillOpts 支持在多视图 Visual Summary 已就绪时跳过冗余 Stage-2 VLM 调用以节省一次 API 往返。
 func (s *Server) orchestrateJdPostWithSkillOpts(
@@ -685,6 +829,15 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 	}
 	composeOutDir := filepath.Join(s.store.JdVisualAssetsDir(), composeParentDir, composeSubDir)
 
+	resolvedGraphicCfg := s.resolveJdGraphicAiConfig()
+	effectiveSnapPath := snapPath
+	gModeLow := strings.ToLower(strings.TrimSpace(resolvedGraphicCfg.GraphicPipelineMode))
+	if (gModeLow == "" || gModeLow == "hybrid_scene_grid" || gModeLow == "hybrid_single" || gModeLow == "recipe_grid") && snap != nil && len(snap.SceneRecipes) > 0 {
+		litePath := s.store.JdSceneRecipesSnapshotPath()
+		if stInfo, sErr := os.Stat(litePath); sErr == nil && !stInfo.IsDir() && stInfo.Size() > 20 {
+			effectiveSnapPath = litePath
+		}
+	}
 	payload := map[string]any{
 		"sku_id":            sku.SkuID,
 		"sku_name":          sku.SkuName,
@@ -700,10 +853,21 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 		"slot_index":        slotIndex,
 		"mode":              runMode,
 		"env_mode":          effEnvMode,
+		"pipeline_mode":     resolvedGraphicCfg.GraphicPipelineMode,
 		"use_visual_assets": useVisualAssets,
-		"assets_index_path": snapPath,
+		"assets_index_path": effectiveSnapPath,
 		"compose_out_dir":   composeOutDir,
 		"extra_skill_rules": extraRules,
+	}
+	if excl := jdExcludedRecipeUIDsFromContext(ctx); len(excl) > 0 {
+		payload["excluded_recipe_uids"] = excl
+		payload["regen_nonce"] = int(time.Now().UnixNano()%997) + len(excl)*13 + 1
+	}
+	if prefUID := jdPreferredRecipeUIDFromContext(ctx); prefUID != "" {
+		payload["preferred_recipe_uid"] = prefUID
+	}
+	if stratOverride := jdSlotStrategyOverrideFromContext(ctx); stratOverride != "" {
+		payload["slot_strategy"] = stratOverride
 	}
 	var skuHistory map[string]any
 	var slotHasExistingPost bool
@@ -777,6 +941,9 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 			EnvMode:           firstNonEmptySkillText(strings.TrimSpace(out.EnvMode), effEnvMode),
 			BodyZone:          firstNonEmptySkillText(strings.TrimSpace(out.BodyZone), bodyZone),
 			TargetAgeGroup:    strings.TrimSpace(out.TargetAgeGroup),
+			SlotStrategy:      strings.TrimSpace(out.SlotStrategy),
+			SlotStrategyLabel: strings.TrimSpace(out.SlotStrategyLabel),
+			SlotStrategyDesc:  strings.TrimSpace(out.SlotStrategyDesc),
 			UsedOrchestrator:  true,
 			Skipped:           true,
 			SkipReason:        firstNonEmptySkillText(strings.TrimSpace(out.SkipReason), "当前视觉资产库暂无匹配场景或资产，已跳过生图"),
@@ -789,6 +956,194 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 			ShotsPlan:         []JdOrchestratorShotPlan{},
 			SelectedAssets:    map[string]any{},
 			SnapshotUpdatedAt: snapUpdatedAt,
+		}
+	}
+
+	fusionLow := strings.ToLower(strings.TrimSpace(out.FusionMode))
+	isHybridFusion := fusionLow == "hybrid-grid-3ref" || fusionLow == "hybrid-grid-2ref" || fusionLow == "hybrid-single-3ref" || fusionLow == "hybrid-single-2ref"
+	if isHybridFusion && strings.TrimSpace(out.GridPrompt) != "" {
+		// 实拍空镜四宫格 + 16:9 人物资产池主力路径（按需校验本地空镜/人物文件，缺失时优先回拉远端 URL 或平滑降级至 recipe-grid-1ref）
+		resolveRefPathOrURL := func(localP, remoteU string) string {
+			lp := strings.TrimSpace(localP)
+			if lp != "" {
+				if stInfo, sErr := os.Stat(lp); sErr == nil && !stInfo.IsDir() && stInfo.Size() > 512 {
+					return lp
+				}
+			}
+			ru := strings.TrimSpace(remoteU)
+			if strings.HasPrefix(ru, "/api/jd/graphic/visual-assets/files/") && s.store != nil {
+				rel := strings.TrimPrefix(ru, "/api/jd/graphic/visual-assets/files/")
+				cand := filepath.Clean(filepath.Join(s.store.JdVisualAssetsDir(), filepath.FromSlash(rel)))
+				if stInfo, sErr := os.Stat(cand); sErr == nil && !stInfo.IsDir() && stInfo.Size() > 512 {
+					return cand
+				}
+			}
+			if isHTTPURL(ru) {
+				return ru
+			}
+			return ""
+		}
+
+		emptyGridRef := resolveRefPathOrURL(out.SelectedEmptyGridPath, out.SelectedEmptyGridURL)
+		personaMap := out.SelectedPersona
+		if len(personaMap) == 0 {
+			personaMap = out.Persona
+		}
+		personaUID := strings.TrimSpace(jsonStringField(personaMap, "asset_uid"))
+		personaLocalP := strings.TrimSpace(jsonStringField(personaMap, "file_path"))
+		personaRemoteU := strings.TrimSpace(jsonStringField(personaMap, "file_url"))
+		personaRef := resolveRefPathOrURL(personaLocalP, personaRemoteU)
+
+		needPersona := fusionLow == "hybrid-grid-3ref" || fusionLow == "hybrid-single-3ref"
+		canRunHybrid := mvRef != "" && emptyGridRef != "" && (!needPersona || personaRef != "")
+		if canRunHybrid {
+			refs := make([]string, 0, 3)
+			refs = append(refs, mvRef, emptyGridRef)
+			if needPersona {
+				refs = append(refs, personaRef)
+			}
+			var sid int64
+			var sname string
+			if promptSkill != nil {
+				sid = promptSkill.ID
+				sname = promptSkill.Name
+			}
+			gridPromptClean := sanitizeJdSafetyPromptTerms(out.GridPrompt)
+			repairPrompts := make([]string, 0, len(out.SingleRepairPrompts))
+			for _, sp := range out.SingleRepairPrompts {
+				repairPrompts = append(repairPrompts, sanitizeJdSafetyPromptTerms(sp))
+			}
+			singlePromptMap := make(map[string]string, len(repairPrompts))
+			for i, sp := range repairPrompts {
+				singlePromptMap[strconv.Itoa(i+1)] = sp
+			}
+			selAssets := out.SelectedAssets
+			if selAssets == nil {
+				selAssets = map[string]any{}
+			}
+			selAssets["recipe_uid"] = out.RecipeUID
+			selAssets["recipe_id"] = out.RecipeID
+			selAssets["recipe_title"] = out.RecipeTitle
+			selAssets["style_cluster"] = out.StyleCluster
+			selAssets["sensor_preset"] = out.SensorPreset
+			selAssets["empty_grid_url"] = out.SelectedEmptyGridURL
+			selAssets["empty_panel_urls"] = out.SelectedEmptyPanelURLs
+			selAssets["persona_uid"] = personaUID
+			if len(personaMap) > 0 {
+				selAssets["persona_card"] = personaMap
+			}
+			effMode := "grid"
+			if fusionLow == "hybrid-single-3ref" || fusionLow == "hybrid-single-2ref" {
+				effMode = "single"
+			}
+			return jdOrchestratorResult{
+				Input: jdMultimodalFourGridInput{
+					Refs:        refs,
+					Prompt:      gridPromptClean,
+					RouteMode:   fusionLow,
+					PrimaryHex:  primaryHex,
+					ColorBucket: colorBucket,
+				},
+				Version:             firstNonEmptySkillText(strings.TrimSpace(out.Version), "9.0.0"),
+				Mode:                effMode,
+				EnvMode:             "hybrid_scene_grid",
+				BodyZone:            firstNonEmptySkillText(strings.TrimSpace(out.BodyZone), bodyZone),
+				TargetAgeGroup:      strings.TrimSpace(out.TargetAgeGroup),
+				PersonaImagePath:    personaRef,
+				UsedOrchestrator:    true,
+				ProductVisualFacts:  readyFactsSummary,
+				SkillID:             sid,
+				SkillName:           sname,
+				ProductMode:         firstNonEmptySkillText(strings.TrimSpace(out.ProductMode), "wearable"),
+				SampledColor:        map[string]any{"hex": primaryHex, "bucket": colorBucket},
+				SelectedAssets:      selAssets,
+				RecommendedLora:     out.RecommendedLora,
+				MultiviewMeta:       mvMeta,
+				SinglePrompts:       singlePromptMap,
+				SingleRepairPrompts: repairPrompts,
+				ShotsPlan:           out.ShotsPlan,
+				EnvSheetPath:        emptyGridRef,
+				RefsCount:           len(refs),
+				SnapshotUpdatedAt:   snapUpdatedAt,
+				RecipeUID:           strings.TrimSpace(out.RecipeUID),
+				RecipeID:            strings.TrimSpace(out.RecipeID),
+				RecipeTitle:         strings.TrimSpace(out.RecipeTitle),
+				StyleCluster:        strings.TrimSpace(out.StyleCluster),
+				SensorPreset:        strings.TrimSpace(out.SensorPreset),
+				ToneKey:             strings.TrimSpace(out.ToneKey),
+				ColorDNA:            out.ColorDNA,
+				EmptyGridPath:       emptyGridRef,
+				EmptyGridURL:        strings.TrimSpace(out.SelectedEmptyGridURL),
+				EmptyPanelPaths:     out.SelectedEmptyPanelPaths,
+				EmptyPanelURLs:      out.SelectedEmptyPanelURLs,
+				PersonaUID:          personaUID,
+				SelectedPersona:     personaMap,
+			}
+		}
+		// 空镜或人物本地/远端文件不可用时优雅降级为纯文本 1Ref，绝不阻断出图
+		log.Printf("[jd-orchestrator] hybrid 资产文件暂不可用 (empty=%q persona=%q needPersona=%v)，自动降级 recipe-grid-1ref", emptyGridRef, personaRef, needPersona)
+		out.FusionMode = "recipe-grid-1ref"
+	}
+
+	if strings.EqualFold(strings.TrimSpace(out.FusionMode), "recipe-grid-1ref") && strings.TrimSpace(out.GridPrompt) != "" {
+		// 反商业化自然语言摄影剧本直出路径：0 原图，严格仅传 1 张商品多视图，跳过 Stage-2 VLM 与线稿重排
+		refs := make([]string, 0, 1)
+		if mvRef != "" {
+			refs = append(refs, mvRef)
+		}
+		var sid int64
+		var sname string
+		if promptSkill != nil {
+			sid = promptSkill.ID
+			sname = promptSkill.Name
+		}
+		gridPromptClean := sanitizeJdSafetyPromptTerms(out.GridPrompt)
+		selAssets := out.SelectedAssets
+		if selAssets == nil {
+			selAssets = map[string]any{}
+		}
+		selAssets["recipe_uid"] = out.RecipeUID
+		selAssets["recipe_id"] = out.RecipeID
+		selAssets["recipe_title"] = out.RecipeTitle
+		selAssets["style_cluster"] = out.StyleCluster
+		selAssets["sensor_preset"] = out.SensorPreset
+		if len(out.MicroVariantApplied) > 0 {
+			selAssets["micro_variant_applied"] = out.MicroVariantApplied
+		}
+		return jdOrchestratorResult{
+			Input: jdMultimodalFourGridInput{
+				Refs:        refs,
+				Prompt:      gridPromptClean,
+				RouteMode:   "recipe-grid-1ref",
+				PrimaryHex:  primaryHex,
+				ColorBucket: colorBucket,
+			},
+			Version:             firstNonEmptySkillText(strings.TrimSpace(out.Version), "8.0.0"),
+			Mode:                "grid",
+			EnvMode:             "recipe_grid",
+			BodyZone:            firstNonEmptySkillText(strings.TrimSpace(out.BodyZone), bodyZone),
+			TargetAgeGroup:      strings.TrimSpace(out.TargetAgeGroup),
+			UsedOrchestrator:    true,
+			ProductVisualFacts:  readyFactsSummary,
+			SkillID:             sid,
+			SkillName:           sname,
+			ProductMode:         firstNonEmptySkillText(strings.TrimSpace(out.ProductMode), "wearable"),
+			SampledColor:        map[string]any{"hex": primaryHex, "bucket": colorBucket},
+			SelectedAssets:      selAssets,
+			RecommendedLora:     out.RecommendedLora,
+			MultiviewMeta:       mvMeta,
+			SinglePrompts:       map[string]string{},
+			ShotsPlan:           out.ShotsPlan,
+			RefsCount:           len(refs),
+			SnapshotUpdatedAt:   snapUpdatedAt,
+			RecipeUID:           strings.TrimSpace(out.RecipeUID),
+			RecipeID:            strings.TrimSpace(out.RecipeID),
+			RecipeTitle:         strings.TrimSpace(out.RecipeTitle),
+			StyleCluster:        strings.TrimSpace(out.StyleCluster),
+			SensorPreset:        strings.TrimSpace(out.SensorPreset),
+			ToneKey:             strings.TrimSpace(out.ToneKey),
+			ColorDNA:            out.ColorDNA,
+			MicroVariantApplied: out.MicroVariantApplied,
 		}
 	}
 
@@ -904,40 +1259,49 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 			if sp.PosePath == "" && strings.TrimSpace(sp.PoseUID) != "" && idx < len(out.PosePaths) {
 				sp.PosePath = out.PosePaths[idx]
 			}
-			if sp.EnvUID == "" {
-				sp.EnvUID, _ = enrichedSel["env_uid"].(string)
-			}
-			if e, ok := envByUID[strings.TrimSpace(sp.EnvUID)]; ok {
+			envAllowed := sp.UseEnvRef == nil || *sp.UseEnvRef
+			if !envAllowed {
+				sp.EnvUID = ""
+				sp.EnvPath = ""
+				sp.EnvURL = ""
+				sp.ZoomedEnvPath = ""
+				sp.ZoomedEnvURL = ""
+			} else {
+				if sp.EnvUID == "" {
+					sp.EnvUID, _ = enrichedSel["env_uid"].(string)
+				}
+				if e, ok := envByUID[strings.TrimSpace(sp.EnvUID)]; ok {
+					if sp.EnvPath == "" {
+						sp.EnvPath = e.FilePath
+					}
+					if sp.EnvURL == "" {
+						sp.EnvURL = e.FileURL
+					}
+					if strings.TrimSpace(sp.EnvTitle) == "" {
+						sp.EnvTitle = cleanJdEnvTitle(e.Title)
+					}
+					if sp.SceneGroupID == "" {
+						sp.SceneGroupID = e.SceneGroupID
+					}
+					if sp.ViewIndex <= 0 {
+						sp.ViewIndex = e.ViewIndex
+					}
+					if sp.LightingTag == "" {
+						sp.LightingTag = e.LightingTag
+					}
+					if sp.EnvVariant == "" {
+						sp.EnvVariant = e.EnvVariant
+					}
+				}
+				if strings.TrimSpace(sp.EnvTitle) != "" {
+					sp.EnvTitle = cleanJdEnvTitle(sp.EnvTitle)
+				}
 				if sp.EnvPath == "" {
-					sp.EnvPath = e.FilePath
+					sp.EnvPath = strings.TrimSpace(out.EnvSheetPath)
 				}
 				if sp.EnvURL == "" {
-					sp.EnvURL = e.FileURL
+					sp.EnvURL, _ = enrichedSel["env_url"].(string)
 				}
-				if strings.TrimSpace(sp.EnvTitle) == "" {
-					sp.EnvTitle = cleanJdEnvTitle(e.Title)
-				}
-				if sp.SceneGroupID == "" {
-					sp.SceneGroupID = e.SceneGroupID
-				}
-				if sp.ViewIndex <= 0 {
-					sp.ViewIndex = e.ViewIndex
-				}
-				if sp.LightingTag == "" {
-					sp.LightingTag = e.LightingTag
-				}
-				if sp.EnvVariant == "" {
-					sp.EnvVariant = e.EnvVariant
-				}
-			}
-			if strings.TrimSpace(sp.EnvTitle) != "" {
-				sp.EnvTitle = cleanJdEnvTitle(sp.EnvTitle)
-			}
-			if sp.EnvPath == "" {
-				sp.EnvPath = strings.TrimSpace(out.EnvSheetPath)
-			}
-			if sp.EnvURL == "" {
-				sp.EnvURL, _ = enrichedSel["env_url"].(string)
 			}
 			if len(sp.CameraRule) == 0 && len(camPayload) > 0 {
 				sp.CameraRule = camPayload
@@ -1017,17 +1381,26 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 
 	hasPerShotPose := false
 	hasPerShotEnv := false
+	anyEnvAllowed := false
 	for idx := range shotsPlan {
-		if strings.TrimSpace(shotsPlan[idx].PosePath) != "" {
+		poseAllowed := shotsPlan[idx].UsePoseRef == nil || *shotsPlan[idx].UsePoseRef
+		if poseAllowed && strings.TrimSpace(shotsPlan[idx].PosePath) != "" {
 			hasPerShotPose = true
 		}
-		if strings.TrimSpace(shotsPlan[idx].EnvPath) != "" {
-			hasPerShotEnv = true
+		envAllowed := shotsPlan[idx].UseEnvRef == nil || *shotsPlan[idx].UseEnvRef
+		if envAllowed {
+			anyEnvAllowed = true
+			if strings.TrimSpace(shotsPlan[idx].EnvPath) != "" {
+				hasPerShotEnv = true
+			}
 		}
 	}
+	if len(shotsPlan) == 0 {
+		anyEnvAllowed = strings.TrimSpace(out.SlotStrategy) != "model_freeform"
+	}
 	usedPose := useVisualAssets && (len(out.PosePaths) >= 4 || hasPerShotPose)
-	usedEnv := useVisualAssets && (strings.TrimSpace(out.EnvSheetPath) != "" || hasPerShotEnv)
-	hasPersonaRef := useVisualAssets && personaImgPath != "" && out.ProductMode != "object"
+	usedEnv := useVisualAssets && anyEnvAllowed && (strings.TrimSpace(out.EnvSheetPath) != "" || hasPerShotEnv)
+	hasPersonaRef := useVisualAssets && personaImgPath != "" && out.ProductMode != "object" && strings.TrimSpace(out.SlotStrategy) != "faceless_detail_showcase"
 
 	if len(shotsPlan) > 0 {
 		envGroupViews, envList := buildSelectedEnvViewsFromShots(shotsPlan, envByUID)
@@ -1070,11 +1443,20 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 					}
 				}
 			}
-			shotEnv := strings.TrimSpace(shotsPlan[idx].EnvPath)
-			if useVisualAssets && (shotEnv != "" || strings.TrimSpace(out.EnvSheetPath) != "") {
-				roles = append(roles, "env")
-				originRoles = append(originRoles, "env")
-				anchorRoles = append(anchorRoles, "env")
+			envAllowed := shotsPlan[idx].UseEnvRef == nil || *shotsPlan[idx].UseEnvRef
+			if !envAllowed {
+				shotsPlan[idx].EnvUID = ""
+				shotsPlan[idx].EnvPath = ""
+				shotsPlan[idx].EnvURL = ""
+				shotsPlan[idx].ZoomedEnvPath = ""
+				shotsPlan[idx].ZoomedEnvURL = ""
+			} else {
+				shotEnv := strings.TrimSpace(shotsPlan[idx].EnvPath)
+				if useVisualAssets && (shotEnv != "" || strings.TrimSpace(out.EnvSheetPath) != "") {
+					roles = append(roles, "env")
+					originRoles = append(originRoles, "env")
+					anchorRoles = append(anchorRoles, "env")
+				}
 			}
 			shotsPlan[idx].RefRoles = roles
 			// 统一将残留旧占位符归一化为 @图N 并裁剪越界引用
@@ -1321,16 +1703,16 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 		populateJdShotComposedPreviewURLs(shotsPlan, s.store.JdVisualAssetsDir())
 	}
 
-	noEnvAssets := len(envByUID) == 0 && len(out.CandidateEnvs) == 0 && strings.TrimSpace(out.EnvSheetPath) == ""
+	noEnvAssets := (!usedEnv) || (len(envByUID) == 0 && len(out.CandidateEnvs) == 0 && strings.TrimSpace(out.EnvSheetPath) == "")
 	if bypassStage2VLM {
 		prodFacts = readyFactsSummary
 		envFacts = cachedEnvFacts
 	} else if (runMode == "single" || runMode == "grid") && useVisualAssets && len(shotsPlan) > 0 && skuFactsReady && (cachedEnvFacts != "" || noEnvAssets) {
-		// 商品外观摘要与空镜真值已就绪（或视觉资产库暂无空镜）时，直接本地确定性重排免调 Stage-2 VLM
+		// 商品外观摘要与空镜真值已就绪（或视觉资产库暂无空镜/槽位策略无需空镜参考）时，直接本地确定性重排免调 Stage-2 VLM
+		multimodalUsed = true
 		if noEnvAssets {
 			promptGenModel = "cached-multiview-facts"
 		} else {
-			multimodalUsed = true
 			promptGenModel = "cached-stage2-facts"
 		}
 		prodFacts = readyFactsSummary
@@ -1396,16 +1778,24 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 	out.GridPrompt = sanitizeJdSafetyPromptTerms(legacyPictureTagRe.ReplaceAllString(out.GridPrompt, "@图$1"))
 
 	activePoseCount := 0
+	activeEnvCount := 0
 	for _, sp := range shotsPlan {
 		poseAllowed := sp.UsePoseRef == nil || *sp.UsePoseRef
 		if useVisualAssets && poseAllowed && strings.TrimSpace(sp.PosePath) != "" {
 			activePoseCount++
+		}
+		envAllowed := sp.UseEnvRef == nil || *sp.UseEnvRef
+		if useVisualAssets && envAllowed && strings.TrimSpace(sp.EnvPath) != "" {
+			activeEnvCount++
 		}
 	}
 	if activePoseCount == 0 && useVisualAssets && len(shotsPlan) == 0 && len(out.PosePaths) > 0 {
 		activePoseCount = len(out.PosePaths)
 	}
 	usedPose = useVisualAssets && activePoseCount > 0
+	if len(shotsPlan) > 0 {
+		usedEnv = useVisualAssets && activeEnvCount > 0
+	}
 
 	refs := make([]string, 0, 9)
 	if mvRef != "" {
@@ -1631,6 +2021,9 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 		PosePaths:          out.PosePaths,
 		EnvSheetPath:       out.EnvSheetPath,
 		PosePlanMode:       strings.TrimSpace(out.PosePlanMode),
+		SlotStrategy:       strings.TrimSpace(out.SlotStrategy),
+		SlotStrategyLabel:  strings.TrimSpace(out.SlotStrategyLabel),
+		SlotStrategyDesc:   strings.TrimSpace(out.SlotStrategyDesc),
 		PoseCount:          len(out.PosePaths),
 		RefsCount:          refsCount,
 		SnapshotUpdatedAt:  snapUpdatedAt,
@@ -1687,8 +2080,12 @@ func (s *Server) buildJdSkuPostPreviewPayloadWithStatus(ctx context.Context, sku
 		}
 	}
 
+	previewOrchCtx := withJdSlotStrategyOverride(ctx, req.SlotStrategy)
+	if prefUID := strings.TrimSpace(req.PreferredRecipeUID); prefUID != "" {
+		previewOrchCtx = withJdPreferredRecipeUID(previewOrchCtx, prefUID)
+	}
 	res := s.orchestrateJdPostWithSkill(
-		ctx,
+		previewOrchCtx,
 		sku,
 		mv,
 		mvRaw,
@@ -1734,6 +2131,12 @@ func (s *Server) buildJdSkuPostPreviewPayloadWithStatus(ctx context.Context, sku
 		"fusion_mode":          res.Input.RouteMode,
 		"pose_plan_mode":       res.PosePlanMode,
 		"posePlanMode":         res.PosePlanMode,
+		"slot_strategy":        res.SlotStrategy,
+		"slotStrategy":         res.SlotStrategy,
+		"slot_strategy_label":  res.SlotStrategyLabel,
+		"slotStrategyLabel":    res.SlotStrategyLabel,
+		"slot_strategy_desc":   res.SlotStrategyDesc,
+		"slotStrategyDesc":     res.SlotStrategyDesc,
 		"usedOrchestrator":     res.UsedOrchestrator,
 		"used_orchestrator":    res.UsedOrchestrator,
 		"skipped":              res.Skipped,

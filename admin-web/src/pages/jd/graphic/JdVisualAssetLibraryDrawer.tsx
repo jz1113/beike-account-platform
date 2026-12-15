@@ -1,10 +1,15 @@
-import { PictureOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  PictureOutlined,
+  SearchOutlined,
+  UserAddOutlined,
+} from '@ant-design/icons';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useAccess } from '@umijs/max';
 import {
   App,
   Button,
   Card,
+  Col,
   Drawer,
   Empty,
   Flex,
@@ -30,6 +35,7 @@ import type {
   JdVisualAssetItem,
   JdVisualAssetStats,
 } from '@/services/manage/types';
+import { JdPersonaGenerateModal } from './JdPersonaGenerateModal';
 import { JdPersonaMultiviewModal } from './JdPersonaMultiviewModal';
 import {
   JdEnvSceneGroupCard,
@@ -37,9 +43,11 @@ import {
 } from './JdVisualAssetCards';
 import {
   JdEnvGroupDetailModal,
+  JdSceneRecipeDetailModal,
   JdVisualAssetEditTagModal,
 } from './JdVisualAssetModals';
 import {
+  AESTHETIC_TIER_OPTIONS,
   CLEAN_POSE_GENDER_OPTIONS,
   COLOR_MODE_OPTIONS,
   type EditTagModalState,
@@ -47,7 +55,16 @@ import {
   type PersonaModalData,
   POSE_CATEGORY_OPTIONS,
   parseViewIndexNumber,
+  RECIPE_COLLAR_HOOD_OPTIONS,
+  RECIPE_DOMAIN_OPTIONS,
+  RECIPE_PRESENCE_MODE_OPTIONS,
+  RECIPE_SCENE_CATEGORY_PRESETS,
+  RECIPE_SEASON_OPTIONS,
+  RECIPE_SENSOR_PRESET_OPTIONS,
+  RECIPE_TONE_KEY_LABEL_MAP,
+  RECIPE_TONE_KEY_OPTIONS,
   SCENE_CARRIER_OPTIONS,
+  SCENE_USAGE_OPTIONS,
   SEASON_TAG_OPTIONS,
   SPACE_ENV_OPTIONS,
   UNIFIED_STATUS_OPTIONS,
@@ -111,7 +128,7 @@ export const JdVisualAssetLibraryView: React.FC<
       normalizeInitialVisualKind(initialKind);
     return {
       ...DEFAULT_VISUAL_ASSET_FILTERS,
-      kindFilter: initKind === 'ALL' ? 'pose_single' : initKind,
+      kindFilter: initKind === 'ALL' ? 'scene_recipe' : initKind,
       ruleSubKindFilter: initSubKind,
       catL3Filter: 'ALL',
     };
@@ -130,10 +147,16 @@ export const JdVisualAssetLibraryView: React.FC<
   );
   const [personaModalData, setPersonaModalData] =
     useState<PersonaModalData | null>(null);
+  const [activeRecipeItem, setActiveRecipeItem] =
+    useState<JdVisualAssetItem | null>(null);
+  const [personaGenModalOpen, setPersonaGenModalOpen] =
+    useState<boolean>(false);
 
   const {
     kindFilter,
     ruleSubKindFilter,
+    catL1Filter,
+    catL2Filter,
     genderFilter,
     ageGroupFilter,
     backPoseFilter,
@@ -145,6 +168,14 @@ export const JdVisualAssetLibraryView: React.FC<
     carrierTypeFilter,
     spaceEnvFilter,
     seasonTagFilter,
+    aestheticTierFilter,
+    categoryDomainFilter = 'ALL',
+    presenceModeFilter = 'ALL',
+    styleClusterFilter = 'ALL',
+    sensorPresetFilter = 'ALL',
+    toneKeyFilter = 'ALL',
+    collarHoodFilter = 'ALL',
+    sceneCategoryFilter = 'ALL',
     assetStatusFilter,
     enabledFilter,
     usageFilter,
@@ -184,7 +215,7 @@ export const JdVisualAssetLibraryView: React.FC<
     if (!active || !initialKind) return;
     const { kindFilter: nextKindRaw, ruleSubKindFilter: nextRuleSubKind } =
       normalizeInitialVisualKind(initialKind);
-    const nextKind = nextKindRaw === 'ALL' ? 'pose_single' : nextKindRaw;
+    const nextKind = nextKindRaw === 'ALL' ? 'scene_recipe' : nextKindRaw;
     setFilters((prev) =>
       sanitizeVisualAssetFiltersForKind(
         prev,
@@ -208,8 +239,20 @@ export const JdVisualAssetLibraryView: React.FC<
 
     return {
       kind: requestKind,
+      catL1:
+        (kindFilter === 'pose_single' || kindFilter === 'env_sheet') &&
+        catL1Filter !== 'ALL'
+          ? catL1Filter
+          : undefined,
+      catL2:
+        (kindFilter === 'pose_single' || kindFilter === 'env_sheet') &&
+        catL2Filter !== 'ALL'
+          ? catL2Filter
+          : undefined,
       gender:
-        (kindFilter === 'pose_single' || kindFilter === 'persona_card') &&
+        (kindFilter === 'pose_single' ||
+          kindFilter === 'persona_card' ||
+          kindFilter === 'scene_recipe') &&
         genderFilter !== 'ALL'
           ? genderFilter
           : undefined,
@@ -251,18 +294,55 @@ export const JdVisualAssetLibraryView: React.FC<
           ? spaceEnvFilter
           : undefined,
       seasonTag:
-        kindFilter === 'env_sheet' && seasonTagFilter !== 'ALL'
+        (kindFilter === 'env_sheet' || kindFilter === 'scene_recipe') &&
+        seasonTagFilter !== 'ALL'
           ? seasonTagFilter
+          : undefined,
+      aestheticTier:
+        kindFilter === 'env_sheet' && aestheticTierFilter !== 'ALL'
+          ? aestheticTierFilter
+          : undefined,
+      categoryDomain:
+        kindFilter === 'scene_recipe' && categoryDomainFilter !== 'ALL'
+          ? categoryDomainFilter
+          : undefined,
+      presenceMode:
+        kindFilter === 'scene_recipe' && presenceModeFilter !== 'ALL'
+          ? presenceModeFilter
+          : undefined,
+      styleCluster:
+        kindFilter === 'scene_recipe' && styleClusterFilter !== 'ALL'
+          ? styleClusterFilter
+          : undefined,
+      sensorPreset:
+        kindFilter === 'scene_recipe' && sensorPresetFilter !== 'ALL'
+          ? sensorPresetFilter
+          : undefined,
+      toneKey:
+        kindFilter === 'scene_recipe' && toneKeyFilter !== 'ALL'
+          ? toneKeyFilter
+          : undefined,
+      collarHoodRequired:
+        kindFilter === 'scene_recipe' && collarHoodFilter !== 'ALL'
+          ? collarHoodFilter
+          : undefined,
+      sceneCategory:
+        kindFilter === 'scene_recipe' && sceneCategoryFilter !== 'ALL'
+          ? sceneCategoryFilter
           : undefined,
       assetStatus: assetStatusFilter !== 'ALL' ? assetStatusFilter : undefined,
       enabled: enabledFilter !== 'ALL' ? enabledFilter : undefined,
       usageFilter:
-        (kindFilter === 'pose_single' || kindFilter === 'env_sheet') &&
+        (kindFilter === 'pose_single' ||
+          kindFilter === 'env_sheet' ||
+          kindFilter === 'scene_recipe') &&
         usageFilter !== 'ALL'
           ? usageFilter
           : undefined,
       sortBy:
-        (kindFilter === 'pose_single' || kindFilter === 'env_sheet') &&
+        (kindFilter === 'pose_single' ||
+          kindFilter === 'env_sheet' ||
+          kindFilter === 'scene_recipe') &&
         sortBy !== 'default'
           ? sortBy
           : undefined,
@@ -273,6 +353,8 @@ export const JdVisualAssetLibraryView: React.FC<
   }, [
     kindFilter,
     ruleSubKindFilter,
+    catL1Filter,
+    catL2Filter,
     genderFilter,
     ageGroupFilter,
     backPoseFilter,
@@ -284,6 +366,13 @@ export const JdVisualAssetLibraryView: React.FC<
     carrierTypeFilter,
     spaceEnvFilter,
     seasonTagFilter,
+    aestheticTierFilter,
+    categoryDomainFilter,
+    presenceModeFilter,
+    styleClusterFilter,
+    sensorPresetFilter,
+    toneKeyFilter,
+    collarHoodFilter,
     assetStatusFilter,
     enabledFilter,
     usageFilter,
@@ -513,6 +602,12 @@ export const JdVisualAssetLibraryView: React.FC<
     carrierTypeFilter !== 'ALL' ||
     spaceEnvFilter !== 'ALL' ||
     seasonTagFilter !== 'ALL' ||
+    styleClusterFilter !== 'ALL' ||
+    sensorPresetFilter !== 'ALL' ||
+    toneKeyFilter !== 'ALL' ||
+    collarHoodFilter !== 'ALL' ||
+    categoryDomainFilter !== 'ALL' ||
+    presenceModeFilter !== 'ALL' ||
     assetStatusFilter !== 'ALL' ||
     enabledFilter !== 'ALL' ||
     usageFilter !== 'ALL' ||
@@ -533,7 +628,7 @@ export const JdVisualAssetLibraryView: React.FC<
   const resetFilters = () => {
     setFilters((prev) => ({
       ...DEFAULT_VISUAL_ASSET_FILTERS,
-      kindFilter: prev.kindFilter === 'ALL' ? 'pose_single' : prev.kindFilter,
+      kindFilter: prev.kindFilter === 'ALL' ? 'scene_recipe' : prev.kindFilter,
     }));
     setKeywordInput('');
     setAppliedKeyword('');
@@ -541,7 +636,7 @@ export const JdVisualAssetLibraryView: React.FC<
   };
 
   const handleSelectKind = (targetKind: string) => {
-    const nextKind = targetKind === 'ALL' ? 'pose_single' : targetKind;
+    const nextKind = targetKind === 'ALL' ? 'scene_recipe' : targetKind;
     setFilters((prev) =>
       sanitizeVisualAssetFiltersForKind(prev, nextKind, stats),
     );
@@ -682,6 +777,11 @@ export const JdVisualAssetLibraryView: React.FC<
 
   const summaryCards = [
     {
+      key: 'scene_recipe',
+      label: `摄影剧本库${stats.recipeCount ? ` (${stats.recipeCount})` : ''}`,
+      activeCard: kindFilter === 'scene_recipe',
+    },
+    {
       key: 'pose_single',
       label: '动作线稿',
       activeCard: kindFilter === 'pose_single',
@@ -709,68 +809,361 @@ export const JdVisualAssetLibraryView: React.FC<
   ];
 
   const searchPlaceholder =
-    kindFilter === 'pose_single'
-      ? '搜索动作标题 / 编号 / 提示词'
-      : kindFilter === 'env_sheet'
-        ? '搜索空镜标题 / 场景组 / 提示词'
-        : kindFilter === 'color_harmony'
-          ? '搜索色卡名称 / 色值 / 场景描述'
-          : kindFilter === 'persona_card'
-            ? '搜索素人标题 / 年龄 / 骨相 / 肤质 / 微动作'
-            : kindFilter === 'camera_lighting'
-              ? '搜索规则标题 / 机型焦段 / 景深 / 光影'
-              : '搜索中文标题 / 编号 / 提示词';
+    kindFilter === 'scene_recipe'
+      ? '搜索剧本标题 / 编号 / 风格簇 / 分镜描述'
+      : kindFilter === 'pose_single'
+        ? '搜索动作标题 / 类目 / 编号 / 提示词'
+        : kindFilter === 'env_sheet'
+          ? '搜索空镜标题 / 类目 / 场景组 / 提示词'
+          : kindFilter === 'color_harmony'
+            ? '搜索色卡名称 / 色值 / 场景描述'
+            : kindFilter === 'persona_card'
+              ? '搜索素人标题 / 年龄 / 骨相 / 肤质 / 微动作'
+              : kindFilter === 'camera_lighting'
+                ? '搜索规则标题 / 机型焦段 / 景深 / 光影'
+                : '搜索中文标题 / 编号 / 提示词';
+
+  const catL1SelectOptions = useMemo(() => {
+    const rawL1 =
+      kindFilter === 'pose_single'
+        ? stats.poseCatL1Options || stats.catL1Options || []
+        : kindFilter === 'env_sheet'
+          ? stats.envCatL1Options || stats.catL1Options || []
+          : [];
+    return [
+      { label: '全部一级类目', value: 'ALL' },
+      ...rawL1.map((v) => ({ label: v, value: v })),
+    ];
+  }, [
+    kindFilter,
+    stats.catL1Options,
+    stats.envCatL1Options,
+    stats.poseCatL1Options,
+  ]);
+
+  const catL2SelectOptions = useMemo(() => {
+    const l2Map =
+      kindFilter === 'pose_single'
+        ? stats.poseCatL2ByL1 || stats.catL2ByL1 || {}
+        : kindFilter === 'env_sheet'
+          ? stats.envCatL2ByL1 || stats.catL2ByL1 || {}
+          : {};
+    const list =
+      catL1Filter !== 'ALL'
+        ? l2Map[catL1Filter] || []
+        : Array.from(new Set(Object.values(l2Map).flat())).sort();
+    return [
+      { label: '全部二级分类', value: 'ALL' },
+      ...list.map((v) => ({ label: v, value: v })),
+    ];
+  }, [
+    kindFilter,
+    catL1Filter,
+    stats.catL2ByL1,
+    stats.envCatL2ByL1,
+    stats.poseCatL2ByL1,
+  ]);
+
+  const activeFilterCount = useMemo(() => {
+    let n = 0;
+    if (catL1Filter !== 'ALL') n++;
+    if (catL2Filter !== 'ALL') n++;
+    if (genderFilter !== 'ALL') n++;
+    if (ageGroupFilter !== 'ALL') n++;
+    if (backPoseFilter !== 'ALL') n++;
+    if (colorBucketFilter !== 'ALL') n++;
+    if (productModeFilter !== 'ALL') n++;
+    if (poseCategoryFilter !== 'ALL') n++;
+    if (sceneUsageFilter !== 'ALL') n++;
+    if (carrierTypeFilter !== 'ALL') n++;
+    if (spaceEnvFilter !== 'ALL') n++;
+    if (seasonTagFilter !== 'ALL') n++;
+    if (aestheticTierFilter !== 'ALL') n++;
+    if (categoryDomainFilter !== 'ALL') n++;
+    if (presenceModeFilter !== 'ALL') n++;
+    if (styleClusterFilter !== 'ALL') n++;
+    if (sensorPresetFilter !== 'ALL') n++;
+    if (toneKeyFilter !== 'ALL') n++;
+    if (collarHoodFilter !== 'ALL') n++;
+    if (sceneCategoryFilter !== 'ALL') n++;
+    if (unifiedStatusValue !== 'ALL') n++;
+    if (usageFilter !== 'ALL') n++;
+    if (sortBy !== 'default') n++;
+    if (appliedKeyword) n++;
+    return n;
+  }, [
+    catL1Filter,
+    catL2Filter,
+    genderFilter,
+    ageGroupFilter,
+    backPoseFilter,
+    colorBucketFilter,
+    productModeFilter,
+    poseCategoryFilter,
+    sceneUsageFilter,
+    carrierTypeFilter,
+    spaceEnvFilter,
+    seasonTagFilter,
+    aestheticTierFilter,
+    categoryDomainFilter,
+    presenceModeFilter,
+    styleClusterFilter,
+    sensorPresetFilter,
+    toneKeyFilter,
+    collarHoodFilter,
+    sceneCategoryFilter,
+    unifiedStatusValue,
+    usageFilter,
+    sortBy,
+    appliedKeyword,
+  ]);
+
+  const handleResetFilters = () => {
+    setFilters((prev) => ({
+      ...DEFAULT_VISUAL_ASSET_FILTERS,
+      kindFilter: prev.kindFilter,
+      ruleSubKindFilter: prev.ruleSubKindFilter,
+    }));
+    setKeywordInput('');
+    setAppliedKeyword('');
+    setCurrentPage(1);
+  };
+
+  const nonPersonaCardCount = Math.max(
+    0,
+    (stats.cardCount || 0) - (stats.personaCount || 0),
+  );
+  const hasLegacyAssets =
+    (stats.poseCount || 0) + (stats.envCount || 0) + nonPersonaCardCount > 0;
+  const recipeWithPersonCount = stats.recipePresenceCounts?.with_person ?? 0;
+  const recipeNoPersonCount = stats.recipePresenceCounts?.no_person ?? 0;
+  const personaMvCount = stats.personaMultiviewCount ?? stats.personaCount ?? 0;
+  const personaMaleCount = stats.personaGenderCounts?.男 ?? 0;
+  const personaFemaleCount = stats.personaGenderCounts?.女 ?? 0;
+  const avgQaRatePct =
+    stats.recipeAvgQaPassRate && stats.recipeAvgQaPassRate > 0
+      ? `${Math.round(stats.recipeAvgQaPassRate * 100)}%`
+      : '待首轮出图回流';
 
   return (
     <>
       <Flex vertical gap={12}>
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
-            gap: 10,
-          }}
-        >
-          {summaryCards.map((card) => (
-            <Card
-              key={card.key}
-              size="small"
-              variant="outlined"
-              hoverable
-              onClick={() => handleSelectKind(card.key)}
-              style={{
-                borderRadius: 10,
-                borderColor: card.activeCard
-                  ? token.colorPrimary
-                  : token.colorBorderSecondary,
-                background: card.activeCard
-                  ? token.colorPrimaryBg
-                  : token.colorBgContainer,
-              }}
-              styles={{
-                body: {
-                  padding: '11px 14px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  textAlign: 'center',
-                },
-              }}
-            >
-              <Text
-                strong={card.activeCard}
+        {hasLegacyAssets ? (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(6, minmax(0, 1fr))',
+              gap: 10,
+            }}
+          >
+            {summaryCards.map((card) => (
+              <Card
+                key={card.key}
+                size="small"
+                variant="outlined"
+                hoverable
+                onClick={() => handleSelectKind(card.key)}
                 style={{
-                  fontSize: 13.5,
-                  fontWeight: card.activeCard ? 600 : 500,
-                  color: card.activeCard ? token.colorPrimary : token.colorText,
-                  lineHeight: 1.4,
+                  borderRadius: 10,
+                  borderColor: card.activeCard
+                    ? token.colorPrimary
+                    : token.colorBorderSecondary,
+                  background: card.activeCard
+                    ? token.colorPrimaryBg
+                    : token.colorBgContainer,
+                }}
+                styles={{
+                  body: {
+                    padding: '11px 14px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    textAlign: 'center',
+                  },
                 }}
               >
-                {card.label}
-              </Text>
-            </Card>
-          ))}
-        </div>
+                <Text
+                  strong={card.activeCard}
+                  style={{
+                    fontSize: 13.5,
+                    fontWeight: card.activeCard ? 600 : 500,
+                    color: card.activeCard
+                      ? token.colorPrimary
+                      : token.colorText,
+                    lineHeight: 1.4,
+                  }}
+                >
+                  {card.label}
+                </Text>
+              </Card>
+            ))}
+          </div>
+        ) : (
+          <Row gutter={[10, 10]}>
+            <Col xs={24} sm={12} md={6}>
+              <Card
+                size="small"
+                variant="outlined"
+                hoverable
+                onClick={() => handleSelectKind('scene_recipe')}
+                style={{
+                  borderRadius: 10,
+                  height: '100%',
+                  borderColor:
+                    kindFilter === 'scene_recipe'
+                      ? token.colorPrimary
+                      : token.colorBorderSecondary,
+                  background:
+                    kindFilter === 'scene_recipe'
+                      ? token.colorPrimaryBg
+                      : token.colorBgContainer,
+                }}
+                styles={{ body: { padding: '10px 14px' } }}
+              >
+                <Flex justify="space-between" align="center" gap={6}>
+                  <Text strong={kindFilter === 'scene_recipe'} style={{ fontSize: 12.5 }}>
+                    实拍空镜剧本
+                  </Text>
+                  <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
+                    空镜 {stats.recipeWithEmptySceneCount ?? 0} 套
+                  </Tag>
+                </Flex>
+                <Flex align="baseline" gap={8} style={{ marginTop: 4 }}>
+                  <Text strong style={{ fontSize: 22, lineHeight: 1.2 }}>
+                    {stats.recipeCount ?? 0}
+                  </Text>
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    套 · 启用 {stats.recipeActiveCount ?? 0}
+                  </Text>
+                </Flex>
+              </Card>
+            </Col>
+            <Col xs={24} sm={12} md={6}>
+              <Card
+                size="small"
+                variant="outlined"
+                hoverable
+                onClick={() => handleSelectKind('persona_card')}
+                style={{
+                  borderRadius: 10,
+                  height: '100%',
+                  borderColor:
+                    kindFilter === 'persona_card'
+                      ? token.colorPrimary
+                      : token.colorBorderSecondary,
+                  background:
+                    kindFilter === 'persona_card'
+                      ? token.colorPrimaryBg
+                      : token.colorBgContainer,
+                }}
+                styles={{ body: { padding: '10px 14px' } }}
+              >
+                <Flex justify="space-between" align="center" gap={6}>
+                  <Text strong={kindFilter === 'persona_card'} style={{ fontSize: 12.5 }}>
+                    虚拟人物资产池
+                  </Text>
+                  {canAuditAssets && (
+                    <Button
+                      size="small"
+                      type="primary"
+                      ghost
+                      icon={<UserAddOutlined />}
+                      style={{ fontSize: 11, height: 22, paddingInline: 6 }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPersonaGenModalOpen(true);
+                      }}
+                    >
+                      新增人物
+                    </Button>
+                  )}
+                </Flex>
+                <Flex align="baseline" gap={8} style={{ marginTop: 4 }}>
+                  <Text strong style={{ fontSize: 22, lineHeight: 1.2 }}>
+                    {personaMvCount}
+                  </Text>
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    位 16:9 · 男 {personaMaleCount} / 女 {personaFemaleCount}
+                  </Text>
+                </Flex>
+              </Card>
+            </Col>
+            <Col xs={24} sm={12} md={6}>
+              <Card
+                size="small"
+                variant="outlined"
+                style={{ borderRadius: 10, height: '100%' }}
+                styles={{ body: { padding: '10px 14px' } }}
+              >
+                <Text
+                  type="secondary"
+                  style={{ fontSize: 12, display: 'block', marginBottom: 6 }}
+                >
+                  ColorDNA 五档影调分布
+                </Text>
+                <Space size={4} wrap>
+                  {Object.entries(RECIPE_TONE_KEY_LABEL_MAP).map(
+                    ([tk, meta]) => {
+                      const cnt = stats.recipeToneCounts?.[tk] ?? 0;
+                      const activeTone = toneKeyFilter === tk;
+                      return (
+                        <Tag
+                          key={tk}
+                          color={
+                            activeTone
+                              ? meta.color
+                              : cnt > 0
+                                ? meta.color
+                                : 'default'
+                          }
+                          style={{
+                            margin: 0,
+                            fontSize: 11,
+                            cursor: 'pointer',
+                            opacity: cnt > 0 || activeTone ? 1 : 0.65,
+                          }}
+                          onClick={() =>
+                            updateFilter(
+                              'toneKeyFilter',
+                              activeTone ? 'ALL' : tk,
+                            )
+                          }
+                        >
+                          {meta.label} {cnt}
+                        </Tag>
+                      );
+                    },
+                  )}
+                </Space>
+              </Card>
+            </Col>
+            <Col xs={24} sm={12} md={6}>
+              <Card
+                size="small"
+                variant="outlined"
+                style={{ borderRadius: 10, height: '100%' }}
+                styles={{ body: { padding: '10px 14px' } }}
+              >
+                <Flex justify="space-between" align="center" gap={6}>
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    QA 终检飞轮健康度
+                  </Text>
+                  <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
+                    单格补绘兜底
+                  </Tag>
+                </Flex>
+                <Flex align="baseline" gap={8} style={{ marginTop: 4 }}>
+                  <Text strong style={{ fontSize: 18, lineHeight: 1.3 }}>
+                    {avgQaRatePct}
+                  </Text>
+                  <Text type="secondary" style={{ fontSize: 11.5 }}>
+                    有人 {recipeWithPersonCount} / 无人 {recipeNoPersonCount}
+                  </Text>
+                </Flex>
+              </Card>
+            </Col>
+          </Row>
+        )}
 
         <Card
           size="small"
@@ -780,8 +1173,121 @@ export const JdVisualAssetLibraryView: React.FC<
         >
           <Flex justify="space-between" align="center" wrap="wrap" gap={8}>
             <Space wrap size={8}>
+              {kindFilter === 'scene_recipe' && (
+                <>
+                  <Select
+                    style={{ width: 136, height: 34 }}
+                    value={categoryDomainFilter}
+                    onChange={(v) => updateFilter('categoryDomainFilter', v)}
+                    options={RECIPE_DOMAIN_OPTIONS}
+                  />
+                  <Select
+                    style={{ width: 120, height: 34 }}
+                    value={seasonTagFilter}
+                    onChange={(v) => updateFilter('seasonTagFilter', v)}
+                    options={RECIPE_SEASON_OPTIONS}
+                  />
+                  <Select
+                    style={{ width: 132, height: 34 }}
+                    value={sceneCategoryFilter}
+                    onChange={(v) => updateFilter('sceneCategoryFilter', v)}
+                    options={[
+                      { label: '全部场景分类', value: 'ALL' },
+                      ...Array.from(
+                        new Set([
+                          ...(stats.recipeSceneCategories || []),
+                          ...RECIPE_SCENE_CATEGORY_PRESETS,
+                        ]),
+                      ).map((sc) => ({ label: sc, value: sc })),
+                    ]}
+                  />
+                  <Select
+                    style={{ width: 146, height: 34 }}
+                    value={presenceModeFilter}
+                    onChange={(v) => {
+                      setFilters((prev) => ({
+                        ...prev,
+                        presenceModeFilter: v,
+                        genderFilter:
+                          v === 'no_person' ? 'ALL' : prev.genderFilter,
+                      }));
+                      setCurrentPage(1);
+                    }}
+                    options={RECIPE_PRESENCE_MODE_OPTIONS}
+                  />
+                  {presenceModeFilter !== 'no_person' && (
+                    <Select
+                      style={{ width: 120, height: 34 }}
+                      value={genderFilter}
+                      onChange={(v) => updateFilter('genderFilter', v)}
+                      options={[
+                        { label: '全部性别', value: 'ALL' },
+                        { label: '女装/女性', value: 'female' },
+                        { label: '男装/男性', value: 'male' },
+                        { label: '中性通用', value: 'unisex' },
+                      ]}
+                    />
+                  )}
+                  <Select
+                    style={{ width: 152, height: 34 }}
+                    value={sensorPresetFilter}
+                    onChange={(v) => updateFilter('sensorPresetFilter', v)}
+                    options={RECIPE_SENSOR_PRESET_OPTIONS}
+                  />
+                  <Select
+                    style={{ width: 136, height: 34 }}
+                    value={toneKeyFilter}
+                    onChange={(v) => updateFilter('toneKeyFilter', v)}
+                    options={RECIPE_TONE_KEY_OPTIONS}
+                  />
+                  <Select
+                    style={{ width: 132, height: 34 }}
+                    value={collarHoodFilter}
+                    onChange={(v) => updateFilter('collarHoodFilter', v)}
+                    options={RECIPE_COLLAR_HOOD_OPTIONS}
+                  />
+                  {(stats.recipeStyleClusters?.length || 0) > 0 && (
+                    <Select
+                      style={{ width: 136, height: 34 }}
+                      value={styleClusterFilter}
+                      onChange={(v) => updateFilter('styleClusterFilter', v)}
+                      options={[
+                        { label: '全部风格簇', value: 'ALL' },
+                        ...(stats.recipeStyleClusters || []).map((s) => ({
+                          label: s,
+                          value: s,
+                        })),
+                      ]}
+                    />
+                  )}
+                </>
+              )}
+
               {kindFilter === 'pose_single' && (
                 <>
+                  {catL1SelectOptions.length > 1 && (
+                    <Select
+                      style={{ width: 132, height: 34 }}
+                      value={catL1Filter}
+                      onChange={(v) => {
+                        setFilters((prev) => ({
+                          ...prev,
+                          catL1Filter: v,
+                          catL2Filter: 'ALL',
+                        }));
+                        setCurrentPage(1);
+                      }}
+                      options={catL1SelectOptions}
+                    />
+                  )}
+                  {catL2SelectOptions.length > 1 && (
+                    <Select
+                      style={{ width: 132, height: 34 }}
+                      value={catL2Filter}
+                      onChange={(v) => updateFilter('catL2Filter', v)}
+                      options={catL2SelectOptions}
+                    />
+                  )}
                   <Select
                     style={{ width: 146, height: 34 }}
                     value={poseCategoryFilter}
@@ -805,24 +1311,61 @@ export const JdVisualAssetLibraryView: React.FC<
 
               {kindFilter === 'env_sheet' && (
                 <>
+                  {catL1SelectOptions.length > 1 && (
+                    <Select
+                      style={{ width: 132, height: 34 }}
+                      value={catL1Filter}
+                      onChange={(v) => {
+                        setFilters((prev) => ({
+                          ...prev,
+                          catL1Filter: v,
+                          catL2Filter: 'ALL',
+                        }));
+                        setCurrentPage(1);
+                      }}
+                      options={catL1SelectOptions}
+                    />
+                  )}
+                  {catL2SelectOptions.length > 1 && (
+                    <Select
+                      style={{ width: 132, height: 34 }}
+                      value={catL2Filter}
+                      onChange={(v) => updateFilter('catL2Filter', v)}
+                      options={catL2SelectOptions}
+                    />
+                  )}
                   <Select
-                    style={{ width: 126, height: 34 }}
-                    value={carrierTypeFilter}
-                    onChange={(v) => updateFilter('carrierTypeFilter', v)}
-                    options={SCENE_CARRIER_OPTIONS}
+                    style={{ width: 118, height: 34 }}
+                    value={sceneUsageFilter}
+                    onChange={(v) => updateFilter('sceneUsageFilter', v)}
+                    options={SCENE_USAGE_OPTIONS}
                   />
                   <Select
-                    style={{ width: 126, height: 34 }}
+                    style={{ width: 120, height: 34 }}
                     value={spaceEnvFilter}
                     onChange={(v) => updateFilter('spaceEnvFilter', v)}
                     options={SPACE_ENV_OPTIONS}
                   />
                   <Select
-                    style={{ width: 140, height: 34 }}
+                    style={{ width: 124, height: 34 }}
+                    value={carrierTypeFilter}
+                    onChange={(v) => updateFilter('carrierTypeFilter', v)}
+                    options={SCENE_CARRIER_OPTIONS}
+                  />
+                  <Select
+                    style={{ width: 136, height: 34 }}
                     value={seasonTagFilter}
                     onChange={(v) => updateFilter('seasonTagFilter', v)}
                     options={SEASON_TAG_OPTIONS}
                   />
+                  {(stats.aestheticTiers?.length || 0) > 0 && (
+                    <Select
+                      style={{ width: 122, height: 34 }}
+                      value={aestheticTierFilter}
+                      onChange={(v) => updateFilter('aestheticTierFilter', v)}
+                      options={AESTHETIC_TIER_OPTIONS}
+                    />
+                  )}
                 </>
               )}
 
@@ -885,7 +1428,9 @@ export const JdVisualAssetLibraryView: React.FC<
                 onChange={handleUnifiedStatusChange}
                 options={UNIFIED_STATUS_OPTIONS}
               />
-              {(kindFilter === 'pose_single' || kindFilter === 'env_sheet') && (
+              {(kindFilter === 'pose_single' ||
+                kindFilter === 'env_sheet' ||
+                kindFilter === 'scene_recipe') && (
                 <>
                   <Select
                     style={{ width: 142, height: 34 }}
@@ -894,7 +1439,7 @@ export const JdVisualAssetLibraryView: React.FC<
                     options={USAGE_FILTER_OPTIONS}
                   />
                   <Select
-                    style={{ width: 142, height: 34 }}
+                    style={{ width: 150, height: 34 }}
                     value={sortBy}
                     onChange={(v) => updateFilter('sortBy', v)}
                     options={VISUAL_ASSET_SORT_OPTIONS}
@@ -936,6 +1481,11 @@ export const JdVisualAssetLibraryView: React.FC<
                   查询
                 </Button>
               </Space.Compact>
+              {activeFilterCount > 0 && (
+                <Button style={{ height: 34 }} onClick={handleResetFilters}>
+                  重置 ({activeFilterCount})
+                </Button>
+              )}
               {hasFilter && (
                 <Button style={{ height: 34 }} onClick={resetFilters}>
                   重置
@@ -1084,8 +1634,8 @@ export const JdVisualAssetLibraryView: React.FC<
             <Empty
               description={
                 hasFilter
-                  ? '当前筛选条件下暂无匹配的视觉资产'
-                  : '资产库暂无数据，可点击「导入资产」同步目录或上传 .zip 资产包'
+                  ? '当前筛选条件下暂无匹配的摄影剧本'
+                  : '剧本库暂无数据：完成原帖图片筛选后运行反推技能，再点击右上角「导入剧本」从 /Volumes/H/种草摄影剧本库 同步入库（0 原图）'
               }
             />
           </Card>
@@ -1128,6 +1678,7 @@ export const JdVisualAssetLibraryView: React.FC<
                     }
                     onDeleteAsset={(item) => void handleDeleteAsset(item)}
                     onOpenPersonaModal={setPersonaModalData}
+                    onOpenRecipeDetail={setActiveRecipeItem}
                   />
                 ),
               )}
@@ -1195,6 +1746,17 @@ export const JdVisualAssetLibraryView: React.FC<
         setEditTagModal={setEditTagModal}
         onSave={() => void handleSaveEditTags()}
       />
+
+      <JdSceneRecipeDetailModal
+        item={activeRecipeItem}
+        onClose={() => setActiveRecipeItem(null)}
+      />
+
+      <JdPersonaGenerateModal
+        open={personaGenModalOpen}
+        onClose={() => setPersonaGenModalOpen(false)}
+        onSuccess={() => void invalidateAssets()}
+      />
     </>
   );
 };
@@ -1217,10 +1779,8 @@ export const JdVisualAssetLibraryDrawer: React.FC<
         title={
           <Space size={10}>
             <PictureOutlined style={{ color: token.colorPrimary }} />
-            <span>
-              多模态视觉资产库（线稿 · 纯净空镜 · 色卡 · 人设 · 光影）
-            </span>
-            <Tag color="blue" style={{ margin: 0 }}>
+            <span>实拍空镜剧本与虚拟人物资产库（四宫格直出 · 单格 QA 兜底）</span>
+            <Tag color="magenta" style={{ margin: 0 }}>
               共 {totalCount} 项资产
             </Tag>
           </Space>

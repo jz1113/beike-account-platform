@@ -21,7 +21,7 @@ def parse_slot_index(raw: Any) -> int:
     text = str(raw or "").strip()
     if not text:
         return 0
-    match = re.fullmatch(r"#?\s*(\d+)", text)
+    match = re.fullmatch(r"(?:#|图|槽位|slot)?\s*#?\s*(\d+)", text, flags=re.IGNORECASE)
     if not match:
         return 0
     idx = int(match.group(1))
@@ -48,18 +48,32 @@ def clean_reason(raw: Any, max_len: int = 16) -> str:
     return text[:max_len]
 
 
+def _extract_json_object(raw_text: str) -> dict:
+    """从纯 JSON、Markdown 围栏或附带说明的文本中稳健提取首个合法 JSON 对象。"""
+    text = (raw_text or "").strip()
+    decoder = json.JSONDecoder()
+    pos = 0
+    while True:
+        start = text.find("{", pos)
+        if start < 0:
+            raise ValueError("未找到合法 JSON 对象")
+        try:
+            obj, _ = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            pos = start + 1
+            continue
+        if isinstance(obj, dict):
+            return obj
+        pos = start + 1
+
+
 def validate_decision(
     raw_text: str,
     total_slots: int = 0,
     allow_detail_promote: bool = False,
 ) -> dict:
     """校验、去重、补齐槽位并强制执行整图 primary 门禁。"""
-    text = (raw_text or "").strip()
-    start = text.find("{")
-    end = text.rfind("}")
-    if start >= 0 and end > start:
-        text = text[start : end + 1]
-    data = json.loads(text)
+    data = _extract_json_object(raw_text)
     if not isinstance(data, dict):
         raise ValueError("裁决结果必须是 JSON 对象")
     items = data.get("items")
@@ -106,7 +120,9 @@ def validate_decision(
                         "reason": "模型漏判自动剔除",
                     }
                 )
-        normalized.sort(key=lambda it: it["index"])
+    elif not normalized:
+        raise ValueError("items 中未包含任何有效槽位编号")
+    normalized.sort(key=lambda it: it["index"])
 
     keep_items = [it for it in normalized if it["keep"]]
     has_primary = any(it["role"] == "primary" for it in keep_items)
@@ -180,6 +196,40 @@ def run_self_tests() -> None:
     )
     assert len(r6["items"][0]["reason"]) == 16
 
+    # 7. 兼容 "图1" / "槽位2" 编号及无 total_slots 时自动按 index 排序
+    r7 = validate_decision(
+        '{"summary":"测7","items":[{"index":"槽位2","keep":true,"role":"detail","reason":"背面图"},{"index":"图1","keep":true,"role":"primary","reason":"正面主图"}]}',
+    )
+    assert [it["index"] for it in r7["items"]] == [1, 2]
+    assert r7["items"][0]["role"] == "primary" and r7["items"][1]["role"] == "detail"
+
+    # 8. Markdown 围栏 + 尾随带花括号废话仍能稳健提取
+    r8 = validate_decision(
+        '```json\n{"summary":"测8","items":[{"index":1,"keep":true,"role":"primary","reason":"净拍主图"}]}\n```\n注：{无需其他说明}',
+        total_slots=1,
+    )
+    assert r8["keptCount"] == 1 and r8["items"][0]["role"] == "primary"
+
+    # 9. 无 total_slots 且全部槽位非法时必须报错而非静默返回空列表
+    try:
+        validate_decision('{"summary":"测9","items":[{"index":"bad","keep":true}]}')
+        raise AssertionError("应抛出 ValueError")
+    except ValueError:
+        pass
+
+
+def _read_payload_arg(raw_arg: str) -> str:
+    """安全判断参数是文件路径还是内联 JSON/围栏文本，避免超长字符串触发 OSError。"""
+    stripped = raw_arg.lstrip()
+    if stripped and "\n" not in raw_arg and len(raw_arg) < 512 and not stripped.startswith(("{", "`")):
+        try:
+            candidate = Path(raw_arg)
+            if candidate.is_file():
+                return candidate.read_text(encoding="utf-8")
+        except OSError:
+            pass
+    return raw_arg
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -204,7 +254,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--self-test",
         action="store_true",
-        help="运行内置 6 组回归自检并退出",
+        help="运行内置 9 组回归自检并退出",
     )
     return parser
 
@@ -214,16 +264,12 @@ def main() -> None:
     args = parser.parse_args()
     if args.self_test:
         run_self_tests()
-        print(json.dumps({"selfTest": "passed", "cases": 6}, ensure_ascii=False))
+        print(json.dumps({"selfTest": "passed", "cases": 9}, ensure_ascii=False))
         return
 
     raw_arg = " ".join(args.payload).strip()
     if raw_arg:
-        candidate = Path(raw_arg)
-        if not raw_arg.lstrip().startswith("{") and candidate.is_file():
-            payload = candidate.read_text(encoding="utf-8")
-        else:
-            payload = raw_arg
+        payload = _read_payload_arg(raw_arg)
     else:
         payload = sys.stdin.read() if not sys.stdin.isatty() else ""
     if not payload.strip():

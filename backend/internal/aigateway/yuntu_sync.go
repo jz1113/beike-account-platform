@@ -568,7 +568,7 @@ func EnsureOfficialVendorSites(st *store.Store) error {
 				BaseURL:         "https://generativelanguage.googleapis.com",
 				ProtocolMode:    "gemini",
 				Region:          "global",
-				SupportedModels: []string{"gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon", "gemini-nano-banana-3", "gemini-nano-banana-3-2k", "gemini-nano-banana-3-4k", "gemini-nano-banana-2.1", "gemini-nano-banana-2.1-2k", "gemini-nano-banana-2.1-4k", "gemini-3.1-flash-image-preview", "gemini-omni-1.2-flash"},
+				SupportedModels: []string{"gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon", "gemini-nano-banana-3", "gemini-nano-banana-3-2k", "gemini-nano-banana-3-4k", "gemini-nano-banana-3-8k", "gemini-nano-banana-2.1", "gemini-nano-banana-2.1-2k", "gemini-nano-banana-2.1-4k", "gemini-3.1-flash-image-preview", "gemini-omni-1.2-flash"},
 				Priority:        80,
 				Remark:          "Google Gemini 官方直连通道（对话 / Nano Banana / Omni 视频）",
 			},
@@ -824,7 +824,7 @@ func CalibrateProviderSites(st *store.Store) error {
 		"wan3.0-video", "wan3.0-video-prime", "kling-4.0", "minimax-h3-max", "doubao-seedance-2.5", "doubao-seedance-2-0-260128",
 		"doubao-seedance-2-0-fast-260128", "doubao-seedance-2.0-mini", "viduq4-preview",
 		"gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst",
-		"gpt-image-2", "gemini-nano-banana-3", "gemini-nano-banana-3-2k", "gemini-nano-banana-3-4k",
+		"gpt-image-2", "gemini-nano-banana-3", "gemini-nano-banana-3-2k", "gemini-nano-banana-3-4k", "gemini-nano-banana-3-8k",
 		"gemini-nano-banana-2.1", "gemini-nano-banana-2.1-2k", "gemini-nano-banana-2.1-4k",
 		"gemini-3.1-flash-image-preview", "seedream-v5.5", "doubao-seedream-5-0-flash-260915", "speech-2.8-hd",
 	}

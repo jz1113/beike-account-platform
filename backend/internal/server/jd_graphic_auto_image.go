@@ -510,8 +510,8 @@ func (s *Server) pickJdPostImageModelForProject(projectKey, configured string) s
 		return canonical, len(aigateway.MatchSitesForModelWithContext(sites, canonical, aliases, 0, prefs, rctx)) > 0
 	}
 
-	// 若项目已显式配置且就绪，尊重项目配置；否则优先选用高画质且自然融合的 gemini-nano-banana-2.1-4k，再回退 2k 与 defaultJdMultiviewModel
-	if c := strings.TrimSpace(configured); c != "" && c != "seedream-v5.5" {
+	// 若项目已显式配置且就绪，完全尊重项目配置（包含 seedream-v5.5 / gpt-image-2 / gemini-nano-banana-3-4k 等）
+	if c := strings.TrimSpace(configured); c != "" {
 		if canon, ok := isReady(c); ok {
 			return canon
 		}

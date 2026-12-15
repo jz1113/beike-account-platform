@@ -632,4 +632,91 @@ describe('JdSkuVisualRecipeCard 与 JdGraphicSplitView 防死循环回归', () =
     // 1 次在 JdImagePreviewGroup rawUrls + 1 次在第 2 格 JdGridPreviewImage，不会错贴到第 1 格
     expect(p2Matches.length).toBe(2);
   });
+
+  it('recipe-grid-1ref 摄影剧本四宫格模式渲染 4 格分镜蓝图与唯一多视图锚点（0 原图）', () => {
+    const collectText = (node: unknown): string => {
+      if (typeof node === 'string' || typeof node === 'number') {
+        return String(node);
+      }
+      if (!node || typeof node !== 'object') return '';
+      if (Array.isArray(node)) return node.map(collectText).join('');
+      const el = node as { props?: { children?: unknown } };
+      return el.props?.children !== undefined
+        ? collectText(el.props.children)
+        : '';
+    };
+
+    hookRuntime.reset({
+      status: 'OK',
+      productMode: 'wearable',
+      body_zone: 'upper_body',
+      route_mode: 'recipe-grid-1ref',
+      recipe_uid: 'recipe:rcp_outerwear_10',
+      recipe_title: '夜色石墙直闪少年实拍',
+      style_cluster: '夜景闪光街拍',
+      tone_key: 'punchy_flash',
+      sensor_preset: 'cool_ccd',
+      shots_plan: [
+        {
+          shot_index: 1,
+          shot_scale: 'FULL_BODY',
+          shot_label: '街头全身',
+          action_and_hands: '夜晚路灯下自然侧身站立，双手微插兜',
+        },
+        {
+          shot_index: 2,
+          shot_scale: 'CHEST_HALF',
+          shot_label: '胸上近景',
+          action_and_hands: '微偏头看向街侧，展示前胸徽标与拉链质感',
+        },
+        {
+          shot_index: 3,
+          shot_scale: 'THREE_QUARTER',
+          shot_label: '石阶动态',
+          action_and_hands: '单脚轻踩石阶边缘转身前行抓拍',
+        },
+        {
+          shot_index: 4,
+          shot_scale: 'MACRO_DETAIL',
+          shot_label: '细节特写',
+          action_and_hands: '无头胸前面料压线与防风立领特写',
+        },
+      ],
+    });
+
+    hookRuntime.beginRender();
+    const firstTree = invokeCard({
+      skuId: 7788,
+      slotIndex: 1,
+      orchestrateTriggered: true,
+      onOpenAssetLibrary: () => {},
+    });
+    hookRuntime.flushEffects();
+    const hooksCount = hookRuntime.getHookSlotCount();
+
+    const text = collectText(firstTree);
+    expect(text).toContain('剧本四宫格（1参考图）');
+    expect(text).toContain('夜色石墙直闪少年实拍');
+    expect(text).toContain('夜景闪光街拍');
+    expect(text).toContain('影调:夜景直闪');
+    expect(text).toContain('微柔化:cool_ccd');
+    expect(text).toContain('严格仅传 @图1 商品多视图（0原图）');
+    expect(text).toContain('街头全身');
+    expect(text).toContain('胸上近景');
+    expect(text).not.toContain('动作线稿');
+    expect(text).not.toContain('场景空镜');
+
+    // 切换 compactAudit 模式时 Hooks 数量同样保持严格一致
+    hookRuntime.beginRender();
+    const compactTree = invokeCard({
+      skuId: 7788,
+      slotIndex: 1,
+      compactAudit: true,
+      orchestrateTriggered: true,
+      onOpenAssetLibrary: () => {},
+    });
+    hookRuntime.flushEffects();
+    expect(hookRuntime.getHookSlotCount()).toBe(hooksCount);
+    expect(collectText(compactTree)).toContain('剧本四宫格（1参考图）');
+  });
 });

@@ -156,6 +156,7 @@ function PublicAppShell() {
     typeof window !== 'undefined' ? legalDocFromPathname(window.location.pathname) : null,
   );
   const [authDialogOpen, setAuthDialogOpen] = useState(false);
+  const [manageBounceBlocked, setManageBounceBlocked] = useState(false);
   const pendingDraftPromptRef = useRef('');
   const pendingManageRedirectRef = useRef<string | null>(
     typeof window !== 'undefined' ? readSafeManageRedirect(window.location.search, true) : null,
@@ -205,6 +206,7 @@ function PublicAppShell() {
       pendingManageRedirectRef.current = null;
       clearSavedManageRedirect();
       if (!allowManageBounce()) {
+        setManageBounceBlocked(true);
         return false;
       }
       window.location.replace(next);
@@ -212,6 +214,7 @@ function PublicAppShell() {
     }
     if ((yuntuDisabled || user.yuntuEnabled === false) && user.canAccessManage) {
       if (!allowManageBounce()) {
+        setManageBounceBlocked(true);
         return false;
       }
       window.location.replace(`${manageOrigin}${resolveAigcManageEntryPath(user)}`);
@@ -315,11 +318,22 @@ function PublicAppShell() {
     );
   }
 
-  if (!portalRoute && !authSession.ready) {
+  const lacksCreatorAccess = Boolean(
+    authSession.authenticated &&
+      (authSession.yuntuDisabled || authSession.user?.yuntuEnabled === false),
+  );
+  const awaitingManageRedirect = Boolean(
+    !portalRoute &&
+      authSession.authenticated &&
+      authSession.user?.canAccessManage &&
+      (Boolean(pendingManageRedirectRef.current) || lacksCreatorAccess),
+  );
+
+  if ((!portalRoute && !authSession.ready) || (awaitingManageRedirect && !manageBounceBlocked)) {
     return <div className="min-h-screen w-full bg-[#f8fafc] dark:bg-[#121214]" />;
   }
 
-  const shouldShowPortal = portalRoute || !authSession.authenticated;
+  const shouldShowPortal = portalRoute || !authSession.authenticated || lacksCreatorAccess;
 
   return (
     <>

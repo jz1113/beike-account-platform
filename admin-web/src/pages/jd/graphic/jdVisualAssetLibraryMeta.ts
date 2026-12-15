@@ -1,6 +1,6 @@
 import type { JdVisualAssetItem } from '@/services/manage/types';
 
-export const DEFAULT_LOCAL_ASSET_DIR = '/Volumes/H/种草图文资产库';
+export const DEFAULT_LOCAL_ASSET_DIR = '/Volumes/H/种草摄影剧本库';
 
 export const KIND_LABEL_MAP: Record<string, { label: string; color: string }> =
   {
@@ -10,7 +10,163 @@ export const KIND_LABEL_MAP: Record<string, { label: string; color: string }> =
     persona_card: { label: '素人骨相卡', color: 'cyan' },
     camera_card: { label: '机位规则', color: 'gold' },
     lighting_rule: { label: '光影规则', color: 'orange' },
+    scene_recipe: { label: '摄影剧本库', color: 'magenta' },
   };
+
+export const RECIPE_DOMAIN_LABEL_MAP: Record<string, string> = {
+  apparel_outerwear: '外套/羽绒服',
+  apparel_tops: '上装/卫衣',
+  apparel_bottoms: '裤装/裙装',
+  footwear: '鞋靴',
+  bags_accessories: '箱包配饰',
+  electronics_3c: '3C数码',
+  home_living: '家居日用',
+  beauty: '美妆个护',
+};
+
+export const RECIPE_DOMAIN_OPTIONS = [
+  { label: '全部品类域', value: 'ALL' },
+  ...Object.entries(RECIPE_DOMAIN_LABEL_MAP).map(([value, label]) => ({
+    label,
+    value,
+  })),
+];
+
+export const RECIPE_SENSOR_PRESET_LABEL_MAP: Record<
+  string,
+  { label: string; color: string }
+> = {
+  iphone_overcast: { label: 'iPhone 阴天自然', color: 'blue' },
+  sunset_portra: { label: '落日 Portra 微暖', color: 'orange' },
+  clean_fuji: { label: '清透富士感', color: 'cyan' },
+  cool_ccd: { label: '冷调 CCD 微颗粒', color: 'geekblue' },
+};
+
+export const RECIPE_SENSOR_PRESET_OPTIONS = [
+  { label: '全部传感器预设', value: 'ALL' },
+  ...Object.entries(RECIPE_SENSOR_PRESET_LABEL_MAP).map(([value, meta]) => ({
+    label: meta.label,
+    value,
+  })),
+];
+
+export const RECIPE_TONE_KEY_LABEL_MAP: Record<
+  string,
+  { label: string; color: string; swatch: string }
+> = {
+  high_key_bright: { label: '高调通透', color: 'cyan', swatch: '#e0f2fe' },
+  warm_vivid: { label: '暖调实色', color: 'orange', swatch: '#ffedd5' },
+  cool_clean: { label: '清冷空气感', color: 'geekblue', swatch: '#dbeafe' },
+  punchy_flash: { label: '夜景直闪', color: 'purple', swatch: '#f3e8ff' },
+  soft_overcast: { label: '自然柔和', color: 'blue', swatch: '#f1f5f9' },
+};
+
+const RECIPE_TONE_KEY_ALIAS_MAP: Record<string, string> = {
+  warm_earthy: 'warm_vivid',
+  cool_crisp: 'cool_clean',
+  neutral_daily: 'soft_overcast',
+};
+
+export function resolveRecipeToneMeta(rawToneKey?: string): {
+  key: string;
+  label: string;
+  color: string;
+  swatch: string;
+} {
+  const low = (rawToneKey || '').trim().toLowerCase();
+  const canonical = RECIPE_TONE_KEY_ALIAS_MAP[low] || low || 'soft_overcast';
+  const hit = RECIPE_TONE_KEY_LABEL_MAP[canonical];
+  if (hit) {
+    return { key: canonical, ...hit };
+  }
+  return {
+    key: canonical,
+    label: rawToneKey || '自然柔和',
+    color: 'blue',
+    swatch: '#f1f5f9',
+  };
+}
+
+export const RECIPE_SEASON_LABEL_MAP: Record<
+  string,
+  { label: string; color: string }
+> = {
+  winter: { label: '冬季', color: 'geekblue' },
+  spring_autumn: { label: '春秋', color: 'cyan' },
+  summer: { label: '夏季', color: 'gold' },
+  all_season: { label: '四季通用', color: 'default' },
+};
+
+const RECIPE_SEASON_ALIAS_MAP: Record<string, string> = {
+  冬季: 'winter',
+  autumn_winter: 'winter',
+  春秋: 'spring_autumn',
+  夏季: 'summer',
+  spring_summer: 'summer',
+  四季通用: 'all_season',
+};
+
+export function resolveRecipeSeasonMeta(rawSeason?: string): {
+  key: string;
+  label: string;
+  color: string;
+} {
+  const low = (rawSeason || '').trim().toLowerCase();
+  const canonical =
+    RECIPE_SEASON_ALIAS_MAP[low] ||
+    RECIPE_SEASON_ALIAS_MAP[rawSeason || ''] ||
+    low ||
+    'all_season';
+  const hit = RECIPE_SEASON_LABEL_MAP[canonical];
+  if (hit) {
+    return { key: canonical, ...hit };
+  }
+  return { key: canonical, label: rawSeason || '四季通用', color: 'default' };
+}
+
+export const RECIPE_SEASON_OPTIONS = [
+  { label: '全部季节', value: 'ALL' },
+  { label: '冬季', value: 'winter' },
+  { label: '春秋', value: 'spring_autumn' },
+  { label: '夏季', value: 'summer' },
+  { label: '四季通用', value: 'all_season' },
+];
+
+export const RECIPE_SCENE_CATEGORY_PRESETS = [
+  '纯色背景',
+  '街道',
+  '咖啡馆',
+  '停车场',
+  '商场店铺',
+  '水边',
+  '红墙古建',
+  '看台',
+  '公园',
+  '室内家居',
+  '商品平铺',
+  '车内',
+];
+
+export const RECIPE_TONE_KEY_OPTIONS = [
+  { label: '全部原片影调', value: 'ALL' },
+  ...Object.entries(RECIPE_TONE_KEY_LABEL_MAP).map(([value, meta]) => ({
+    label: meta.label,
+    value,
+  })),
+];
+
+export const RECIPE_PRESENCE_MODE_OPTIONS = [
+  { label: '有人/无人全部', value: 'ALL' },
+  { label: '有人（真人出镜）', value: 'with_person' },
+  { label: '无人（纯商品静物）', value: 'no_person' },
+];
+
+export const RECIPE_COLLAR_HOOD_OPTIONS = [
+  { label: '全部领帽要求', value: 'ALL' },
+  { label: '通用无限制', value: 'none' },
+  { label: '需连帽款', value: 'hooded' },
+  { label: '需大毛领', value: 'fur_collar' },
+];
 
 export const SLOT_SHORT_MAP: Record<string, string> = {
   FULL_BODY: '全身穿搭',
@@ -51,7 +207,7 @@ export const POSE_CATEGORY_LABEL_MAP: Record<
   detail_closeup: { label: '细节展示', color: 'magenta' },
   still_layout: { label: '静物平铺', color: 'gold' },
   handheld_closeup: { label: '手部特写', color: 'orange' },
-  floor_layout: { label: '地面构图', color: 'volcano' },
+  floor_layout: { label: '地面落地', color: 'volcano' },
 };
 
 export const POSE_CATEGORY_OPTIONS = [
@@ -63,7 +219,7 @@ export const POSE_CATEGORY_OPTIONS = [
   { label: '细节展示', value: 'detail_closeup' },
   { label: '静物平铺', value: 'still_layout' },
   { label: '手部特写', value: 'handheld_closeup' },
-  { label: '地面构图', value: 'floor_layout' },
+  { label: '地面落地', value: 'floor_layout' },
 ];
 
 export const SCENE_CARRIER_LABEL_MAP: Record<
@@ -99,8 +255,15 @@ export const COLOR_MODE_OPTIONS = [
 
 export const SCENE_USAGE_OPTIONS = [
   { label: '全部用途', value: 'ALL' },
-  { label: '人物实景', value: 'human' },
-  { label: '静物微景', value: 'still' },
+  { label: '适合穿搭', value: 'human' },
+  { label: '静物摆拍', value: 'still' },
+];
+
+export const AESTHETIC_TIER_OPTIONS = [
+  { label: '全部美学级', value: 'ALL' },
+  { label: 'S 级精选', value: 'S' },
+  { label: 'A 级优质', value: 'A' },
+  { label: 'B 级基础', value: 'B' },
 ];
 
 export const SPACE_ENV_OPTIONS = [
@@ -154,13 +317,17 @@ export type VisualAssetSortValue =
   | 'default'
   | 'reject_desc'
   | 'usage_desc'
-  | 'usage_asc';
+  | 'usage_asc'
+  | 'qa_pass_rate_desc'
+  | 'qa_pass_rate_asc';
 
 export const VISUAL_ASSET_SORT_OPTIONS: Array<{
   label: string;
   value: VisualAssetSortValue;
 }> = [
   { label: '默认排序', value: 'default' },
+  { label: 'QA过审率高优先', value: 'qa_pass_rate_desc' },
+  { label: 'QA过审率低优先', value: 'qa_pass_rate_asc' },
   { label: '驳回最多优先', value: 'reject_desc' },
   { label: '使用最多优先', value: 'usage_desc' },
   { label: '使用最少优先', value: 'usage_asc' },

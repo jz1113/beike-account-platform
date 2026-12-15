@@ -1230,13 +1230,8 @@ func (s *Server) SlimAndSyncJdStorage(ctx context.Context, opts SlimAndSyncJdSto
 					newURL = newURL[:len(newURL)-4] + ".jpg"
 				} else if newURL == "" {
 					rel, relErr := filepath.Rel(filepath.Join(vaRoot, kind), newFP)
-					if relErr == nil {
-						segs := strings.Split(filepath.ToSlash(rel), "/")
-						if len(segs) == 1 {
-							newURL = buildVisualAssetFileURL(kind, segs[0])
-						} else if len(segs) == 2 {
-							newURL = buildVisualAssetGroupFileURL(kind, segs[0], segs[1])
-						}
+					if relErr == nil && !strings.HasPrefix(filepath.ToSlash(rel), "..") {
+						newURL = buildVisualAssetRelFileURL(kind, filepath.ToSlash(rel))
 					}
 				}
 			}

@@ -790,6 +790,32 @@ func normalizeProjectAiMediaConfig(cfg model.ProjectAiMediaConfig) model.Project
 		}
 		return id
 	}
+	pipelineMode := strings.ToLower(strings.TrimSpace(cfg.GraphicPipelineMode))
+	if pipelineMode != "hybrid_scene_grid" && pipelineMode != "hybrid_single" && pipelineMode != "recipe_grid" && pipelineMode != "legacy" {
+		pipelineMode = ""
+	}
+	costMode := strings.ToLower(strings.TrimSpace(cfg.CostRoutingMode))
+	if costMode != "primary_failover" && costMode != "cheapest_ready" && costMode != "fixed_model" {
+		costMode = ""
+	}
+	var cleanCands []string
+	for _, m := range cfg.CandidateImageModels {
+		if tm := strings.TrimSpace(m); tm != "" {
+			cleanCands = append(cleanCands, tm)
+		}
+	}
+	qaRetry := cfg.QARetryLimit
+	if qaRetry < 0 {
+		qaRetry = 0
+	} else if qaRetry > 2 {
+		qaRetry = 2
+	}
+	maxPanelRepairs := cfg.MaxPanelRepairsPerPost
+	if maxPanelRepairs < 0 {
+		maxPanelRepairs = 0
+	} else if maxPanelRepairs > 2 {
+		maxPanelRepairs = 2
+	}
 	out := model.ProjectAiMediaConfig{
 		ChatModel:             strings.TrimSpace(cfg.ChatModel),
 		ImageFilterModel:      strings.TrimSpace(cfg.ImageFilterModel),
@@ -815,6 +841,14 @@ func normalizeProjectAiMediaConfig(cfg model.ProjectAiMediaConfig) model.Project
 		MultiviewSiteID:       clampSiteID(cfg.MultiviewSiteID),
 		ImageSiteID:           clampSiteID(cfg.ImageSiteID),
 		VideoSiteID:           clampSiteID(cfg.VideoSiteID),
+		GraphicPipelineMode:   pipelineMode,
+		CostRoutingMode:       costMode,
+		CandidateImageModels:  cleanCands,
+		EnableSensorSoften:      cfg.EnableSensorSoften,
+		EnableClientQA:          cfg.EnableClientQA,
+		QARetryLimit:            qaRetry,
+		EnableSinglePanelRepair: cfg.EnableSinglePanelRepair,
+		MaxPanelRepairsPerPost:  maxPanelRepairs,
 	}
 	if out.ChatModel == "" && out.CopywritingModel != "" {
 		out.ChatModel = out.CopywritingModel
@@ -858,15 +892,23 @@ func (s *Store) ensureDefaultProjectAiCapabilities() {
 			caps:   []string{"multimodal", "image", "skill_agent", "ai_databank"},
 			remark: "图文违禁词预审改写与商品配图生成",
 			cfg: model.ProjectAiMediaConfig{
-				ChatModel:        "glm-5.3-flash",
-				ImageFilterModel: "glm-5.3-flash",
-				CopywritingModel: "glm-5.3-flash",
-				PromptGenModel:   "glm-5.3-flash",
-				MultiviewModel:   "gpt-image-2",
-				ImageModel:       "gemini-nano-banana-2.1-4k",
-				ImageResolution:  "4K",
-				ImageAspectRatio: "3:4",
-				ImageQuality:     "high",
+				ChatModel:            "glm-5.3-flash",
+				ImageFilterModel:     "glm-5.3-flash",
+				CopywritingModel:     "glm-5.3-flash",
+				PromptGenModel:       "glm-5.3-flash",
+				MultiviewModel:       "gpt-image-2",
+				ImageModel:           "gpt-image-2",
+				ImageResolution:      "4K",
+				ImageAspectRatio:     "3:4",
+				ImageQuality:         "high",
+				GraphicPipelineMode:     "hybrid_scene_grid",
+				CostRoutingMode:         "primary_failover",
+				CandidateImageModels:    []string{"gpt-image-2", "seedream-v5.5", "doubao-seedream-5-0-flash-260915"},
+				EnableSensorSoften:      boolPtr(true),
+				EnableClientQA:          boolPtr(true),
+				QARetryLimit:            1,
+				EnableSinglePanelRepair: boolPtr(true),
+				MaxPanelRepairsPerPost:  1,
 			},
 		},
 		"jd_video": {

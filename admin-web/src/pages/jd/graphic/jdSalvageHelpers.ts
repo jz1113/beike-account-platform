@@ -7,7 +7,9 @@ export function isJdImageFilterSalvage(
   sku?: Partial<JdSkuPoolItem> | null,
 ): boolean {
   if (!sku) return false;
-  return (sku.imageFilter?.status || '').trim().toLowerCase() === 'manual_salvage';
+  return (
+    (sku.imageFilter?.status || '').trim().toLowerCase() === 'manual_salvage'
+  );
 }
 
 /**
@@ -47,9 +49,10 @@ export function normalizeJdSalvageSourceFilter(
 /**
  * 按回捞来源子标签过滤商品列表。
  */
-export function filterJdSalvageItemsBySource<
-  T extends Partial<JdSkuPoolItem>,
->(items: T[], source: JdSalvageSourceFilter): T[] {
+export function filterJdSalvageItemsBySource<T extends Partial<JdSkuPoolItem>>(
+  items: T[],
+  source: JdSalvageSourceFilter,
+): T[] {
   if (source === 'multiview_failed') {
     return items.filter((it) => isJdMultiviewFailedSalvage(it));
   }

@@ -577,3 +577,146 @@ func ProbeSite(ctx context.Context, site model.AiProviderSite) (status string, m
 	}
 	return "warn", fmt.Sprintf("站点已连通但 /models 返回 HTTP %d（不影响直接发起生成请求）", resp.StatusCode), nil
 }
+
+// DefaultJdGraphicCandidateImageModels 京东种草四宫格默认三级容灾模型顺序：
+// 主用 gpt-image-2；gpt-image-2 大规模瘫痪时自动切 seedream-v5.5；最终兜底 seedream-v5-flash (doubao-seedream-5-0-flash-260915)。
+var DefaultJdGraphicCandidateImageModels = []string{
+	"gpt-image-2",
+	"seedream-v5.5",
+	"doubao-seedream-5-0-flash-260915",
+}
+
+// EstimateModelSiteUnitPriceRMB 计算指定站点调用指定模型的预估单次人民币成本（优先读取站点显式单价配置）。
+func EstimateModelSiteUnitPriceRMB(site model.AiProviderSite, canonicalModel string) float64 {
+	canon := strings.TrimSpace(canonicalModel)
+	lower := strings.ToLower(canon)
+	if len(site.ModelPrices) > 0 {
+		if p, ok := site.ModelPrices[canon]; ok && p > 0 {
+			return p
+		}
+		for k, v := range site.ModelPrices {
+			if strings.ToLower(strings.TrimSpace(k)) == lower && v > 0 {
+				return v
+			}
+		}
+	}
+	proto := ResolveProtocol(site)
+	switch {
+	case IsSeedream55Model(lower):
+		if strings.Contains(lower, "flash") {
+			if proto == "volc_ark" {
+				return 0.16
+			}
+			return 0.24
+		}
+		if proto == "volc_ark" {
+			return 0.22
+		}
+		return 0.40
+	case lower == "gpt-image-2":
+		return 0.38
+	case lower == "gpt-image-2.5-flare":
+		return 0.48
+	case lower == "gpt-image-2.6-sunburst" || lower == "gpt-image-2.5-sunburst":
+		return 0.65
+	case strings.Contains(lower, "gemini-nano-banana-3-8k"):
+		return 0.78
+	case strings.Contains(lower, "gemini-nano-banana-3-4k"):
+		return 0.42
+	case strings.Contains(lower, "gemini-nano-banana-3"):
+		return 0.32
+	case strings.Contains(lower, "gemini-nano-banana-2"):
+		return 0.28
+	case strings.Contains(lower, "glm-5.3-flash") || strings.Contains(lower, "glm-4"):
+		return 0.004
+	case strings.Contains(lower, "gemini-4-hydrogen"):
+		return 0.015
+	default:
+		return 0.45
+	}
+}
+
+// CostAwareImageRouteOption 记录单条可用模型-站点路由及其预估单价。
+type CostAwareImageRouteOption struct {
+	ModelID       string  `json:"modelId"`
+	SiteID        int64   `json:"siteId"`
+	SiteName      string  `json:"siteName"`
+	Protocol      string  `json:"protocol"`
+	UnitPriceRMB  float64 `json:"unitPriceRmb"`
+	Priority      int     `json:"priority"`
+	CandidateRank int     `json:"candidateRank"`
+}
+
+// SelectCostAwareImageRoute 根据站点启用状态、项目隔离策略与真实单价（越低越优），在候选模型列表中挑选最优出图路由。
+func SelectCostAwareImageRoute(
+	sites []model.AiProviderSite,
+	catalog []model.AiModelCatalogItem,
+	candidateModels []string,
+	rctx RouteMatchContext,
+) (CostAwareImageRouteOption, []CostAwareImageRouteOption, bool) {
+	if len(candidateModels) == 0 {
+		candidateModels = DefaultJdGraphicCandidateImageModels
+	}
+	options := make([]CostAwareImageRouteOption, 0, len(candidateModels))
+	for idx, rawModel := range candidateModels {
+		trimmed := strings.TrimSpace(rawModel)
+		if trimmed == "" {
+			continue
+		}
+		canonical, meta := CanonicalizeModelInput(trimmed, catalog)
+		var aliases []string
+		var modelPrefs []int64
+		if meta != nil {
+			aliases = meta.Aliases
+			modelPrefs = meta.PreferredSiteIDs
+		}
+		matchedSites := MatchSitesForModelWithContext(sites, canonical, aliases, 0, modelPrefs, rctx)
+		if len(matchedSites) == 0 {
+			continue
+		}
+		// 对同一模型遍历全部可用站点，取最便宜且可用站点（同价按优先级与顺序）
+		bestSite := matchedSites[0]
+		bestPrice := EstimateModelSiteUnitPriceRMB(bestSite, canonical)
+		for _, s := range matchedSites[1:] {
+			p := EstimateModelSiteUnitPriceRMB(s, canonical)
+			if p < bestPrice-1e-6 || (p <= bestPrice+1e-6 && s.Priority > bestSite.Priority) {
+				bestSite = s
+				bestPrice = p
+			}
+		}
+		options = append(options, CostAwareImageRouteOption{
+			ModelID:       canonical,
+			SiteID:        bestSite.ID,
+			SiteName:      bestSite.Name,
+			Protocol:      ResolveProtocol(bestSite),
+			UnitPriceRMB:  bestPrice,
+			Priority:      bestSite.Priority,
+			CandidateRank: idx,
+		})
+	}
+	if len(options) == 0 {
+		return CostAwareImageRouteOption{}, nil, false
+	}
+	slices.SortFunc(options, func(a, b CostAwareImageRouteOption) int {
+		if a.UnitPriceRMB < b.UnitPriceRMB-1e-6 {
+			return -1
+		}
+		if a.UnitPriceRMB > b.UnitPriceRMB+1e-6 {
+			return 1
+		}
+		if a.Priority != b.Priority {
+			if a.Priority > b.Priority {
+				return -1
+			}
+			return 1
+		}
+		if a.CandidateRank < b.CandidateRank {
+			return -1
+		}
+		if a.CandidateRank > b.CandidateRank {
+			return 1
+		}
+		return 0
+	})
+	return options[0], options, true
+}

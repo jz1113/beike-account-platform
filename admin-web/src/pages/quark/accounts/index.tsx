@@ -31,6 +31,7 @@ import {
   Drawer,
   Empty,
   Flex,
+  Form,
   type GlobalToken,
   Input,
   Modal,
@@ -241,6 +242,8 @@ const QuarkAccountsPage: React.FC = () => {
   // 客户评级人工修正弹窗（仅贝壳内部可见）
   const [ratingTarget, setRatingTarget] = useState<QuarkAccount | null>(null);
   const [historyTarget, setHistoryTarget] = useState<QuarkAccount | null>(null);
+  const [orgEditTarget, setOrgEditTarget] = useState<QuarkAccount | null>(null);
+  const [orgEditForm] = Form.useForm<{ orgId: number; groupId?: number }>();
 
   // 批次逐行明细分页与终审日志筛选状态
   const [rowsPage, setRowsPage] = useState(1);
@@ -414,6 +417,8 @@ const QuarkAccountsPage: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['quark-hub-review-logs'] }),
       queryClient.invalidateQueries({ queryKey: ['quark-review-queue'] }),
       queryClient.invalidateQueries({ queryKey: ['novel-dashboard-stats'] }),
+      queryClient.invalidateQueries({ queryKey: ['quark-orgs'] }),
+      queryClient.invalidateQueries({ queryKey: ['quark-dashboard-analytics'] }),
     ]);
   };
 
@@ -810,11 +815,16 @@ const QuarkAccountsPage: React.FC = () => {
               ? `分发 ${acc.distributeTime}`
               : `提报 ${dayjs(acc.importedAt || acc.createdAt).format('YYYY-MM-DD')}`}
           </span>
-          {acc.homepage?.startsWith('http') && (
-            <a href={acc.homepage} target="_blank" rel="noreferrer">
-              访问主页
-            </a>
-          )}
+          <Space size={10}>
+            {acc.homepage?.startsWith('http') && (
+              <a href={acc.homepage} target="_blank" rel="noreferrer">
+                访问主页
+              </a>
+            )}
+            {access.canQuarkInternalAudit && (
+              <a onClick={() => setOrgEditTarget(acc)}>修改</a>
+            )}
+          </Space>
         </Flex>
       </Card>
     );
@@ -1265,7 +1275,6 @@ const QuarkAccountsPage: React.FC = () => {
               },
               {
                 title: '达人昵称 / ID',
-                width: 220,
                 render: (_, r) => (
                   <div>
                     <Text strong>{r.nickname}</Text>
@@ -1340,10 +1349,10 @@ const QuarkAccountsPage: React.FC = () => {
               },
               {
                 title: '操作',
-                width: 150,
+                width: 196,
                 fixed: 'right',
                 render: (_, r) => (
-                  <Space size={10}>
+                  <Space size={10} style={{ whiteSpace: 'nowrap' }}>
                     {r.homepage?.startsWith('http') && (
                       <a href={r.homepage} target="_blank" rel="noreferrer">
                         主页
@@ -1359,6 +1368,7 @@ const QuarkAccountsPage: React.FC = () => {
                           </Text>
                         )}
                         <a onClick={() => setHistoryTarget(r)}>记录</a>
+                        <a onClick={() => setOrgEditTarget(r)}>修改</a>
                       </>
                     )}
                   </Space>
@@ -1754,6 +1764,99 @@ const QuarkAccountsPage: React.FC = () => {
           label="本次人工修正原因（必填，写入审计记录）"
           rules={[{ required: true, message: '请填写修正原因' }]}
         />
+      </ModalForm>
+
+      {/* 修改提报账号所属机构弹窗（仅贝壳内部可见） */}
+      <ModalForm<{
+        orgId: number;
+        groupId?: number;
+      }>
+        key={orgEditTarget ? `org-edit-${orgEditTarget.id}` : 'org-edit-closed'}
+        form={orgEditForm}
+        title={
+          orgEditTarget
+            ? `修改所属机构：${orgEditTarget.nickname}`
+            : '修改所属机构'
+        }
+        open={Boolean(orgEditTarget)}
+        onOpenChange={(open) => !open && setOrgEditTarget(null)}
+        width={460}
+        modalProps={{ centered: true, destroyOnHidden: true }}
+        initialValues={
+          orgEditTarget
+            ? {
+                orgId:
+                  orgEditTarget.orgId > 1
+                    ? orgEditTarget.orgId
+                    : supplierOrgs[0]?.id,
+                groupId: orgEditTarget.groupId || 0,
+              }
+            : undefined
+        }
+        onFinish={async (values) => {
+          if (!orgEditTarget) return false;
+          await quarkApi.updateQuarkAccountOrg(orgEditTarget.id, {
+            orgId: values.orgId,
+            groupId: values.groupId || 0,
+          });
+          message.success('账号所属机构已更新');
+          setOrgEditTarget(null);
+          await refreshAll();
+          return true;
+        }}
+      >
+        {orgEditTarget && (
+          <div
+            style={{
+              marginBottom: 16,
+              padding: '10px 12px',
+              borderRadius: 8,
+              background: token.colorFillQuaternary,
+              border: `1px solid ${token.colorBorderSecondary}`,
+              fontSize: 12.5,
+            }}
+          >
+            <Flex justify="space-between" align="center" gap={8}>
+              <Text strong>
+                {orgEditTarget.platform} · {orgEditTarget.nickname}
+              </Text>
+              <Text type="secondary">ID: {orgEditTarget.accountId}</Text>
+            </Flex>
+            <div style={{ marginTop: 4, color: token.colorTextSecondary }}>
+              当前归属：{orgEditTarget.orgName || '未分配'}
+              {orgEditTarget.groupName ? ` / ${orgEditTarget.groupName}` : ''}
+            </div>
+          </div>
+        )}
+        <ProFormSelect
+          name="orgId"
+          label="所属合作机构"
+          rules={[{ required: true, message: '请选择所属合作机构' }]}
+          options={supplierOrgs.map((o) => ({ label: o.name, value: o.id }))}
+          fieldProps={{
+            showSearch: true,
+            optionFilterProp: 'label',
+            onChange: () => {
+              orgEditForm.setFieldValue('groupId', 0);
+            },
+          }}
+        />
+        <ProFormDependency name={['orgId']}>
+          {({ orgId }) => {
+            const orgGroups = groups.filter((g) => g.orgId === orgId);
+            if (orgGroups.length === 0) return null;
+            return (
+              <ProFormSelect
+                name="groupId"
+                label="归属小组（选填）"
+                options={[
+                  { label: '不指定小组', value: 0 },
+                  ...orgGroups.map((g) => ({ label: g.name, value: g.id })),
+                ]}
+              />
+            );
+          }}
+        </ProFormDependency>
       </ModalForm>
 
       {/* 客户评级修正历史弹窗 */}

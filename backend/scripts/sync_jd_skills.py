@@ -20,8 +20,6 @@ SKILLS = [
     "jd-seed-copywriting",
     "jd-graphic-prompt-orchestrator",
     "jd-video-prompt-orchestrator",
-    "jd-seed-asset-distiller",
-    "photographer-composition",
 ]
 
 SKIP_DIR_NAMES = {

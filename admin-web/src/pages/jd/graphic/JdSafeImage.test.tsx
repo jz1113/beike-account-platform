@@ -319,8 +319,7 @@ describe('JdSafeImage (JdThumb & JdGridPreviewImage)', () => {
     ).toEqual([proxyFull, tosUrl, `${proxyFull}&thumb=1`]);
 
     // 2. 第三方直连 CDN：候选链路按 直连原图 -> 服务端代理原图 -> 缩略图 顺序去重
-    const cdnUrl =
-      'https://cdn-tos.volccdn.com/posts/demo-slot/3.jpg';
+    const cdnUrl = 'https://cdn-tos.volccdn.com/posts/demo-slot/3.jpg';
     const cdnProxyFull = buildJdImageUrl(cdnUrl, { forceProxy: true });
     const derivedCdn = deriveJdGridImageUrls(cdnUrl);
     expect(derivedCdn.fullSrc).toBe(cdnUrl);
@@ -340,9 +339,9 @@ describe('JdSafeImage (JdThumb & JdGridPreviewImage)', () => {
     ).toEqual([cdnUrl, cdnProxyFull, derivedCdn.thumbSrc]);
 
     // 本地接口不重复套代理
-    expect(
-      deriveJdGridImageUrls('/api/jd/files/10/3.jpg').proxyFullSrc,
-    ).toBe('');
+    expect(deriveJdGridImageUrls('/api/jd/files/10/3.jpg').proxyFullSrc).toBe(
+      '',
+    );
 
     // 直连已标记失败时，JdPreviewStageImage 首帧直接切换至服务端代理原图
     markJdDirectPreviewFailed(cdnUrl);

@@ -51,12 +51,12 @@ import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FilterTabs } from '@/components/FilterTabs';
 import { jdApi } from '@/services/manage/jd';
-import { toSafeHttpUrl } from '@/utils/safeUrl';
 import type {
   JdCollectJobStatus,
   JdFilterJobStatus,
   JdSkuPoolItem,
 } from '@/services/manage/types';
+import { toSafeHttpUrl } from '@/utils/safeUrl';
 import { partitionCollectedImages } from './JdGraphicSplitView';
 import { JdManualSalvagePoolView } from './JdManualSalvagePoolView';
 import { JdProductionPoolView } from './JdProductionPoolView';
@@ -657,7 +657,7 @@ export const JdSkuPoolWorkspace: React.FC = () => {
                       : '人工回捞池',
                   value: 'salvage_pool',
                 },
-                { label: '视觉资产库', value: 'visual_assets' },
+                { label: '摄影剧本库', value: 'visual_assets' },
               ]}
             />
             {workspaceMode !== 'visual_assets' && summary && (

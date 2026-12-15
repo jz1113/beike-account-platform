@@ -5,7 +5,11 @@ export function saveCreatorSessionSnapshot(payload: AuthSessionPayload): void {
   if (typeof window === 'undefined') return;
   const key = 'beike_agi_session_cache_v1';
   try {
-    const userKey = payload.authenticated ? resolveSessionUserKey(payload.user) : '';
+    const canUseCreator =
+      payload.authenticated &&
+      !payload.yuntuDisabled &&
+      payload.user?.yuntuEnabled !== false;
+    const userKey = canUseCreator ? resolveSessionUserKey(payload.user) : '';
     if (userKey) {
       window.sessionStorage.setItem(key, JSON.stringify({ ts: Date.now(), userKey }));
     } else {

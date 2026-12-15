@@ -4,7 +4,7 @@ description: 对照 SKU 事实锚点核验候选商品图，严格执行文字�
 when_to_use: 当需要对京东图文或京东视频项目的商品候选图执行唯一同色核验、剖面特效与非商品杂图清零、整图主图优选或校验筛图 JSON 结果时自动激活
 builtin_tools: [run_skill_script]
 system_bins: [python3]
-version: 2.3.1
+version: 2.3.2
 ---
 
 # 京东商品池智能筛图技能

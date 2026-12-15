@@ -184,17 +184,19 @@ def load_credential_sources(env_file: Path | None = None) -> list[CredentialSour
         os.environ.get("IMAGE_API_KEY", ""),
     )
 
+    # 2.5 技能根目录 .env（便携分发优先）
+    local_dot_env = SKILL_ROOT / ".env"
+    if local_dot_env.is_file():
+        kv = parse_env_file(local_dot_env)
+        add_candidate("skill:.env", kv.get("GPT_BEST_BASE_URL", ""), kv.get("GPT_BEST_API_KEY", ""))
+        add_candidate("skill:.env", kv.get("IMAGE_API_BASE_URL", ""), kv.get("IMAGE_API_KEY", ""))
+
     # 3. 全局 ai-media.env（gpt-best-image 默认配置）
     ai_media_env = Path.home() / ".gemini" / "config" / "ai-media.env"
     if ai_media_env.is_file():
         kv = parse_env_file(ai_media_env)
         add_candidate("ai-media.env", kv.get("GPT_BEST_BASE_URL", ""), kv.get("GPT_BEST_API_KEY", ""))
-
-    # 4. 备用 platform.env（xigao-xindangan 网关配置）
-    platform_env = Path.home() / ".config" / "xigao-xindangan" / "platform.env"
-    if platform_env.is_file():
-        kv = parse_env_file(platform_env)
-        add_candidate("platform.env", kv.get("IMAGE_API_BASE_URL", ""), kv.get("IMAGE_API_KEY", ""))
+        add_candidate("ai-media.env", kv.get("IMAGE_API_BASE_URL", ""), kv.get("IMAGE_API_KEY", ""))
 
     return candidates
 
@@ -1382,6 +1384,70 @@ def image_path_to_data_uri(path: Path) -> str:
     return f"data:{mime};base64,{b64}"
 
 
+def _parse_strict_bool(raw: Any, default: bool = False) -> bool:
+    """严格解析布尔值，避免 bool('false') == True 误放行。"""
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return raw != 0
+    s = str(raw or "").strip().lower()
+    if s in {"true", "1", "yes", "y", "pass"}:
+        return True
+    if s in {"false", "0", "no", "n", "fail", "", "none", "null"}:
+        return False
+    return default
+
+
+def _extract_first_json_dict(raw_text: str) -> dict[str, Any]:
+    """从文本中稳健提取首个合法 JSON 对象（兼容围栏与尾随带花括号说明）。"""
+    text = (raw_text or "").strip()
+    decoder = json.JSONDecoder()
+    pos = 0
+    while True:
+        start = text.find("{", pos)
+        if start < 0:
+            raise RuntimeError(f"VLM 成图终审未返回有效 JSON: {text[:200]}")
+        try:
+            obj, _ = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            pos = start + 1
+            continue
+        if isinstance(obj, dict):
+            return obj
+        pos = start + 1
+
+
+def _select_audit_ref_paths(ref_paths: list[Path], spec: dict[str, Any], max_refs: int = 4) -> list[Path]:
+    """按 FRONT / BACK / SIDE / ANGLE_45 优先级精选最多 4 张参考图，确保背面实证图不被截断。"""
+    role_rank = {"FRONT": 0, "BACK": 1, "SIDE": 2, "ANGLE_45": 3, "ANGLE45": 3, "DETAIL": 4, "TEXTURE": 5}
+    role_by_path: dict[str, int] = {}
+    for item in spec.get("reference_images") or []:
+        if isinstance(item, dict) and item.get("path"):
+            role = str(item.get("role") or "").strip().upper()
+            try:
+                key = str(Path(str(item["path"])).expanduser().resolve())
+            except OSError:
+                key = str(item["path"])
+            role_by_path[key] = role_rank.get(role, 9)
+
+    valid_paths: list[tuple[int, int, Path]] = []
+    seen: set[str] = set()
+    for idx, rp in enumerate(ref_paths):
+        if not rp.is_file():
+            continue
+        try:
+            rk = str(rp.expanduser().resolve())
+        except OSError:
+            rk = str(rp)
+        if rk in seen:
+            continue
+        seen.add(rk)
+        valid_paths.append((role_by_path.get(rk, 9), idx, rp))
+
+    valid_paths.sort(key=lambda t: (t[0], t[1]))
+    return [t[2] for t in valid_paths[:max_refs]]
+
+
 def run_vlm_qa_audit(
     src: CredentialSource,
     audit_model: str,
@@ -1418,9 +1484,8 @@ def run_vlm_qa_audit(
 
     content_parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
     content_parts.append({"type": "image_url", "image_url": {"url": image_path_to_data_uri(generated_png)}})
-    for rp in ref_paths[:2]:
-        if rp.is_file():
-            content_parts.append({"type": "image_url", "image_url": {"url": image_path_to_data_uri(rp)}})
+    for rp in _select_audit_ref_paths(ref_paths, spec, max_refs=4):
+        content_parts.append({"type": "image_url", "image_url": {"url": image_path_to_data_uri(rp)}})
 
     payload = {
         "model": audit_model,
@@ -1435,11 +1500,8 @@ def run_vlm_qa_audit(
         msg = choices[0].get("message") if isinstance(choices[0], dict) else None
         if isinstance(msg, dict):
             raw_msg = str(msg.get("content") or "")
-    s_i, e_i = raw_msg.find("{"), raw_msg.rfind("}")
-    if s_i < 0 or e_i <= s_i:
-        raise RuntimeError(f"VLM 成图终审未返回有效 JSON: {raw_msg[:200]}")
-    parsed = json.loads(raw_msg[s_i : e_i + 1])
-    passed = bool(parsed.get("pass", False))
+    parsed = _extract_first_json_dict(raw_msg)
+    passed = _parse_strict_bool(parsed.get("pass"), default=False)
     issues = [str(x).strip() for x in (parsed.get("issues") or []) if str(x).strip()]
     fix_inst = str(parsed.get("fixInstruction") or "").strip()
     return {"pass": passed, "issues": issues, "fixInstruction": fix_inst}
@@ -1462,7 +1524,7 @@ def generate_one_sku(
     vlm_model: str = "glm-5.3-flash",
 ) -> dict[str, Any]:
     if not sources:
-        raise RuntimeError("未找到可用的生图 API 凭证，请检查 ai-media.env 或 platform.env")
+        raise RuntimeError("未找到可用的生图 API 凭证，请在技能目录 .env（参考 .env.example）或 ~/.gemini/config/ai-media.env 中配置")
 
     spec_file = sku_dir / "spec.json"
     prompt_file = sku_dir / "prompt.txt"

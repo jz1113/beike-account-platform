@@ -1551,6 +1551,43 @@ func (s *Server) handleCustomerRatingHistory(w http.ResponseWriter, r *http.Requ
 	writeOK(w, list)
 }
 
+func (s *Server) handleUpdateQuarkAccountOrg(w http.ResponseWriter, r *http.Request) {
+	actorID, _, _, actorName, _ := s.currentActor(r)
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	var req struct {
+		OrgID   int64  `json:"orgId"`
+		GroupID *int64 `json:"groupId"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "参数解析失败")
+		return
+	}
+	prevOrgName, nextOrgName, err := s.store.UpdateQuarkAccountOrg(id, req.OrgID, req.GroupID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	prevLabel := strings.TrimSpace(prevOrgName)
+	if prevLabel == "" {
+		prevLabel = "未分配"
+	}
+	s.store.RecordBizLog(
+		"quark_account",
+		actorID,
+		actorName,
+		req.OrgID,
+		nextOrgName,
+		"account_org_update",
+		fmt.Sprintf("修改提报账号 #%d 所属机构", id),
+		fmt.Sprintf("%s -> %s", prevLabel, nextOrgName),
+	)
+	writeOK(w, map[string]any{
+		"id":      id,
+		"orgId":   req.OrgID,
+		"orgName": nextOrgName,
+	})
+}
+
 // ==================== 5. 提报看板分析、历史查重库查询与供应商机构成员自管 ====================
 
 func (s *Server) handleQuarkDashboardAnalytics(w http.ResponseWriter, r *http.Request) {

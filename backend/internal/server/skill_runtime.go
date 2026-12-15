@@ -135,9 +135,7 @@ func isBuiltinSkillCode(code string) bool {
 		SkillCodeJdSmartImageFilter,
 		SkillCodeJdProductMultiview,
 		SkillCodeJdGraphicPromptOrchestrator,
-		SkillCodeJdVideoPromptOrchestrator,
-		SkillCodeJdSeedAssetDistiller,
-		SkillCodePhotographerComposition:
+		SkillCodeJdVideoPromptOrchestrator:
 		return true
 	default:
 		return false

@@ -5,7 +5,7 @@ when_to_use: 当需要为京东商品（single 或批量 SKU）生成 16:9 多�
 builtin_tools: [run_skill_script]
 python_packages: [pillow]
 system_bins: [python3]
-version: 2.5.1
+version: 2.5.2
 ---
 
 # 商品多视图生成技能
@@ -34,25 +34,25 @@ version: 2.5.1
 全部离线/独立 CLI 通过 [multiview_tool.py](scripts/multiview_tool.py) 执行（生图默认 `gpt-image-2.6-sunburst`，VLM 终审默认 `glm-5.3-flash`；贝壳平台线上模型按 AI 网关路由默认 `gpt-image-2`）：
 
 ```bash
-# Stage 0：网关与双凭证源检测
-python3 ~/.gemini/config/skills/wupin-duoshitu/scripts/multiview_tool.py doctor
+# Stage 0：网关与凭证检测（优先读取技能目录 .env，可复制 .env.example 填写；其次全局 ~/.gemini/config/ai-media.env）
+python3 scripts/multiview_tool.py doctor
 
 # Stage 1：清点参考图（单品用 --images ... --sku-id；批量用 --input-dir）
-python3 ~/.gemini/config/skills/wupin-duoshitu/scripts/multiview_tool.py scan \
+python3 scripts/multiview_tool.py scan \
   --input-dir /abs/raw_products_root --work-dir /abs/out/.multiview_work
 
 # Stage 2：审图填 spec.json 后门禁编译（可选 --resolution 4k|2k|1k --no-text --clean-anchor --keep-wearer）
-python3 ~/.gemini/config/skills/wupin-duoshitu/scripts/multiview_tool.py compile-prompt \
+python3 scripts/multiview_tool.py compile-prompt \
   --work-dir /abs/out/.multiview_work --sku-id sku_001
 
 # Stage 3：生图（单品 generate / 批量 batch，每批 <=50、并发默认 50 可设 1..80）
-python3 ~/.gemini/config/skills/wupin-duoshitu/scripts/multiview_tool.py generate \
+python3 scripts/multiview_tool.py generate \
   --work-dir /abs/out/.multiview_work --sku-id sku_001 --out-dir /abs/out --clean-anchor
-python3 ~/.gemini/config/skills/wupin-duoshitu/scripts/multiview_tool.py batch \
+python3 scripts/multiview_tool.py batch \
   --work-dir /abs/out/.multiview_work --out-dir /abs/out --batch-size 50 --concurrency 50
 
 # Stage 4：预检与可选 VLM 复核（--vlm-audit 失败自动纠偏重绘 1 次；单 SKU 最多 --force-resubmit 1 次）
-python3 ~/.gemini/config/skills/wupin-duoshitu/scripts/multiview_tool.py verify \
+python3 scripts/multiview_tool.py verify \
   --dir /abs/out --expected-resolution 4k
 ```
 
@@ -64,7 +64,7 @@ python3 ~/.gemini/config/skills/wupin-duoshitu/scripts/multiview_tool.py verify 
 
 | 子命令 | 核心职责 | 关键产物 |
 | :--- | :--- | :--- |
-| `doctor` | 探测 `ai-media.env`/`platform.env` 与默认生图/终审模型 | 脱敏 JSON 状态 |
+| `doctor` | 探测技能目录 `.env` / 全局 `ai-media.env` 与默认生图/终审模型 | 脱敏 JSON 状态 |
 | `scan` | 盘点 1～10 图并剔除超长条（`>3.2`）与模糊小图（`<240px`） | `scan.json`、`batch_manifest.json` |
 | `compile-prompt` | 校验实证视角/`verified_absent`/标签字数并渲染 16:9 模板 | `prompt.txt`、`compile_meta.json` |
 | `generate` | 幂等异步调用 `/v1/images/edits` 落盘 PNG | `submit.json`、`<output_name>.png` |

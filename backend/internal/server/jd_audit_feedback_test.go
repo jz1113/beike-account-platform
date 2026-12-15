@@ -1084,11 +1084,11 @@ func TestJdCoreAuditIsolationAndLifecycleFixes(t *testing.T) {
 	}
 
 	// 7. resolveSkillStorageDir 对不存在旧宿主机绝对路径回退到 DataDir()/skills/<code>，且 SKILL.md 漂移刷新未锁定 PromptContent
-	skillDir := filepath.Join(st.DataDir(), "skills", SkillCodeJdSeedAssetDistiller)
+	skillDir := filepath.Join(st.DataDir(), "skills", SkillCodeJdGraphicPromptOrchestrator)
 	_ = os.MkdirAll(skillDir, 0o755)
 	resolved := srv.resolveSkillStorageDir(model.CenterSkill{
-		SkillCode:  SkillCodeJdSeedAssetDistiller,
-		StorageDir: "/nonexistent/old/host/path/skills/" + SkillCodeJdSeedAssetDistiller,
+		SkillCode:  SkillCodeJdGraphicPromptOrchestrator,
+		StorageDir: "/nonexistent/old/host/path/skills/" + SkillCodeJdGraphicPromptOrchestrator,
 	})
 	if resolved != filepath.Clean(skillDir) {
 		t.Fatalf("expected fallback to %s, got %s", skillDir, resolved)
@@ -1097,39 +1097,39 @@ func TestJdCoreAuditIsolationAndLifecycleFixes(t *testing.T) {
 		t.Fatalf("EnsureBuiltinCenterSkills failed: %v", eErr)
 	}
 	allSk, _ := st.ListCenterSkills()
-	var distSk *model.CenterSkill
+	var orchSk *model.CenterSkill
 	for i := range allSk {
-		if allSk[i].SkillCode == SkillCodeJdSeedAssetDistiller {
+		if allSk[i].SkillCode == SkillCodeJdGraphicPromptOrchestrator {
 			cp := allSk[i]
-			distSk = &cp
+			orchSk = &cp
 			break
 		}
 	}
-	if distSk == nil || distSk.Version != "8.0.0" {
-		t.Fatalf("expected jd-seed-asset-distiller v8.0.0, got %+v", distSk)
+	if orchSk == nil || orchSk.Version != "5.0.0" {
+		t.Fatalf("expected jd-graphic-prompt-orchestrator v5.0.0, got %+v", orchSk)
 	}
 	// 模拟磁盘旧版 SKILL.md 与未锁定的 DB PromptContent 一致时，EnsureBuiltinCenterSkills 自动刷新为最新内置正文
-	oldMD := "---\nname: 视觉素材提炼\ndescription: 旧版描述\n---\nOLD_UNLOCKED_BODY"
-	_ = os.WriteFile(filepath.Join(distSk.StorageDir, "SKILL.md"), []byte(oldMD), 0o644)
-	distSk.PromptContent = "OLD_UNLOCKED_BODY"
-	distSk.UpdatedBy = "系统初始化"
-	_, _ = st.SaveCenterSkill(*distSk)
+	oldMD := "---\nname: 图文Prompt编排\ndescription: 旧版描述\n---\nOLD_UNLOCKED_BODY"
+	_ = os.WriteFile(filepath.Join(orchSk.StorageDir, "SKILL.md"), []byte(oldMD), 0o644)
+	orchSk.PromptContent = "OLD_UNLOCKED_BODY"
+	orchSk.UpdatedBy = "系统初始化"
+	_, _ = st.SaveCenterSkill(*orchSk)
 	if _, eErr := EnsureBuiltinCenterSkills(st, "系统初始化"); eErr != nil {
 		t.Fatalf("EnsureBuiltinCenterSkills drift refresh failed: %v", eErr)
 	}
-	refreshedDist, _ := st.GetCenterSkill(distSk.ID)
-	if refreshedDist.PromptContent == "OLD_UNLOCKED_BODY" || refreshedDist.PromptContent == "" {
-		t.Fatalf("expected unlocked PromptContent refreshed after SKILL.md drift, got %q", refreshedDist.PromptContent)
+	refreshedOrch, _ := st.GetCenterSkill(orchSk.ID)
+	if refreshedOrch.PromptContent == "OLD_UNLOCKED_BODY" || refreshedOrch.PromptContent == "" {
+		t.Fatalf("expected unlocked PromptContent refreshed after SKILL.md drift, got %q", refreshedOrch.PromptContent)
 	}
 	// 若人工修改（UpdatedBy 非系统且内容不匹配），即使 SKILL.md 漂移也不覆盖
-	_ = os.WriteFile(filepath.Join(distSk.StorageDir, "SKILL.md"), []byte(oldMD), 0o644)
-	refreshedDist.PromptContent = "ADMIN_LOCKED_CUSTOM_PROMPT"
-	refreshedDist.UpdatedBy = "管理员"
-	_, _ = st.SaveCenterSkill(*refreshedDist)
+	_ = os.WriteFile(filepath.Join(orchSk.StorageDir, "SKILL.md"), []byte(oldMD), 0o644)
+	refreshedOrch.PromptContent = "ADMIN_LOCKED_CUSTOM_PROMPT"
+	refreshedOrch.UpdatedBy = "管理员"
+	_, _ = st.SaveCenterSkill(*refreshedOrch)
 	_, _ = EnsureBuiltinCenterSkills(st, "系统初始化")
-	lockedDist, _ := st.GetCenterSkill(distSk.ID)
-	if lockedDist.PromptContent != "ADMIN_LOCKED_CUSTOM_PROMPT" {
-		t.Fatalf("locked PromptContent must not be overwritten, got %q", lockedDist.PromptContent)
+	lockedOrch, _ := st.GetCenterSkill(orchSk.ID)
+	if lockedOrch.PromptContent != "ADMIN_LOCKED_CUSTOM_PROMPT" {
+		t.Fatalf("locked PromptContent must not be overwritten, got %q", lockedOrch.PromptContent)
 	}
 }
 

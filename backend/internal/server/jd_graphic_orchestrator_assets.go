@@ -519,6 +519,8 @@ type JdOrchestratorShotPlan struct {
 	HeadAndGaze        string         `json:"head_and_gaze,omitempty"`
 	ActionAndHands     string         `json:"action_and_hands,omitempty"`
 	UsePoseRef         *bool          `json:"use_pose_ref,omitempty"`
+	UseEnvRef          *bool          `json:"use_env_ref,omitempty"`
+	SlotStrategy       string         `json:"slot_strategy,omitempty"`
 	IncludePersonaRef  bool           `json:"include_persona_ref"`
 	RefRoles           []string       `json:"ref_roles,omitempty"`
 	Prompt             string         `json:"prompt"`
@@ -561,11 +563,29 @@ type jdOrchestratorResult struct {
 	PosePaths          []string
 	EnvSheetPath       string
 	PosePlanMode       string
-	PoseCount          int
-	RefsCount          int
-	QuotaStatusCode    int
-	QuotaError         string
-	SnapshotUpdatedAt  int64
+	SlotStrategy       string
+	SlotStrategyLabel  string
+	SlotStrategyDesc   string
+	PoseCount           int
+	RefsCount           int
+	QuotaStatusCode     int
+	QuotaError          string
+	SnapshotUpdatedAt   int64
+	RecipeUID           string
+	RecipeID            string
+	RecipeTitle         string
+	StyleCluster        string
+	SensorPreset        string
+	ToneKey             string
+	ColorDNA            *RecipeColorDNA
+	MicroVariantApplied map[string]string
+	EmptyGridPath       string
+	EmptyGridURL        string
+	EmptyPanelPaths     []string
+	EmptyPanelURLs      []string
+	PersonaUID          string
+	SelectedPersona     map[string]any
+	SingleRepairPrompts []string
 }
 
 type rawPromptOrchestratorStdout struct {
@@ -578,6 +598,9 @@ type rawPromptOrchestratorStdout struct {
 	EnvVariant          string                   `json:"env_variant"`
 	FusionMode          string                   `json:"fusion_mode"`
 	PosePlanMode        string                   `json:"pose_plan_mode"`
+	SlotStrategy        string                   `json:"slot_strategy"`
+	SlotStrategyLabel   string                   `json:"slot_strategy_label"`
+	SlotStrategyDesc    string                   `json:"slot_strategy_desc"`
 	SlotIndex           int                      `json:"slot_index"`
 	ProductMode         string                   `json:"product_mode"`
 	BodyZone            string                   `json:"body_zone"`
@@ -607,6 +630,21 @@ type rawPromptOrchestratorStdout struct {
 	VlmReintegrationCtx map[string]any           `json:"vlm_reintegration_context"`
 	RecommendedLora     map[string]any           `json:"recommended_lora"`
 	CopywritingInput    map[string]any           `json:"copywriting_input"`
+	RecipeUID           string                   `json:"recipe_uid"`
+	RecipeID            string                   `json:"recipe_id"`
+	RecipeTitle         string                   `json:"recipe_title"`
+	CategoryDomain      string                   `json:"category_domain"`
+	StyleCluster        string                   `json:"style_cluster"`
+	SensorPreset        string                   `json:"sensor_preset"`
+	ToneKey                 string            `json:"tone_key"`
+	ColorDNA                *RecipeColorDNA   `json:"color_dna"`
+	MicroVariantApplied     map[string]string `json:"micro_variant_applied"`
+	SingleRepairPrompts     []string          `json:"single_repair_prompts"`
+	SelectedEmptyGridPath   string            `json:"selected_empty_grid_path"`
+	SelectedEmptyGridURL    string            `json:"selected_empty_grid_url"`
+	SelectedEmptyPanelPaths []string          `json:"selected_empty_panel_paths"`
+	SelectedEmptyPanelURLs  []string          `json:"selected_empty_panel_urls"`
+	SelectedPersona         map[string]any    `json:"selected_persona"`
 }
 
 func (s *Server) findJdPromptOrchestratorScriptPath(promptSkill *model.CenterSkill) string {

@@ -159,15 +159,15 @@ func normalizeSiteScopeAndProjects(scopeType string, keys []string) (string, []s
 	return "project", out
 }
 
-const aiSiteCols = `id, name, base_url, api_key, protocol_mode, region, supported_models_json, model_mapping_json, allow_any_model, priority, enabled, source, scope_type, project_keys, group_name, lock_models, last_check_status, last_check_msg, last_check_at, remark, updated_at`
+const aiSiteCols = `id, name, base_url, api_key, protocol_mode, region, supported_models_json, model_mapping_json, model_prices_json, allow_any_model, priority, enabled, source, scope_type, project_keys, group_name, lock_models, last_check_status, last_check_msg, last_check_at, remark, updated_at`
 
 func scanAiSite(scanner interface{ Scan(dest ...any) error }) (model.AiProviderSite, error) {
 	var s model.AiProviderSite
-	var modelsJSON, mapJSON, projKeysRaw string
+	var modelsJSON, mapJSON, pricesJSON, projKeysRaw string
 	var allowAny, enabled, lockModels int
 	err := scanner.Scan(
 		&s.ID, &s.Name, &s.BaseURL, &s.APIKey, &s.ProtocolMode, &s.Region,
-		&modelsJSON, &mapJSON, &allowAny, &s.Priority, &enabled, &s.Source,
+		&modelsJSON, &mapJSON, &pricesJSON, &allowAny, &s.Priority, &enabled, &s.Source,
 		&s.ScopeType, &projKeysRaw, &s.GroupName, &lockModels,
 		&s.LastCheckStatus, &s.LastCheckMsg, &s.LastCheckAt, &s.Remark, &s.UpdatedAt,
 	)
@@ -189,6 +189,10 @@ func scanAiSite(scanner interface{ Scan(dest ...any) error }) (model.AiProviderS
 	_ = json.Unmarshal([]byte(mapJSON), &s.ModelMapping)
 	if s.ModelMapping == nil {
 		s.ModelMapping = map[string]string{}
+	}
+	_ = json.Unmarshal([]byte(pricesJSON), &s.ModelPrices)
+	if s.ModelPrices == nil {
+		s.ModelPrices = map[string]float64{}
 	}
 	return s, nil
 }
@@ -269,8 +273,17 @@ func (s *Store) SaveAiProviderSite(site model.AiProviderSite) (int64, error) {
 	if site.ModelMapping == nil {
 		site.ModelMapping = map[string]string{}
 	}
+	cleanPrices := make(map[string]float64, len(site.ModelPrices))
+	for k, v := range site.ModelPrices {
+		ck := strings.TrimSpace(k)
+		if ck != "" && v > 0 {
+			cleanPrices[ck] = v
+		}
+	}
+	site.ModelPrices = cleanPrices
 	modelsB, _ := json.Marshal(site.SupportedModels)
 	mapB, _ := json.Marshal(site.ModelMapping)
+	pricesB, _ := json.Marshal(site.ModelPrices)
 	projKeysB, _ := json.Marshal(site.ProjectKeys)
 
 	if site.ID > 0 {
@@ -306,12 +319,12 @@ func (s *Store) SaveAiProviderSite(site model.AiProviderSite) (int64, error) {
 		_, err = tx.Exec(`
 			UPDATE ai_provider_sites
 			SET name = ?, base_url = ?, api_key = ?, protocol_mode = ?, region = ?,
-			    supported_models_json = ?, model_mapping_json = ?, allow_any_model = ?,
+			    supported_models_json = ?, model_mapping_json = ?, model_prices_json = ?, allow_any_model = ?,
 			    priority = ?, enabled = ?, source = ?, scope_type = ?, project_keys = ?,
 			    group_name = ?, lock_models = ?, remark = ?, updated_at = ?
 			WHERE id = ?`,
 			site.Name, site.BaseURL, apiKey, site.ProtocolMode, site.Region,
-			string(modelsB), string(mapB), boolToInt(site.AllowAnyModel),
+			string(modelsB), string(mapB), string(pricesB), boolToInt(site.AllowAnyModel),
 			site.Priority, boolToInt(site.Enabled), site.Source, site.ScopeType, string(projKeysB),
 			site.GroupName, boolToInt(site.LockModels), site.Remark, now, site.ID,
 		)
@@ -330,12 +343,12 @@ func (s *Store) SaveAiProviderSite(site model.AiProviderSite) (int64, error) {
 	return s.db.InsertReturningID(`
 		INSERT INTO ai_provider_sites (
 			name, base_url, api_key, protocol_mode, region,
-			supported_models_json, model_mapping_json, allow_any_model,
+			supported_models_json, model_mapping_json, model_prices_json, allow_any_model,
 			priority, enabled, source, scope_type, project_keys, group_name, lock_models,
 			last_check_status, last_check_msg, last_check_at, remark, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		site.Name, site.BaseURL, cleanKey, site.ProtocolMode, site.Region,
-		string(modelsB), string(mapB), boolToInt(site.AllowAnyModel),
+		string(modelsB), string(mapB), string(pricesB), boolToInt(site.AllowAnyModel),
 		site.Priority, boolToInt(site.Enabled), site.Source, site.ScopeType, string(projKeysB), site.GroupName, boolToInt(site.LockModels),
 		site.LastCheckStatus, site.LastCheckMsg, site.LastCheckAt, site.Remark, now,
 	)
@@ -631,7 +644,7 @@ func (s *Store) DeleteAiModel(id int64) error {
 	return err
 }
 
-const aiTaskCols = `task_id, modality, scope_type, project_key, model_id, wire_model, site_id, site_name, site_base_url, upstream_task_id, submit_url, poll_url, status, progress, pe_enabled, pe_mode, raw_prompt, final_prompt, request_json, result_urls_json, result_text, raw_response_json, error_msg, duration_ms, poll_count, last_polled_at, created_by, owner_subject, created_at, updated_at`
+const aiTaskCols = `task_id, modality, scope_type, project_key, model_id, wire_model, site_id, site_name, site_base_url, upstream_task_id, submit_url, poll_url, status, progress, pe_enabled, pe_mode, raw_prompt, final_prompt, request_json, result_urls_json, result_text, raw_response_json, error_msg, duration_ms, poll_count, last_polled_at, created_by, owner_subject, estimated_cost_rmb, created_at, updated_at`
 
 func scanAiTask(scanner interface{ Scan(dest ...any) error }) (model.AiTask, error) {
 	var t model.AiTask
@@ -642,7 +655,7 @@ func scanAiTask(scanner interface{ Scan(dest ...any) error }) (model.AiTask, err
 		&t.SiteID, &t.SiteName, &t.SiteBaseURL, &t.UpstreamTaskID, &t.SubmitURL, &t.PollURL,
 		&t.Status, &t.Progress, &peEn, &t.PEMode, &t.RawPrompt, &t.FinalPrompt,
 		&t.RequestJSON, &urlsJSON, &t.ResultText, &t.RawResponse, &t.ErrorMsg,
-		&t.DurationMs, &t.PollCount, &t.LastPolledAt, &t.CreatedBy, &t.OwnerSubject, &t.CreatedAt, &t.UpdatedAt,
+		&t.DurationMs, &t.PollCount, &t.LastPolledAt, &t.CreatedBy, &t.OwnerSubject, &t.EstimatedCostRMB, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err != nil {
 		return t, err
@@ -665,6 +678,16 @@ func (s *Store) SetAiTaskObserver(fn func(model.AiTask)) {
 	s.aiTaskMu.Unlock()
 }
 
+func sanitizeUTF8Text(s string) string {
+	if s == "" {
+		return ""
+	}
+	if strings.ContainsRune(s, 0) {
+		s = strings.ReplaceAll(s, "\x00", "")
+	}
+	return strings.ToValidUTF8(s, "")
+}
+
 func (s *Store) SaveAiTask(t model.AiTask) error {
 	now := time.Now().UnixMilli()
 	if t.CreatedAt == 0 {
@@ -675,6 +698,12 @@ func (s *Store) SaveAiTask(t model.AiTask) error {
 		t.ResultURLs = []string{}
 	}
 	urlsB, _ := json.Marshal(t.ResultURLs)
+	t.RawPrompt = sanitizeUTF8Text(t.RawPrompt)
+	t.FinalPrompt = sanitizeUTF8Text(t.FinalPrompt)
+	t.RequestJSON = sanitizeUTF8Text(t.RequestJSON)
+	t.ResultText = sanitizeUTF8Text(t.ResultText)
+	t.RawResponse = sanitizeUTF8Text(t.RawResponse)
+	t.ErrorMsg = sanitizeUTF8Text(t.ErrorMsg)
 	if t.RequestJSON == "" {
 		t.RequestJSON = "{}"
 	}
@@ -687,8 +716,8 @@ func (s *Store) SaveAiTask(t model.AiTask) error {
 			site_id, site_name, site_base_url, upstream_task_id, submit_url, poll_url,
 			status, progress, pe_enabled, pe_mode, raw_prompt, final_prompt,
 			request_json, result_urls_json, result_text, raw_response_json, error_msg,
-			duration_ms, poll_count, last_polled_at, created_by, owner_subject, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			duration_ms, poll_count, last_polled_at, created_by, owner_subject, estimated_cost_rmb, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(task_id) DO UPDATE SET
 			wire_model = excluded.wire_model,
 			site_id = excluded.site_id,
@@ -711,13 +740,14 @@ func (s *Store) SaveAiTask(t model.AiTask) error {
 			duration_ms = excluded.duration_ms,
 			poll_count = excluded.poll_count,
 			last_polled_at = excluded.last_polled_at,
+			estimated_cost_rmb = CASE WHEN excluded.estimated_cost_rmb > 0 THEN excluded.estimated_cost_rmb ELSE ai_tasks.estimated_cost_rmb END,
 			updated_at = excluded.updated_at
 		WHERE ai_tasks.status NOT IN ('SUCCEEDED', 'FAILED')`,
 		t.TaskID, t.Modality, t.ScopeType, t.ProjectKey, t.ModelID, t.WireModel,
 		t.SiteID, t.SiteName, t.SiteBaseURL, t.UpstreamTaskID, t.SubmitURL, t.PollURL,
 		t.Status, t.Progress, boolToInt(t.PEEnabled), t.PEMode, t.RawPrompt, t.FinalPrompt,
 		t.RequestJSON, string(urlsB), t.ResultText, t.RawResponse, t.ErrorMsg,
-		t.DurationMs, t.PollCount, t.LastPolledAt, t.CreatedBy, t.OwnerSubject, t.CreatedAt, t.UpdatedAt,
+		t.DurationMs, t.PollCount, t.LastPolledAt, t.CreatedBy, t.OwnerSubject, t.EstimatedCostRMB, t.CreatedAt, t.UpdatedAt,
 	)
 	if err == nil {
 		shouldNotify := true

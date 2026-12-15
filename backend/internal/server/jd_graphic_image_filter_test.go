@@ -1280,8 +1280,8 @@ func TestJdFilterV23GatesAndFrontmatterVersion(t *testing.T) {
 
 	t.Run("parse_skill_frontmatter_version_and_strip_cli_section", func(t *testing.T) {
 		fm := parseSkillMarkdown(jdSmartImageFilterSkillMarkdown)
-		if fm.Version != "2.3.1" || fm.Name != "智能筛图" {
-			t.Fatalf("parseSkillMarkdown 未正确解析 version=2.3.0，实际=%+v", fm)
+		if fm.Version != "2.3.2" || fm.Name != "智能筛图" {
+			t.Fatalf("parseSkillMarkdown 未正确解析 version=2.3.2，实际=%+v", fm)
 		}
 		sysPrompt := defaultJdSmartImageFilterSkillBody()
 		if strings.Contains(sysPrompt, "## 配套资源清单") || strings.Contains(sysPrompt, "validate_filter_json.py") {

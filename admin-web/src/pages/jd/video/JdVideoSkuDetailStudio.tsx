@@ -39,7 +39,6 @@ import {
 } from 'antd';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
-import { toSafeHttpUrl } from '@/utils/safeUrl';
 import type {
   JdContentItem,
   JdFilteredImageEntry,
@@ -47,6 +46,7 @@ import type {
   JdSkuPoolItem,
   JdVideoJobItem,
 } from '@/services/manage/types';
+import { toSafeHttpUrl } from '@/utils/safeUrl';
 import { partitionCollectedImages } from '../graphic/JdGraphicSplitView';
 import { JD_IMAGE_FALLBACK_DATA_URI } from '../graphic/JdSafeImage';
 import { pickNextSalvageSku } from '../graphic/JdSkuDetailStudio';
@@ -178,10 +178,7 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
   });
   const salvageItems = useMemo(
     () =>
-      filterJdSalvageItemsBySource(
-        salvageQueueData?.items || [],
-        scopeSource,
-      ),
+      filterJdSalvageItemsBySource(salvageQueueData?.items || [], scopeSource),
     [salvageQueueData?.items, scopeSource],
   );
   const salvageCurrentIdx = salvageItems.findIndex((it) => it.id === sku?.id);
@@ -460,9 +457,7 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
               icon={<ArrowLeftOutlined />}
               onClick={() =>
                 history.push(
-                  fromSalvage
-                    ? salvageBackRoute
-                    : '/jd/video?tab=production',
+                  fromSalvage ? salvageBackRoute : '/jd/video?tab=production',
                 )
               }
             >
@@ -752,7 +747,9 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
                   type="error"
                   showIcon
                   title="多视图生成失败（未产出候选预览图）"
-                  description={sku.multiview.error || '请点击右上角重新生成多视图'}
+                  description={
+                    sku.multiview.error || '请点击右上角重新生成多视图'
+                  }
                 />
               ) : (
                 <Empty description="尚未生成 16:9 无字多视图，可点击右上角生成，或在右侧开启自动补齐" />

@@ -358,42 +358,42 @@ DEFAULT_EAST_ASIAN_PERSONAS: Dict[str, List[Dict[str, Any]]] = {
             "title": "阳光通勤男青年",
             "gender": "male",
             "age_group": "youth",
-            "prompt_anchor": "24岁普通东亚男青年，自然蓬松微碎黑短发、单眼皮与清晰下颌线、原生无磨皮肤质，清爽通勤松弛感",
+            "prompt_anchor": "24岁清爽帅气东亚男青年，空气感蓬松微碎黑短发、清澈明亮眉眼与清晰紧致下颌线、干净通透好气色，清爽通勤松弛感",
         },
         {
             "asset_uid": "default-male-2",
             "title": "街头松弛男青年",
             "gender": "male",
             "age_group": "youth",
-            "prompt_anchor": "27岁普通东亚男青年，干练利落短碎寸头、微不对称双眼皮剑眉、健康自然小麦肤色，日常户外抓拍感",
+            "prompt_anchor": "27岁英挺阳光东亚男青年，干练利落层次短碎发、立体剑眉与高挺鼻梁、健康匀净微麦色好气色，高颜值户外街拍感",
         },
         {
             "asset_uid": "default-male-3",
             "title": "稳重都市男轻熟",
             "gender": "male",
             "age_group": "adult",
-            "prompt_anchor": "31岁普通东亚男轻熟素人，自然三七分偏分黑短发、立体山根与微胡茬轮廓、真实原生毛孔肌理，沉稳自然",
+            "prompt_anchor": "31岁俊朗轻熟东亚型男，蓬松纹理三七偏分黑短发、立体山根与紧致利落下颌线、干净清爽通透肤质，沉稳有型",
         },
         {
             "asset_uid": "default-male-4",
             "title": "清爽学院男青年",
             "gender": "male",
             "age_group": "youth",
-            "prompt_anchor": "22岁普通东亚男青年，微垂顺自然碎刘海黑短发、清瘦鹅蛋脸配内双、原生自然肤质，干净日常感",
+            "prompt_anchor": "22岁清隽少年感东亚男青年，蓬松空气感自然碎刘海黑短发、秀挺鼻梁与干净明亮双眸、白净通透好肤质，清爽学院感",
         },
         {
             "asset_uid": "default-male-5",
             "title": "户外徒步男熟龄",
             "gender": "male",
             "age_group": "adult",
-            "prompt_anchor": "34岁普通东亚男熟龄素人，利落微卷黑短发、方正饱满骨相与浓眉、微晒自然肤质带眼角细纹，硬朗松弛",
+            "prompt_anchor": "35岁硬朗儒雅东亚成熟型男，清爽层次微卷黑短发、轮廓分明立体骨相与浓眉朗目、健康匀净好气色，挺拔松弛",
         },
         {
             "asset_uid": "default-male-6",
             "title": "简约日常男青年",
             "gender": "male",
             "age_group": "youth",
-            "prompt_anchor": "28岁普通东亚男青年，自然微长碎发至耳际、柔和椭圆脸型与真实鼻唇比例、原生哑光肤质，随性生活气",
+            "prompt_anchor": "26岁日系盐系东亚男青年，蓬松空气感齐耳层次黑短发、流畅清瘦脸型与端正立体五官、干净哑光清透肤质，松弛上镜",
         },
     ],
     "female": [
@@ -402,42 +402,42 @@ DEFAULT_EAST_ASIAN_PERSONAS: Dict[str, List[Dict[str, Any]]] = {
             "title": "清透通勤女青年",
             "gender": "female",
             "age_group": "youth",
-            "prompt_anchor": "23岁普通东亚女青年，自然齐肩黑发配轻薄碎刘海、柔和鹅蛋脸、原生清透素颜肤质，松弛日常感",
+            "prompt_anchor": "23岁清秀高颜值东亚女青年，高颅顶齐肩黑茶色柔顺发配轻盈八字刘海、精致鹅蛋脸与清亮杏眼、清透伪素颜淡妆好气色，松弛上镜",
         },
         {
             "asset_uid": "default-female-2",
             "title": "干练运动女青年",
             "gender": "female",
             "age_group": "youth",
-            "prompt_anchor": "26岁普通东亚女青年，利落高马尾碎发贴鬓角、微立体颧骨与清亮杏眼、自然红润原相机肤质，健康活力",
+            "prompt_anchor": "25岁明艳阳光东亚女青年，高颅顶元气高马尾配轻柔胎毛碎发、立体清晰眉眼与流畅下颌线、健康红润通透轻妆肤质，元气活力",
         },
         {
             "asset_uid": "default-female-3",
             "title": "知性温婉女轻熟",
             "gender": "female",
             "age_group": "adult",
-            "prompt_anchor": "30岁普通东亚女轻熟素人，温柔中分低挽发配八字碎发、修长方圆脸、真实素颜质感无磨皮，沉静松弛",
+            "prompt_anchor": "29岁温婉高颜值东亚轻熟女青年，高颅顶温柔低挽发配法式八字微卷碎发、清秀柔和瓜子脸与温润杏眼、细腻清透伪素颜好气色，知性优雅",
         },
         {
             "asset_uid": "default-female-4",
             "title": "率性短发女青年",
             "gender": "female",
             "age_group": "youth",
-            "prompt_anchor": "25岁普通东亚女青年，自然及下颌微蓬短发、微不对称双眼皮与利落下颌角、原生哑光肤质，率性随和",
+            "prompt_anchor": "24岁盐系清秀东亚女青年，高颅顶微蓬齐下颌波波短发、清亮精致双眼与秀挺鼻梁、白净细腻哑光淡妆肤质，率性耐看",
         },
         {
             "asset_uid": "default-female-5",
             "title": "优雅轻户外女熟龄",
             "gender": "female",
             "age_group": "adult",
-            "prompt_anchor": "35岁普通东亚女熟龄素人，深栗色自然微卷披肩发、柔和饱满面中与微笑眼纹、真实自然肤质，松弛耐看",
+            "prompt_anchor": "34岁优雅冻龄东亚气质女性，高颅顶深栗色柔顺微卷披肩发、柔和紧致鹅蛋轮廓与明亮温和双眸、清透提气色自然淡妆，松弛耐看",
         },
         {
             "asset_uid": "default-female-6",
             "title": "元气日常女青年",
             "gender": "female",
             "age_group": "youth",
-            "prompt_anchor": "21岁普通东亚女青年，自然黑长直微扎半丸子头、圆润幼态饱满骨相与小巧鼻梁、原生洁净肤质，真实街头抓拍感",
+            "prompt_anchor": "21岁清甜少女感东亚女青年，高颅顶黑茶长直发微扎半丸子头、小巧精致鹅蛋脸与灵动杏眼、白净细嫩粉润好气色，清纯上镜",
         },
     ],
 }
@@ -528,6 +528,21 @@ def _clean_product_display_name(anchor: Dict[str, Any], body_zone: str) -> str:
     return _compact_cn(cleaned, 48) or "目标实拍商品"
 
 
+def _parse_strict_bool(val: Any, default: bool = False) -> bool:
+    """严格解析布尔值，根治 bool('false') == True 导致的红线锁失效。"""
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val != 0
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in ("true", "1", "yes", "y"):
+            return True
+        if s in ("false", "0", "no", "n", "", "none", "null"):
+            return False
+    return default
+
+
 def _resolve_video_logo_lock(mv: Dict[str, Any]) -> Tuple[bool, Optional[bool], str]:
     """解析上游多视图 Logo 与商品文字真值，正确区分「纯素面无标」与「正标+素背」复合描述。"""
     logo_fact = _compact_cn(mv.get("logo_fact") or mv.get("logoFact") or "", 96)
@@ -535,14 +550,14 @@ def _resolve_video_logo_lock(mv: Dict[str, Any]) -> Tuple[bool, Optional[bool], 
     raw_flag = mv.get("has_visible_logo") if "has_visible_logo" in mv else mv.get("hasVisibleLogo")
 
     if "plain_surface_locked" in mv:
-        plain_locked = bool(mv.get("plain_surface_locked"))
-        return plain_locked, (bool(raw_flag) if has_explicit_flag and raw_flag is not None else (not plain_locked)), logo_fact
+        plain_locked = _parse_strict_bool(mv.get("plain_surface_locked"), default=False)
+        return plain_locked, (_parse_strict_bool(raw_flag, default=(not plain_locked)) if has_explicit_flag and raw_flag is not None else (not plain_locked)), logo_fact
 
     positive_hints = ("胸标", "刺绣", "字母", "印花", "徽章", "品牌标", "商标", "商品文字", "印有『", "Logo", "logo", "LOGO")
     neg_phrases = ("无外露Logo", "无外露logo", "无Logo", "无logo", "无商标", "无标", "无印花", "无大印花", "无文字", "纯素面")
 
     if has_explicit_flag and raw_flag is not None:
-        has_logo = bool(raw_flag)
+        has_logo = _parse_strict_bool(raw_flag, default=False)
         if not has_logo:
             return True, False, logo_fact
         return False, True, logo_fact
@@ -949,7 +964,7 @@ def _build_stage1_keyframe_prompt(
     prod_name = _clean_product_display_name(anchor, body_zone)
     plain_locked, has_logo, logo_fact = _resolve_video_logo_lock(mv)
     mv_summary = _compact_cn(mv.get("summary") or "保持图1所示唯一款式、颜色与材质细节", 110)
-    has_back = bool(mv.get("has_back") if "has_back" in mv else mv.get("hasBack", False))
+    has_back = _parse_strict_bool(mv.get("has_back") if "has_back" in mv else mv.get("hasBack", False), default=False)
     theme_title, theme_desc = SLOT_THEMES.get(slot_index, SLOT_THEMES[1])
     is_indoor = _is_indoor_scene(env, body_zone)
 
@@ -983,7 +998,7 @@ def _build_stage1_keyframe_prompt(
     else:
         acc_part = f"（搭配{accessory_hint_cn}）" if accessory_hint_cn else ""
         subject_line = (
-            f"出镜人物采用真实中国街头素人设定：{persona['prompt_anchor']}，完整自然穿搭图1多视图中的主商品「{prod_name}」，"
+            f"出镜人物采用小红书头部顶流穿搭博主真实手机生图设定（8.8~9.2分明星级立体精致神颜 × 100%真实iPhone原相机质感，非磨皮塑料网红脸）：{persona['prompt_anchor']}，完整自然穿搭图1多视图中的主商品「{prod_name}」，"
             f"并配齐协调日常下装/内搭与鞋履{acc_part}，人物以真实生活抓拍姿态处于" + env_ref + "中。"
         )
 
@@ -1034,7 +1049,7 @@ def _build_magi2_timeline_prompt(
     env: Dict[str, Any],
 ) -> str:
     prod_name = _clean_product_display_name(anchor, body_zone)
-    has_back = bool(mv.get("has_back") if "has_back" in mv else mv.get("hasBack", False))
+    has_back = _parse_strict_bool(mv.get("has_back") if "has_back" in mv else mv.get("hasBack", False), default=False)
     plain_locked, has_logo, logo_fact = _resolve_video_logo_lock(mv)
     is_indoor = _is_indoor_scene(env, body_zone)
 
@@ -1180,10 +1195,10 @@ def _strip_prohibition_clauses(text: str) -> str:
 def check_timeline(payload: Dict[str, Any]) -> Dict[str, Any]:
     prompt = _clean_text(payload.get("magi2_timeline_prompt") or payload.get("prompt"))
     mv = payload.get("multiview_meta") if isinstance(payload.get("multiview_meta"), dict) else {}
-    has_back = bool(mv.get("has_back") if "has_back" in mv else mv.get("hasBack", False))
+    has_back = _parse_strict_bool(mv.get("has_back") if "has_back" in mv else mv.get("hasBack", False), default=False)
     plain_locked, _, _ = _resolve_video_logo_lock(mv)
     audio_mode = _clean_text(payload.get("audio_mode") or "voiceover").lower()
-    require_full = bool(payload.get("require_full_guards")) or len(prompt) >= 120
+    require_full = _parse_strict_bool(payload.get("require_full_guards"), default=False) or len(prompt) >= 120
 
     errors: List[str] = []
     for seg in ("[0.0s-3.5s]", "[3.5s-10.0s]", "[10.0s-15.0s]"):

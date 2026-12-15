@@ -30,10 +30,6 @@ const (
 	SkillCodeJdGraphicPromptOrchestrator = "jd-graphic-prompt-orchestrator"
 	// SkillCodeJdVideoPromptOrchestrator 京东视频 Prompt 编排与 15s MAGI-2 时间轴技能编码（仅限 jd_video）
 	SkillCodeJdVideoPromptOrchestrator = "jd-video-prompt-orchestrator"
-	// SkillCodeJdSeedAssetDistiller 京东种草实拍视觉素材提炼 Skill 编码（仅限 jd_graphic）
-	SkillCodeJdSeedAssetDistiller = "jd-seed-asset-distiller"
-	// SkillCodePhotographerComposition 摄影师构图与手机焦段总监 Skill 编码（仅限 jd_graphic、jd_video）
-	SkillCodePhotographerComposition = "photographer-composition"
 )
 
 var jdSmartImageFilterAllowedProjects = []string{"jd_graphic", "jd_video"}
@@ -264,31 +260,29 @@ func EnsureBuiltinCenterSkills(st *store.Store, actor string) (int64, error) {
 	copyFiles, copySync := loadEmbeddedSkillFiles(SkillCodeJdSeedCopywriting)
 	orchFiles, orchSync := loadEmbeddedSkillFiles(SkillCodeJdGraphicPromptOrchestrator)
 	videoOrchFiles, videoOrchSync := loadEmbeddedSkillFiles(SkillCodeJdVideoPromptOrchestrator)
-	distillerFiles, distillerSync := loadEmbeddedSkillFiles(SkillCodeJdSeedAssetDistiller)
-	compFiles, compSync := loadEmbeddedSkillFiles(SkillCodePhotographerComposition)
 
 	specs := []builtinSkillMountSpec{
 		{
 			SkillCode:             SkillCodeJdSmartImageFilter,
 			DefaultName:           "智能筛图",
 			ProjectKeys:           append([]string(nil), jdSmartImageFilterAllowedProjects...),
-			Version:               "2.3.1",
+			Version:               "2.3.2",
 			Capabilities:          []string{"multimodal", "skill_agent"},
 			MountOnlyIfDiskExists: false,
 			FallbackFiles:         filterFiles,
 			DriftSyncPaths:        filterSync,
-			EnvLog:                "Python 3 标准库筛图裁决校验脚本（scripts/validate_filter_json.py）与 7 大品类差异化甄别细则已全量内置就绪（v2.3.1 精简去重版），仅限京东图文与京东视频项目隔离调用。",
+			EnvLog:                "Python 3 标准库筛图裁决校验脚本（scripts/validate_filter_json.py）与 7 大品类差异化甄别细则已全量内置就绪（v2.3.2 精简去重版），仅限京东图文与京东视频项目隔离调用。",
 		},
 		{
 			SkillCode:             SkillCodeJdProductMultiview,
 			DefaultName:           "商品多视图生成",
 			ProjectKeys:           []string{"jd_graphic", "jd_video"},
-			Version:               "2.5.1",
+			Version:               "2.5.2",
 			Capabilities:          []string{"image", "multimodal"},
 			MountOnlyIfDiskExists: false,
 			FallbackFiles:         multiviewFiles,
 			DriftSyncPaths:        multiviewSync,
-			EnvLog:                "商品 16:9 多视图生成规范、16:9 主模板、多品类盘点与成图终审模板已全量内置就绪（v2.5.1 精简去重 + 侧挂防造背 + VLM glm-5.3-flash）。",
+			EnvLog:                "商品 16:9 多视图生成规范、16:9 主模板、多品类盘点与成图终审模板已全量内置就绪（v2.5.2 精简去重 + 侧挂防造背 + VLM glm-5.3-flash）。",
 		},
 		{
 			SkillCode:             SkillCodeJdSeedCopywriting,
@@ -305,12 +299,12 @@ func EnsureBuiltinCenterSkills(st *store.Store, actor string) (int64, error) {
 			SkillCode:             SkillCodeJdGraphicPromptOrchestrator,
 			DefaultName:           "图文Prompt编排",
 			ProjectKeys:           []string{"jd_graphic"},
-			Version:               "4.2.1",
+			Version:               "5.0.0",
 			Capabilities:          []string{"multimodal", "text", "skill_agent"},
 			MountOnlyIfDiskExists: false,
 			FallbackFiles:         orchFiles,
 			DriftSyncPaths:        orchSync,
-			EnvLog:                "京东图文 Prompt 编排脚本（v4.2.1 7大部位路由对齐 + RGBA透明线稿白底修复 + 电子屏壁纸规范 + 色卡单一真源 + 在线CLI截断）已就绪。",
+			EnvLog:                "京东图文 Prompt 编排脚本（v5.0.0 摄影剧本库 recipe_grid 四宫格直出 · 唯一参考图多视图锁 + ColorDNA 五档影调 + 三级生图熔断容灾 + 甲方7项终检飞轮）已就绪。",
 		},
 		{
 			SkillCode:             SkillCodeJdVideoPromptOrchestrator,
@@ -322,28 +316,6 @@ func EnsureBuiltinCenterSkills(st *store.Store, actor string) (int64, error) {
 			FallbackFiles:         videoOrchFiles,
 			DriftSyncPaths:        videoOrchSync,
 			EnvLog:                "京东视频 Prompt 编排脚本（v1.1.1 全行业6部位路由纠偏 + 冬季绿叶0.36阈值统一 + 9:16底部小黄车避让首镜 + MAGI-2前置门禁）已就绪。",
-		},
-		{
-			SkillCode:             SkillCodeJdSeedAssetDistiller,
-			DefaultName:           "视觉素材提炼",
-			ProjectKeys:           []string{"jd_graphic"},
-			Version:               "8.0.0",
-			Capabilities:          []string{"multimodal", "image", "skill_agent"},
-			MountOnlyIfDiskExists: false,
-			FallbackFiles:         distillerFiles,
-			DriftSyncPaths:        distillerSync,
-			EnvLog:                "视觉素材清洗与动态提炼引擎（v8.0.0 7步敏捷清洗流水线 + 分文件夹初筛 + <48GB Qwen-Image-2.1-Turbo 6步高画质 / >=48GB FLUX.2-klein-9B + 场景8池/动作7池 + 安全加固）已内置纳管。",
-		},
-		{
-			SkillCode:             SkillCodePhotographerComposition,
-			DefaultName:           "摄影机构图总监",
-			ProjectKeys:           []string{"jd_graphic", "jd_video"},
-			Version:               "2.2.1",
-			Capabilities:          []string{"image", "skill_agent"},
-			MountOnlyIfDiskExists: false,
-			FallbackFiles:         compFiles,
-			DriftSyncPaths:        compSync,
-			EnvLog:                "摄影师构图与手机焦段总监（v2.2.1 抗锯齿高清净底重排 + 四象限二创 + 768×1336 iOS二段式取景导引）已内置纳管。",
 		},
 	}
 
@@ -361,6 +333,13 @@ func EnsureBuiltinCenterSkills(st *store.Store, actor string) (int64, error) {
 			}
 			firstSkillID = id
 		}
+	}
+	// 自动退役已下线的旧路线内置技能，避免重启后重新挂载残留条目
+	for _, deprecatedCode := range []string{"jd-seed-asset-distiller", "photographer-composition"} {
+		if oldSkill := skillByCode[deprecatedCode]; oldSkill != nil && oldSkill.ID > 0 {
+			_ = st.DeleteCenterSkill(oldSkill.ID)
+		}
+		_ = os.RemoveAll(resolveNormalizedSkillDir(st, deprecatedCode))
 	}
 	ensureLegacyJdGraphicSopMaterialSynced(st, actor)
 	return firstSkillID, nil

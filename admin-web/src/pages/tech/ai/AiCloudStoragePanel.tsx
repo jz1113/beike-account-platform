@@ -372,7 +372,9 @@ export const AiCloudStoragePanel: React.FC = () => {
       });
       const summary = [
         `多视图压缩 ${res.multiviewConverted} 张`,
-        `空镜/人设压缩 ${res.visualAssetsConverted} 张`,
+        res.visualAssetsConverted > 0
+          ? `历史视觉资产压缩 ${res.visualAssetsConverted} 张`
+          : '纯文本摄影剧本（0原图免占用云存储）',
         res.cloudConfigured
           ? `同步资产 ${res.cloudSyncedAssets + res.cloudSyncedMultiviews} 项，图文成片上云 ${res.cloudSyncedPosts ?? 0} 篇`
           : '云端未开启（仅本地瘦身）',
@@ -1044,8 +1046,8 @@ export const AiCloudStoragePanel: React.FC = () => {
                   name="jdAssetsPrefix"
                   label={
                     <span className={styles.labelRow}>
-                      <span>京东资产库</span>
-                      <span className={styles.labelMeta}>空镜与多视图</span>
+                      <span>京东商品与资产前缀</span>
+                      <span className={styles.labelMeta}>16:9多视图</span>
                     </span>
                   }
                 >
@@ -1071,7 +1073,7 @@ export const AiCloudStoragePanel: React.FC = () => {
               </span>
             </Tooltip>
             <div className={styles.footerActions}>
-              <Tooltip title="压缩本地存量多视图与视觉资产并同步上传至云端">
+              <Tooltip title="压缩本地存量商品多视图与成片并同步上传至云端（纯文本摄影剧本 0 原图免占云存储）">
                 <Button
                   type="text"
                   htmlType="button"

@@ -233,6 +233,29 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
   const bodyZoneMeta = getBodyZoneMeta(
     bodyZone || (isObjectMode ? 'object' : ''),
   );
+  const dataRec = (data || {}) as Record<string, unknown>;
+  const rawRouteMode = (
+    data?.routeMode ||
+    data?.route_mode ||
+    data?.fusion_mode ||
+    data?.fusionMode ||
+    ''
+  ).trim();
+  const recipeTitleText = readStringField(
+    dataRec,
+    'recipe_title',
+    'recipeTitle',
+  );
+  const recipeUidText = readStringField(dataRec, 'recipe_uid', 'recipeUid');
+  const recipeToneKey = readStringField(dataRec, 'tone_key', 'toneKey');
+  const recipeSensorPreset = readStringField(
+    dataRec,
+    'sensor_preset',
+    'sensorPreset',
+  );
+  const isRecipeGridMode =
+    rawRouteMode.toLowerCase().includes('recipe-grid') ||
+    Boolean(recipeUidText);
 
   const effectiveMultiviewUrl = (
     data?.multiviewUrl ||
@@ -383,13 +406,18 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
     const items: OrderedPromptRefItem[] = [
       {
         tag: '@图1',
-        title: '16:9 商品多视图锚点',
+        title: isRecipeGridMode
+          ? '16:9 商品多视图（0原图唯一真值锚点）'
+          : '16:9 商品多视图锚点',
         role: hasBack ? '正/侧/背唯一实物真值' : '正/侧唯一实物真值（禁背面）',
         aspectRatio: '16 / 9',
         imageUrl: effectiveMultiviewUrl,
         badgeColor: 'blue',
       },
     ];
+    if (isRecipeGridMode) {
+      return items;
+    }
     let nextIdx = 2;
     if (runMode === 'single') {
       const refSrc = (selectedShot?.personaRefSource || '').trim();
@@ -480,6 +508,7 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
   }, [
     data?.multiview_meta,
     data?.multiviewMeta,
+    isRecipeGridMode,
     effectiveMultiviewUrl,
     runMode,
     useVisualAssets,
@@ -566,7 +595,7 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
             />
             <Space size={6}>
               <Text type="secondary" style={{ fontSize: 12.5 }}>
-                联动视觉资产库
+                {isRecipeGridMode ? '联动摄影剧本库' : '联动视觉资产库'}
               </Text>
               <Switch
                 size="small"
@@ -637,12 +666,40 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
                 data.routeMode ||
                 data.route_mode) && (
                 <Tag
-                  color={hasStilllifePose ? 'gold' : 'blue'}
+                  color={
+                    isRecipeGridMode
+                      ? 'magenta'
+                      : hasStilllifePose
+                        ? 'gold'
+                        : 'blue'
+                  }
                   style={{ margin: 0 }}
                 >
-                  {hasStilllifePose
-                    ? '三图融合 · 静物构图稿'
-                    : `路由：${data.fusion_mode || data.fusionMode || data.routeMode || data.route_mode}`}
+                  {isRecipeGridMode
+                    ? '剧本四宫格（1参考图 · 0原图）'
+                    : hasStilllifePose
+                      ? '三图融合 · 静物构图稿'
+                      : `路由：${data.fusion_mode || data.fusionMode || data.routeMode || data.route_mode}`}
+                </Tag>
+              )}
+              {(recipeTitleText || recipeUidText) && (
+                <Tag color="purple" style={{ margin: 0 }}>
+                  剧本：{recipeTitleText || recipeUidText}
+                </Tag>
+              )}
+              {recipeToneKey && (
+                <Tag color="geekblue" style={{ margin: 0 }}>
+                  影调：{recipeToneKey}
+                </Tag>
+              )}
+              {recipeSensorPreset && (
+                <Tag color="cyan" style={{ margin: 0 }}>
+                  微柔化：{recipeSensorPreset}
+                </Tag>
+              )}
+              {isRecipeGridMode && (
+                <Tag color="green" style={{ margin: 0 }}>
+                  主力容灾：gpt-image-2 → seedream-v5.5 → v5-flash
                 </Tag>
               )}
               <Tag
@@ -654,7 +711,7 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
                 style={{ margin: 0 }}
               >
                 {data.usedOrchestrator || data.used_orchestrator
-                  ? `Skill 图文Prompt编排 ${data.version || 'v4.0'}`
+                  ? `Skill 图文Prompt编排 ${data.version || 'v5.0.0'}`
                   : '兜底编排规则'}
               </Tag>
               {mmMeta.multimodalUsed && (
@@ -714,12 +771,17 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
             <Alert
               type="warning"
               showIcon
-              title="已智能跳过：缺匹配场景/资产（已拦截盲目生图）"
+              title={
+                mmMeta.skipReason?.includes('资产库为空') ||
+                mmMeta.skipReason?.includes('剧本库为空')
+                  ? '摄影剧本库为空（已拦截盲目生图）'
+                  : '已智能跳过：缺匹配摄影剧本（已拦截盲目生图）'
+              }
               description={
                 <Flex vertical gap={4}>
                   <span>
                     {mmMeta.skipReason ||
-                      '当前商品使用环境与视觉资产库空镜不匹配，已自动跳过。'}
+                      '当前商品与摄影剧本库暂未匹配，已自动跳过以防穿帮。'}
                   </span>
                   {mmMeta.productVisualFacts && (
                     <Text type="secondary" style={{ fontSize: 12 }}>
@@ -784,7 +846,7 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
                     {orderedRefs.length} 数字引用）
                   </span>
                 </Space>
-                {!isObjectMode && (
+                {!isObjectMode && !isRecipeGridMode && (
                   <Space size={8} wrap>
                     {personaExprRule && (
                       <Text

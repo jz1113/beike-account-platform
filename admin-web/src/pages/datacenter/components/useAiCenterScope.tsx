@@ -213,15 +213,27 @@ export function useAiCenterScope() {
     return map;
   }, [aiProjects]);
 
+  const accessAiEnabledSet = useMemo(
+    () => new Set<string>(access.aiEnabledProjects || []),
+    [access.aiEnabledProjects],
+  );
+
   const enabledProjectKeys = useMemo<ConcreteGovernanceBiz[]>(() => {
     if (aiProjects.length === 0) {
-      return authorizedProjectKeys;
+      if (isPlatformAdmin) return authorizedProjectKeys;
+      return authorizedProjectKeys.filter((pk) => accessAiEnabledSet.has(pk));
     }
     return authorizedProjectKeys.filter((pk) => {
       const cfg = projectConfigMap[pk];
       return cfg ? cfg.aiEnabled : true;
     });
-  }, [aiProjects.length, authorizedProjectKeys, projectConfigMap]);
+  }, [
+    aiProjects.length,
+    authorizedProjectKeys,
+    projectConfigMap,
+    isPlatformAdmin,
+    accessAiEnabledSet,
+  ]);
 
   const urlProject = searchParams.get(
     'project',
@@ -312,10 +324,16 @@ export const AiScopeSelect: React.FC<{
   value,
   onChange,
 }) => {
+  const access = useAccess();
   const authorizedSet = useMemo(
     () => new Set(authorizedProjectKeys),
     [authorizedProjectKeys],
   );
+  const accessAiEnabledSet = useMemo(
+    () => new Set<string>(access.aiEnabledProjects || []),
+    [access.aiEnabledProjects],
+  );
+  const hasLoadedProjectConfigs = Object.keys(projectConfigMap).length > 0;
 
   const options = useMemo<
     NonNullable<SelectProps<AiScopeValue>['options']>
@@ -325,8 +343,12 @@ export const AiScopeSelect: React.FC<{
         const deptMeta = SUPPLIER_DEPT_META[dk];
         const projects = deptMeta.projects.filter((pk) => {
           if (!authorizedSet.has(pk)) return false;
-          if (!isPlatformAdmin && projectConfigMap[pk]?.aiEnabled === false) {
-            return false;
+          if (!isPlatformAdmin) {
+            if (hasLoadedProjectConfigs) {
+              if (projectConfigMap[pk]?.aiEnabled === false) return false;
+            } else if (!accessAiEnabledSet.has(pk)) {
+              return false;
+            }
           }
           return true;
         });
@@ -390,7 +412,14 @@ export const AiScopeSelect: React.FC<{
       },
       ...groups,
     ];
-  }, [allowedDepts, authorizedSet, isPlatformAdmin, projectConfigMap]);
+  }, [
+    allowedDepts,
+    authorizedSet,
+    isPlatformAdmin,
+    projectConfigMap,
+    hasLoadedProjectConfigs,
+    accessAiEnabledSet,
+  ]);
 
   return (
     <Select<AiScopeValue>

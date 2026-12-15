@@ -12,6 +12,7 @@ import (
 	"image"
 	"image/jpeg"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -42,8 +43,10 @@ type JdAutoGeneratePostReq struct {
 	UseVisualAssets    *bool         `json:"useVisualAssets"`
 	Mode               string        `json:"mode"`
 	EnvMode            string        `json:"envMode"`
+	SlotStrategy       string        `json:"slotStrategy"`
 	AspectRatio        string        `json:"aspectRatio"`
 	ImageModel         string        `json:"imageModel"`
+	PreferredRecipeUID string        `json:"preferredRecipeUid,omitempty"`
 	StrictSelfHost     bool          `json:"strictSelfHost"`
 	ForceRegenerate    bool          `json:"forceRegenerate"`
 	ImageSem           chan struct{} `json:"-"`
@@ -56,6 +59,8 @@ type jdPostResolvedRouteCtxKey struct{}
 type jdPostImageRoute struct {
 	imageModel          string
 	targetSiteID        int64
+	unitPriceRMB        float64
+	costRouteReason     string
 	minGenArea          *int
 	strictSelfHost      bool // 生图阶段锁定自建站点（包含用户显式 req.StrictSelfHost 或 0 额度强切）
 	quotaForcedSelfHost bool // 仅因 0 额度触发配额门禁强切自建时为 true，用于阻断下游商业 VLM/文案穿透
@@ -121,7 +126,20 @@ func (s *Server) resolveJdPostImageModelRoute(
 		} else if req.StrictSelfHost {
 			return jdPostImageRoute{}, http.StatusServiceUnavailable, fmt.Errorf("已锁定仅自建 MiniMax-H3-Image（strictSelfHost=true），当前隧道未连通：%s", probeMsg)
 		} else {
-			route.imageModel = s.pickJdPostImageModel("gemini-nano-banana-2.1-4k")
+			route.imageModel = s.pickJdPostImageModel("gpt-image-2")
+		}
+	} else if !req.StrictSelfHost && runMode == "grid" && strings.TrimSpace(req.ImageModel) == "" && strings.EqualFold(resolved.CostRoutingMode, "cheapest_ready") && s.store != nil {
+		// 显式开启按渠道最低单价路由时，才在候选池中按单价升序优选（默认 primary_failover 严格以主力模型 gpt-image-2 优先）
+		sites, _ := s.store.ListAiProviderSites(true)
+		catalog, _ := s.store.ListAiModels()
+		rctx := aigateway.RouteMatchContext{ProjectKey: "jd_graphic", TokenIsolationMode: resolved.TokenIsolationMode}
+		if best, _, ok := aigateway.SelectCostAwareImageRoute(sites, catalog, resolved.CandidateImageModels, rctx); ok {
+			route.imageModel = best.ModelID
+			route.targetSiteID = best.SiteID
+			route.unitPriceRMB = best.UnitPriceRMB
+			route.costRouteReason = fmt.Sprintf("按单价优选：%s@%s (¥%.2f)", best.ModelID, best.SiteName, best.UnitPriceRMB)
+		} else {
+			route.imageModel = s.pickJdPostImageModel(resolved.ImageModel)
 		}
 	} else if wantModel == "" || wantModel == "auto" {
 		if runMode == "grid" {
@@ -561,7 +579,11 @@ func (s *Server) GenerateOneJdSkuPost(
 	if req.UseVisualAssets != nil {
 		useVisualAssets = *req.UseVisualAssets
 	}
-	orchResult := s.orchestrateJdPostWithSkill(ctx, sku, mv, mvRaw, mvRef, slotIndex, useVisualAssets, req.PromptSkillID, runMode, req.EnvMode, false)
+	orchCtx := withJdSlotStrategyOverride(ctx, req.SlotStrategy)
+	if prefUID := strings.TrimSpace(req.PreferredRecipeUID); prefUID != "" {
+		orchCtx = withJdPreferredRecipeUID(orchCtx, prefUID)
+	}
+	orchResult := s.orchestrateJdPostWithSkill(orchCtx, sku, mv, mvRaw, mvRef, slotIndex, useVisualAssets, req.PromptSkillID, runMode, req.EnvMode, false)
 	if orchResult.QuotaStatusCode != 0 {
 		return nil, orchResult.QuotaStatusCode, errors.New(orchResult.QuotaError)
 	}
@@ -617,7 +639,9 @@ func (s *Server) GenerateOneJdSkuPost(
 
 	resParam := firstNonEmptySkillText(strings.TrimSpace(resolved.ImageResolution), "2K")
 	lowImgModelForRes := strings.ToLower(imageModel)
-	if strings.HasSuffix(lowImgModelForRes, "-2k") {
+	if strings.HasSuffix(lowImgModelForRes, "-8k") {
+		resParam = "8K"
+	} else if strings.HasSuffix(lowImgModelForRes, "-2k") || (aigateway.IsSeedream55Model(imageModel) && strings.Contains(lowImgModelForRes, "flash")) {
 		resParam = "2K"
 	} else if strings.HasSuffix(lowImgModelForRes, "-4k") || aigateway.IsGptImageModel(imageModel) || runMode == "grid" {
 		resParam = "4K"
@@ -749,7 +773,128 @@ func (s *Server) GenerateOneJdSkuPost(
 		}
 	}
 
-	if !stagingReused && runMode == "single" {
+	var qaReport *JdClientQAReport
+	var totalGridImageCostRMB float64
+	var gridGenAttempts int
+	var excludedRecipeUIDs []string
+	var retryFromRecipeUID string
+	var lastGridFailoverFromModel string
+	var lastGridCircuitSkipped []string
+	var lastGridUsedModel string
+
+	isHybridSingleRoute := strings.EqualFold(fusion.RouteMode, "hybrid-single-3ref") || strings.EqualFold(fusion.RouteMode, "hybrid-single-2ref")
+	if !stagingReused && isHybridSingleRoute && len(orchResult.SingleRepairPrompts) == 4 {
+		// 实拍空镜单张满画质模式（hybrid_single）：已有 16:9 人物多视图，直接 4 路并发生成 2480x3312 单图
+		var wgHybrid sync.WaitGroup
+		var shotErrs [4]error
+		var costMu sync.Mutex
+		for idx := 0; idx < 4; idx++ {
+			wgHybrid.Add(1)
+			go func(shotIdx int) {
+				defer wgHybrid.Done()
+				if !acquireSem() {
+					shotErrs[shotIdx] = ctx.Err()
+					return
+				}
+				defer releaseSem()
+				pRefs := make([]string, 0, 3)
+				if mvRef != "" {
+					pRefs = append(pRefs, mvRef)
+				}
+				var panelEmptyRef string
+				if shotIdx < len(orchResult.EmptyPanelPaths) && strings.TrimSpace(orchResult.EmptyPanelPaths[shotIdx]) != "" {
+					if st, sErr := os.Stat(orchResult.EmptyPanelPaths[shotIdx]); sErr == nil && !st.IsDir() {
+						panelEmptyRef = orchResult.EmptyPanelPaths[shotIdx]
+					}
+				}
+				if panelEmptyRef == "" && shotIdx < len(orchResult.EmptyPanelURLs) && isHTTPURL(orchResult.EmptyPanelURLs[shotIdx]) {
+					panelEmptyRef = orchResult.EmptyPanelURLs[shotIdx]
+				}
+				if panelEmptyRef == "" {
+					panelEmptyRef = orchResult.EmptyGridPath
+				}
+				if panelEmptyRef != "" {
+					pRefs = append(pRefs, panelEmptyRef)
+				}
+				if strings.EqualFold(fusion.RouteMode, "hybrid-single-3ref") && strings.TrimSpace(orchResult.PersonaImagePath) != "" {
+					pRefs = append(pRefs, orchResult.PersonaImagePath)
+				}
+				task, sErr := aigateway.SubmitImageGeneration(ctx, s.store, aigateway.ImageInvokeRequest{
+					Model:              imageModel,
+					Prompt:             sanitizeJdSafetyPromptTerms(orchResult.SingleRepairPrompts[shotIdx]),
+					AspectRatio:        aspect,
+					Resolution:         resParam,
+					Size:               aigateway.ResolveJdFourGridImageSize(imageModel, aspect),
+					Quality:            qualityParam,
+					Refs:               pRefs,
+					SiteID:             targetSiteID,
+					ExcludeSiteIDs:     baseExcludedSites,
+					StrictSelfHost:     route.strictSelfHost,
+					ScopeType:          "project",
+					ProjectKey:         "jd_graphic",
+					DisablePE:          true,
+					CreatedBy:          actorName,
+					OwnerSubject:       ownerSubject,
+					ClientIP:           clientIP,
+					AllowLocalRefPaths: true,
+					Extra: map[string]any{
+						"asset_route_mode": fusion.RouteMode,
+						"mode":             "hybrid_single",
+						"shot_index":       shotIdx + 1,
+						"recipe_uid":       orchResult.RecipeUID,
+					},
+				})
+				var doneTask *model.AiTask
+				if sErr == nil {
+					doneTask, sErr = s.pollAiTaskUntilTerminal(ctx, task, 10*time.Minute)
+				}
+				if sErr != nil || doneTask == nil || len(doneTask.ResultURLs) == 0 {
+					shotErrs[shotIdx] = fmt.Errorf("实拍单张第 %d 镜生图失败：%v", shotIdx+1, sErr)
+					return
+				}
+				img, dErr := s.decodeImageFromGatewayURL(ctx, sku.ID, doneTask.ResultURLs[0])
+				if dErr != nil {
+					shotErrs[shotIdx] = fmt.Errorf("实拍单张第 %d 镜下载解码失败：%w", shotIdx+1, dErr)
+					return
+				}
+				jpgBytes, rErr := resizeAndCropSingleImageTo3x4JPEG(img)
+				if rErr != nil {
+					shotErrs[shotIdx] = fmt.Errorf("实拍单张第 %d 镜缩放裁切失败：%w", shotIdx+1, rErr)
+					return
+				}
+				if resolved.EnableSensorSoften {
+					if decImg, _, decErr := image.Decode(bytes.NewReader(jpgBytes)); decErr == nil && decImg != nil {
+						if soft, pErr := ApplyPhoneSensorMicroFilmWithOptions(decImg, SensorMicroFilmOptions{
+							SensorPreset:      orchResult.SensorPreset,
+							ModelName:         imageModel,
+							ColorDNA:          orchResult.ColorDNA,
+							HybridSceneAnchor: true,
+						}, shotIdx); pErr == nil && len(soft) > 0 {
+							jpgBytes = soft
+						}
+					}
+				}
+				panels[shotIdx] = jpgBytes
+				taskIDs[shotIdx] = doneTask.TaskID
+				costMu.Lock()
+				if doneTask.EstimatedCostRMB > 0 {
+					totalGridImageCostRMB += doneTask.EstimatedCostRMB
+				} else if route.unitPriceRMB > 0 {
+					totalGridImageCostRMB += route.unitPriceRMB
+				}
+				costMu.Unlock()
+			}(idx)
+		}
+		wgHybrid.Wait()
+		for idx := 0; idx < 4; idx++ {
+			if shotErrs[idx] != nil {
+				return nil, aiInvokeErrorStatus(shotErrs[idx]), shotErrs[idx]
+			}
+		}
+		primaryTaskID = taskIDs[0]
+		lastGridUsedModel = imageModel
+		gridGenAttempts = 4
+	} else if !stagingReused && runMode == "single" {
 		shots := orchResult.ShotsPlan
 		if len(shots) < 4 {
 			fbPlans, _ := compileJdSingleShotFallbackPrompts(sku, mv, slotIndex, orchResult.BodyZone)
@@ -795,32 +940,38 @@ func (s *Server) GenerateOneJdSkuPost(
 				return "", ""
 			}
 			sp := shots[shotIdx]
-			posePath := strings.TrimSpace(sp.RecomposedPosePath)
-			if posePath == "" {
-				posePath = strings.TrimSpace(sp.PosePath)
-			} else if st, sErr := os.Stat(posePath); sErr != nil || st.IsDir() {
-				posePath = strings.TrimSpace(sp.PosePath)
-			}
-			if posePath == "" && strings.TrimSpace(sp.PoseUID) != "" && shotIdx < len(orchResult.PosePaths) {
-				posePath = strings.TrimSpace(orchResult.PosePaths[shotIdx])
-			}
 			poseURI := ""
-			if posePath != "" {
-				if uri, pErr := fileToImageDataURI(posePath); pErr == nil {
-					poseURI = uri
+			poseAllowed := sp.UsePoseRef == nil || *sp.UsePoseRef
+			if poseAllowed {
+				posePath := strings.TrimSpace(sp.RecomposedPosePath)
+				if posePath == "" {
+					posePath = strings.TrimSpace(sp.PosePath)
+				} else if st, sErr := os.Stat(posePath); sErr != nil || st.IsDir() {
+					posePath = strings.TrimSpace(sp.PosePath)
+				}
+				if posePath == "" && strings.TrimSpace(sp.PoseUID) != "" && shotIdx < len(orchResult.PosePaths) {
+					posePath = strings.TrimSpace(orchResult.PosePaths[shotIdx])
+				}
+				if posePath != "" {
+					if uri, pErr := fileToImageDataURI(posePath); pErr == nil {
+						poseURI = uri
+					}
 				}
 			}
 			shotEnvURI := ""
-			if zep := strings.TrimSpace(sp.ZoomedEnvPath); zep != "" {
-				shotEnvURI = envCache[zep]
-			}
-			if shotEnvURI == "" {
-				if ep := strings.TrimSpace(sp.EnvPath); ep != "" {
-					shotEnvURI = envCache[ep]
+			envAllowed := sp.UseEnvRef == nil || *sp.UseEnvRef
+			if envAllowed {
+				if zep := strings.TrimSpace(sp.ZoomedEnvPath); zep != "" {
+					shotEnvURI = envCache[zep]
 				}
-			}
-			if shotEnvURI == "" {
-				shotEnvURI = globalEnvDataURI
+				if shotEnvURI == "" {
+					if ep := strings.TrimSpace(sp.EnvPath); ep != "" {
+						shotEnvURI = envCache[ep]
+					}
+				}
+				if shotEnvURI == "" {
+					shotEnvURI = globalEnvDataURI
+				}
 			}
 			return poseURI, shotEnvURI
 		}
@@ -1022,111 +1173,356 @@ func (s *Server) GenerateOneJdSkuPost(
 					return nil, aiInvokeErrorStatus(shotErrs[idx]), fmt.Errorf("Stage-B 第 %d 镜头失败：%w", idx+1, shotErrs[idx])
 				}
 			}
-			fusion.RouteMode = "wearable-live-anchor-4ref"
+			maxStageBRefs := 2
+			for _, idx := range stageBIndices {
+				if idx < len(orchResult.ShotsPlan) && len(orchResult.ShotsPlan[idx].RefRoles) > maxStageBRefs {
+					maxStageBRefs = len(orchResult.ShotsPlan[idx].RefRoles)
+				}
+			}
+			fusion.RouteMode = fmt.Sprintf("wearable-live-anchor-%dref", maxStageBRefs)
 		}
 		primaryTaskID = taskIDs[0]
 	} else if !stagingReused {
-		extraGateway := map[string]any{
-			"asset_route_mode":  fusion.RouteMode,
-			"used_orchestrator": orchResult.UsedOrchestrator,
-			"mode":              "grid",
+		isManagedRecipeGrid := func(rm string) bool {
+			low := strings.ToLower(strings.TrimSpace(rm))
+			return low == "recipe-grid-1ref" || low == "hybrid-grid-3ref" || low == "hybrid-grid-2ref"
 		}
-		if orchResult.RecommendedLora != nil {
-			extraGateway["recommended_lora"] = orchResult.RecommendedLora
+		maxQARetries := 0
+		if resolved.EnableClientQA && isManagedRecipeGrid(fusion.RouteMode) && resolved.QARetryLimit > 0 {
+			maxQARetries = resolved.QARetryLimit
 		}
-
-		var gridImg image.Image
-		var doneTask *model.AiTask
-		var lastErr error
-		excludedSites := append([]int64(nil), baseExcludedSites...)
-		curGridPrompt := sanitizeJdSafetyPromptTerms(fusion.Prompt)
-		curGridRefs := append([]string(nil), fusion.Refs...)
-		for attempt := 0; attempt <= 2; attempt++ {
-			if ctx.Err() != nil {
-				lastErr = ctx.Err()
-				break
-			}
-			if !acquireSem() {
-				lastErr = ctx.Err()
-				break
-			}
-			task, tErr := aigateway.SubmitImageGeneration(ctx, s.store, aigateway.ImageInvokeRequest{
-				Model:              imageModel,
-				Prompt:             curGridPrompt,
-				AspectRatio:        aspect,
-				Resolution:         resParam,
-				Quality:            qualityParam,
-				Refs:               curGridRefs,
-				Lora:               recLoraName,
-				LoraScale:          recLoraScale,
-				MinGenerationArea:  minGenArea,
-				SiteID:             targetSiteID,
-				ExcludeSiteIDs:     excludedSites,
-				StrictSelfHost:     route.strictSelfHost,
-				ScopeType:          "project",
-				ProjectKey:         "jd_graphic",
-				DisablePE:          true,
-				Extra:              extraGateway,
-				CreatedBy:          actorName,
-				OwnerSubject:       ownerSubject,
-				ClientIP:           clientIP,
-				AllowLocalRefPaths: true,
-			})
-			var polledTask *model.AiTask
-			if tErr == nil {
-				polledTask, tErr = s.pollAiTaskUntilTerminal(ctx, task, 10*time.Minute)
-				// 内容安全拒单时绝不把健康生图站点拉黑到 excludedSites（否则重试将撞向失效主站）
-				if tErr != nil && task != nil && task.SiteID > 0 && !isAiContentSafetyError(tErr) {
-					excludedSites = appendUniqueSiteID(excludedSites, task.SiteID)
-				}
-			} else if task != nil && task.SiteID > 0 && !isAiContentSafetyError(tErr) {
-				excludedSites = appendUniqueSiteID(excludedSites, task.SiteID)
-			}
-			releaseSem()
-
-			if tErr == nil && polledTask != nil && len(polledTask.ResultURLs) > 0 {
-				decodedImg, dErr := s.decodeImageFromGatewayURL(ctx, sku.ID, polledTask.ResultURLs[0])
-				if dErr == nil {
-					gridImg = decodedImg
-					doneTask = polledTask
-					lastErr = nil
+		for qaRound := 0; qaRound <= maxQARetries; qaRound++ {
+			if qaRound > 0 {
+				// QA 终检 FAIL 自动换剧本重抽（最多 1 次，严格排除前一次失败剧本）
+				retryCtx := withJdExcludedRecipeUIDs(orchCtx, excludedRecipeUIDs)
+				reOrch := s.orchestrateJdPostWithSkill(retryCtx, sku, mv, mvRaw, mvRef, slotIndex, useVisualAssets, req.PromptSkillID, runMode, req.EnvMode, false)
+				if reOrch.QuotaStatusCode != 0 || reOrch.Skipped || strings.TrimSpace(reOrch.Input.Prompt) == "" {
 					break
 				}
-				lastErr = fmt.Errorf("下载或解析四宫格生图结果失败：%w", dErr)
-			} else {
-				lastErr = fmt.Errorf("四宫格生图失败：%v", tErr)
+				orchResult = reOrch
+				fusion = reOrch.Input
 			}
 
-			if isAiHardQuotaError(lastErr.Error()) || attempt == 2 {
-				break
+			extraGateway := map[string]any{
+				"asset_route_mode":  fusion.RouteMode,
+				"used_orchestrator": orchResult.UsedOrchestrator,
+				"mode":              "grid",
 			}
-			if isAiContentSafetyError(lastErr) {
-				curGridPrompt, curGridRefs = downgradeGridRequestForSafety(curGridPrompt, curGridRefs)
-				extraGateway["safety_downgraded"] = true
+			if orchResult.RecommendedLora != nil {
+				extraGateway["recommended_lora"] = orchResult.RecommendedLora
 			}
-			select {
-			case <-ctx.Done():
-				return nil, http.StatusRequestTimeout, ctx.Err()
-			case <-time.After(2 * time.Second):
+			if orchResult.RecipeUID != "" {
+				extraGateway["recipe_uid"] = orchResult.RecipeUID
 			}
-		}
-		if lastErr != nil {
-			return nil, aiInvokeErrorStatus(lastErr), lastErr
-		}
-		gridMasterSize = fmt.Sprintf("%dx%d", gridImg.Bounds().Dx(), gridImg.Bounds().Dy())
-		var masterBuf bytes.Buffer
-		if mErr := jpeg.Encode(&masterBuf, gridImg, &jpeg.Options{Quality: 95}); mErr == nil {
-			gridMasterBytes = masterBuf.Bytes()
-		}
+			if orchResult.PersonaUID != "" {
+				extraGateway["persona_uid"] = orchResult.PersonaUID
+			}
 
-		// 4. 纯 Go 智能去线并裁切缩放为 4 张 1440×1920 JPG
-		splitPanels, sErr := splitJdFourGridTo3x4Panels(gridImg)
-		if sErr != nil {
-			return nil, http.StatusInternalServerError, errors.New("四宫格智能裁切失败：" + sErr.Error())
+			var gridImg image.Image
+			var doneTask *model.AiTask
+			var lastErr error
+			curGridPrompt := sanitizeJdSafetyPromptTerms(fusion.Prompt)
+			curGridRefs := append([]string(nil), fusion.Refs...)
+			if strings.EqualFold(fusion.RouteMode, "recipe-grid-1ref") && mvRef != "" {
+				// 0 原图硬约束：纯文本摄影剧本直出路径严格只传 1 张商品多视图
+				curGridRefs = []string{mvRef}
+			}
+
+			// 三级容灾链 + 进程级熔断器：主用配置模型（默认 gpt-image-2） -> 瘫痪/熔断直切 seedream-v5.5 -> 最终兜底 seedream-v5-flash
+			failoverModels := buildJdGraphicModelFailoverChain(imageModel, route.strictSelfHost)
+			usedGridModel := imageModel
+			failoverFromModel := ""
+			circuitSkipped := make([]string, 0, 2)
+
+		modelFailoverLoop:
+			for tierIdx, tierModel := range failoverModels {
+				hasNextTier := tierIdx+1 < len(failoverModels)
+				allowed, _, openRem := jdGridModelBreaker.Allow(tierModel)
+				if !allowed && hasNextTier {
+					// 进程级熔断生效：0 毫秒跳过已瘫痪模型，直接进入下一级容灾模型（避免万单排队撞死）
+					circuitSkipped = append(circuitSkipped, fmt.Sprintf("%s(冷却剩%ds)", tierModel, int(openRem.Seconds())))
+					log.Printf("[jd-circuit] 跳过熔断中模型 %s (剩余冷却 %v)，直切下一级容灾模型", tierModel, openRem.Round(time.Second))
+					continue
+				}
+
+				tierSiteID := targetSiteID
+				tierStrict := route.strictSelfHost
+				tierExcluded := append([]int64(nil), baseExcludedSites...)
+				tierSize := strings.TrimSpace(resolved.ImageCustomSize)
+				tierRes := resParam
+				tierQuality := qualityParam
+				if tierIdx > 0 {
+					// 切入备选容灾模型时重置站点绑定、重算目标尺寸与分辨率，避免被主模型站点/尺寸限制卡死
+					tierSiteID = 0
+					tierStrict = false
+					tierSize = aigateway.ResolveJdFourGridImageSize(tierModel, aspect)
+					lowTier := strings.ToLower(tierModel)
+					if aigateway.IsSeedream55Model(tierModel) && strings.Contains(lowTier, "flash") {
+						tierRes = "2K"
+					} else {
+						tierRes = "4K"
+					}
+					tierQuality = "high"
+					extraGateway["failover_from_model"] = imageModel
+					extraGateway["failover_tier"] = tierIdx
+				} else if tierSize == "" {
+					tierSize = aigateway.ResolveJdFourGridImageSize(tierModel, aspect)
+				}
+
+				maxTierAttempts := 2
+				if tierIdx == 0 {
+					maxTierAttempts = 3 // 主力模型最多允许 3 次（含跨站重试或内容安全降级重试）
+				}
+				for attempt := 0; attempt < maxTierAttempts; attempt++ {
+					if ctx.Err() != nil {
+						lastErr = ctx.Err()
+						break modelFailoverLoop
+					}
+					if !acquireSem() {
+						lastErr = ctx.Err()
+						break modelFailoverLoop
+					}
+					task, tErr := aigateway.SubmitImageGeneration(ctx, s.store, aigateway.ImageInvokeRequest{
+						Model:              tierModel,
+						Prompt:             curGridPrompt,
+						AspectRatio:        aspect,
+						Resolution:         tierRes,
+						Size:               tierSize,
+						Quality:            tierQuality,
+						Refs:               curGridRefs,
+						Lora:               recLoraName,
+						LoraScale:          recLoraScale,
+						MinGenerationArea:  minGenArea,
+						SiteID:             tierSiteID,
+						ExcludeSiteIDs:     tierExcluded,
+						StrictSelfHost:     tierStrict,
+						ScopeType:          "project",
+						ProjectKey:         "jd_graphic",
+						DisablePE:          true,
+						Extra:              extraGateway,
+						CreatedBy:          actorName,
+						OwnerSubject:       ownerSubject,
+						ClientIP:           clientIP,
+						AllowLocalRefPaths: true,
+					})
+					var polledTask *model.AiTask
+					if tErr == nil {
+						polledTask, tErr = s.pollAiTaskUntilTerminal(ctx, task, 10*time.Minute)
+						// 内容安全拒单时绝不把健康生图站点拉黑到 tierExcluded（否则重试将撞向失效主站）
+						if tErr != nil && task != nil && task.SiteID > 0 && !isAiContentSafetyError(tErr) {
+							tierExcluded = appendUniqueSiteID(tierExcluded, task.SiteID)
+						}
+					} else if task != nil && task.SiteID > 0 && !isAiContentSafetyError(tErr) {
+						tierExcluded = appendUniqueSiteID(tierExcluded, task.SiteID)
+					}
+					releaseSem()
+
+					if tErr == nil && polledTask != nil && len(polledTask.ResultURLs) > 0 {
+						decodedImg, dErr := s.decodeImageFromGatewayURL(ctx, sku.ID, polledTask.ResultURLs[0])
+						if dErr == nil {
+							jdGridModelBreaker.RecordSuccess(tierModel)
+							gridImg = decodedImg
+							doneTask = polledTask
+							lastErr = nil
+							usedGridModel = tierModel
+							if tierIdx > 0 {
+								failoverFromModel = imageModel
+							}
+							break modelFailoverLoop
+						}
+						lastErr = fmt.Errorf("下载或解析四宫格生图结果失败：%w", dErr)
+					} else {
+						lastErr = fmt.Errorf("四宫格生图失败(%s)：%v", tierModel, tErr)
+					}
+
+					if isAiHardQuotaError(lastErr.Error()) {
+						break modelFailoverLoop
+					}
+					if isAiContentSafetyError(lastErr) {
+						// 内容安全拒单仅在当前主模型上降级重试，不触发熔断也不视为模型瘫痪
+						curGridPrompt, curGridRefs = downgradeGridRequestForSafety(curGridPrompt, curGridRefs)
+						extraGateway["safety_downgraded"] = true
+						if attempt+1 >= maxTierAttempts {
+							break modelFailoverLoop
+						}
+					} else if attempt+1 >= maxTierAttempts {
+						// 本级模型全部尝试均因上游瘫痪/5xx/超时失败 -> 记入进程熔断器并切入下一级容灾模型
+						if opened := jdGridModelBreaker.RecordOutageFailure(tierModel, lastErr.Error()); opened {
+							log.Printf("[jd-circuit] 模型 %s 连续故障达到阈值，已触发 5 分钟熔断并切换下一级容灾模型", tierModel)
+						}
+						break
+					}
+					select {
+					case <-ctx.Done():
+						return nil, http.StatusRequestTimeout, ctx.Err()
+					case <-time.After(2 * time.Second):
+					}
+				}
+			}
+			if lastErr != nil {
+				return nil, aiInvokeErrorStatus(lastErr), lastErr
+			}
+			lastGridUsedModel = usedGridModel
+			if failoverFromModel != "" {
+				lastGridFailoverFromModel = failoverFromModel
+				imageModel = usedGridModel
+			}
+			if len(circuitSkipped) > 0 {
+				lastGridCircuitSkipped = circuitSkipped
+			}
+			gridGenAttempts++
+			if doneTask != nil && doneTask.EstimatedCostRMB > 0 {
+				totalGridImageCostRMB += doneTask.EstimatedCostRMB
+			} else if route.unitPriceRMB > 0 {
+				totalGridImageCostRMB += route.unitPriceRMB
+			}
+			gridMasterSize = fmt.Sprintf("%dx%d", gridImg.Bounds().Dx(), gridImg.Bounds().Dy())
+			var masterBuf bytes.Buffer
+			if mErr := jpeg.Encode(&masterBuf, gridImg, &jpeg.Options{Quality: 95}); mErr == nil {
+				gridMasterBytes = masterBuf.Bytes()
+			}
+
+			// 4. 纯 Go 智能去线并裁切缩放为 4 张 1440×1920 JPG
+			splitPanels, sErr := splitJdFourGridTo3x4Panels(gridImg)
+			if sErr != nil {
+				return nil, http.StatusInternalServerError, errors.New("四宫格智能裁切失败：" + sErr.Error())
+			}
+			// 4.5 0 元纯 Go 手机传感器微柔化 / 肤色与商品色保护 + 原片 ColorDNA 校色（实拍空镜锚定模式自动轻量化避免过度偏色）
+			isHybridAnchor := strings.HasPrefix(strings.ToLower(strings.TrimSpace(fusion.RouteMode)), "hybrid-")
+			if resolved.EnableSensorSoften && isManagedRecipeGrid(fusion.RouteMode) {
+				splitPanels = ApplyPhoneSensorMicroFilmPanelsWithOptions(splitPanels, SensorMicroFilmOptions{
+					SensorPreset:      orchResult.SensorPreset,
+					ModelName:         usedGridModel,
+					ColorDNA:          orchResult.ColorDNA,
+					HybridSceneAnchor: isHybridAnchor,
+				})
+			}
+			panels = splitPanels
+			primaryTaskID = doneTask.TaskID
+			taskIDs[0] = doneTask.TaskID
+
+			// 4.6 glm-5.3-flash 甲方 7 项终检 + 局部单格精准补绘兜底 / 整组换剧本重抽飞轮
+			if resolved.EnableClientQA && isManagedRecipeGrid(fusion.RouteMode) {
+				qaPreviews := make([]string, 4)
+				for i := 0; i < 4; i++ {
+					qaPreviews[i] = encodePanelPreviewForCopyVLM(panels[i])
+				}
+				qaModel := strings.TrimSpace(resolved.CopywritingModel)
+				if qaModel == "" {
+					qaModel = "glm-5.3-flash"
+				}
+				rep := s.evaluateJdPostWithClientQA(ctx, sku, mv, mvRef, qaPreviews, orchResult.RecipeUID, qaModel, actorName)
+				if qaRound > 0 {
+					rep.Retried = true
+					rep.RetryFromRecipe = retryFromRecipeUID
+				}
+
+				// 优先判定局部 1~MaxPanelRepairsPerPost 格微瑕 -> 仅花 ¥0.10/格 单张精准补绘原位替换，避免浪费整组重画
+				repairPanels := selectPanelsForSurgicalRepair(rep, resolved.MaxPanelRepairsPerPost)
+				if resolved.EnableSinglePanelRepair && isHybridAnchor && len(repairPanels) > 0 && len(orchResult.SingleRepairPrompts) == 4 {
+					repairedOK := make([]int, 0, len(repairPanels))
+					for _, pNum := range repairPanels {
+						pIdx := pNum - 1
+						panelEmptyRef := ""
+						if pIdx >= 0 && pIdx < len(orchResult.EmptyPanelPaths) && strings.TrimSpace(orchResult.EmptyPanelPaths[pIdx]) != "" {
+							if stInfo, sErr := os.Stat(orchResult.EmptyPanelPaths[pIdx]); sErr == nil && !stInfo.IsDir() {
+								panelEmptyRef = orchResult.EmptyPanelPaths[pIdx]
+							}
+						}
+						if panelEmptyRef == "" && pIdx >= 0 && pIdx < len(orchResult.EmptyPanelURLs) && isHTTPURL(orchResult.EmptyPanelURLs[pIdx]) {
+							panelEmptyRef = orchResult.EmptyPanelURLs[pIdx]
+						}
+						if panelEmptyRef == "" {
+							continue
+						}
+						rRefs := make([]string, 0, 3)
+						if mvRef != "" {
+							rRefs = append(rRefs, mvRef)
+						}
+						rRefs = append(rRefs, panelEmptyRef)
+						if strings.EqualFold(fusion.RouteMode, "hybrid-grid-3ref") && strings.TrimSpace(orchResult.PersonaImagePath) != "" {
+							rRefs = append(rRefs, orchResult.PersonaImagePath)
+						}
+						if !acquireSem() {
+							break
+						}
+						rTask, rErr := aigateway.SubmitImageGeneration(ctx, s.store, aigateway.ImageInvokeRequest{
+							Model:              usedGridModel,
+							Prompt:             sanitizeJdSafetyPromptTerms(orchResult.SingleRepairPrompts[pIdx]),
+							AspectRatio:        aspect,
+							Resolution:         resParam,
+							Size:               aigateway.ResolveJdFourGridImageSize(usedGridModel, aspect),
+							Quality:            qualityParam,
+							Refs:               rRefs,
+							SiteID:             targetSiteID,
+							ExcludeSiteIDs:     baseExcludedSites,
+							StrictSelfHost:     route.strictSelfHost,
+							ScopeType:          "project",
+							ProjectKey:         "jd_graphic",
+							DisablePE:          true,
+							CreatedBy:          actorName,
+							OwnerSubject:       ownerSubject,
+							ClientIP:           clientIP,
+							AllowLocalRefPaths: true,
+							Extra: map[string]any{
+								"asset_route_mode": fusion.RouteMode,
+								"mode":             "single_panel_repair",
+								"repair_panel":     pNum,
+								"recipe_uid":       orchResult.RecipeUID,
+							},
+						})
+						var rDone *model.AiTask
+						if rErr == nil {
+							rDone, rErr = s.pollAiTaskUntilTerminal(ctx, rTask, 8*time.Minute)
+						}
+						releaseSem()
+						if rErr == nil && rDone != nil && len(rDone.ResultURLs) > 0 {
+							if rImg, dErr := s.decodeImageFromGatewayURL(ctx, sku.ID, rDone.ResultURLs[0]); dErr == nil && rImg != nil {
+								if rJpg, cErr := resizeAndCropSingleImageTo3x4JPEG(rImg); cErr == nil && len(rJpg) > 0 {
+									if resolved.EnableSensorSoften {
+										if decR, _, decErr := image.Decode(bytes.NewReader(rJpg)); decErr == nil && decR != nil {
+											if softR, sErr := ApplyPhoneSensorMicroFilmWithOptions(decR, SensorMicroFilmOptions{
+												SensorPreset:      orchResult.SensorPreset,
+												ModelName:         usedGridModel,
+												ColorDNA:          orchResult.ColorDNA,
+												HybridSceneAnchor: true,
+											}, pIdx); sErr == nil && len(softR) > 0 {
+												rJpg = softR
+											}
+										}
+									}
+									panels[pIdx] = rJpg
+									repairedOK = append(repairedOK, pNum)
+									if rDone.EstimatedCostRMB > 0 {
+										totalGridImageCostRMB += rDone.EstimatedCostRMB
+										rep.RepairCostRMB += rDone.EstimatedCostRMB
+									} else if route.unitPriceRMB > 0 {
+										totalGridImageCostRMB += route.unitPriceRMB
+										rep.RepairCostRMB += route.unitPriceRMB
+									}
+								}
+							}
+						}
+					}
+					if len(repairedOK) > 0 {
+						rep.RepairedPanels = repairedOK
+						rep.Verdict = "PASS"
+						rep.Summary = strings.TrimSpace(rep.Summary) + fmt.Sprintf("（已对第 %v 格执行单张 2480×3312 精准补绘原位替换）", repairedOK)
+					}
+				}
+
+				qaReport = &rep
+				if strings.EqualFold(rep.Verdict, "FAIL") && qaRound < maxQARetries && orchResult.RecipeUID != "" {
+					if s.store != nil {
+						_, _ = s.store.RecordJdSceneRecipeQAOutcome(orchResult.RecipeUID, "FAIL", rep.Issues)
+					}
+					retryFromRecipeUID = orchResult.RecipeUID
+					excludedRecipeUIDs = append(excludedRecipeUIDs, orchResult.RecipeUID)
+					continue
+				}
+			}
+			break
 		}
-		panels = splitPanels
-		primaryTaskID = doneTask.TaskID
-		taskIDs[0] = doneTask.TaskID
 	}
 
 	if !stagingReused {
@@ -1418,6 +1814,10 @@ func (s *Server) GenerateOneJdSkuPost(
 		"fusionMode":           fusion.RouteMode,
 		"pose_plan_mode":       orchResult.PosePlanMode,
 		"posePlanMode":         orchResult.PosePlanMode,
+		"slot_strategy":        orchResult.SlotStrategy,
+		"slotStrategy":         orchResult.SlotStrategy,
+		"slot_strategy_label":  orchResult.SlotStrategyLabel,
+		"slotStrategyLabel":    orchResult.SlotStrategyLabel,
 		"image_model":          imageModel,
 		"copywriting_model":    copyModel,
 		"single_prompts":       orchResult.SinglePrompts,
@@ -1458,6 +1858,67 @@ func (s *Server) GenerateOneJdSkuPost(
 		"task_ids":             taskIDs,
 		"created_at":           time.Now().UnixMilli(),
 	}
+	costBreakdown := map[string]any{
+		"image_model":         imageModel,
+		"cost_route_reason":   route.costRouteReason,
+		"grid_attempts":       gridGenAttempts,
+		"grid_image_cost_rmb": math.Round(totalGridImageCostRMB*1000) / 1000,
+		"copy_cost_rmb":       0.004,
+		"qa_cost_rmb":         0.0,
+		"sensor_soften_cost":  0.0,
+		"total_cost_rmb":      math.Round((totalGridImageCostRMB+0.004)*1000) / 1000,
+	}
+	if qaReport != nil && qaReport.EstimatedCost > 0 {
+		qaCalls := 1.0
+		if qaReport.Retried {
+			qaCalls = 2.0
+		}
+		qaCost := qaReport.EstimatedCost * qaCalls
+		costBreakdown["qa_cost_rmb"] = math.Round(qaCost*1000) / 1000
+		costBreakdown["total_cost_rmb"] = math.Round((totalGridImageCostRMB+0.004+qaCost)*1000) / 1000
+	}
+
+	recipeMeta["recipe_uid"] = orchResult.RecipeUID
+	recipeMeta["recipeUid"] = orchResult.RecipeUID
+	recipeMeta["recipe_id"] = orchResult.RecipeID
+	recipeMeta["recipe_title"] = orchResult.RecipeTitle
+	recipeMeta["style_cluster"] = orchResult.StyleCluster
+	recipeMeta["sensor_preset"] = orchResult.SensorPreset
+	recipeMeta["tone_key"] = orchResult.ToneKey
+	recipeMeta["toneKey"] = orchResult.ToneKey
+	recipeMeta["sensor_soften_applied"] = resolved.EnableSensorSoften && (strings.EqualFold(fusion.RouteMode, "recipe-grid-1ref") || strings.HasPrefix(strings.ToLower(fusion.RouteMode), "hybrid-"))
+	recipeMeta["micro_variant_applied"] = orchResult.MicroVariantApplied
+	if orchResult.PersonaUID != "" {
+		recipeMeta["persona_uid"] = orchResult.PersonaUID
+		recipeMeta["personaUid"] = orchResult.PersonaUID
+	}
+	if orchResult.EmptyGridURL != "" {
+		recipeMeta["empty_grid_url"] = orchResult.EmptyGridURL
+		recipeMeta["emptyGridUrl"] = orchResult.EmptyGridURL
+	}
+	if len(orchResult.EmptyPanelURLs) > 0 {
+		recipeMeta["empty_panel_urls"] = orchResult.EmptyPanelURLs
+		recipeMeta["emptyPanelUrls"] = orchResult.EmptyPanelURLs
+	}
+	if qaReport != nil && len(qaReport.RepairedPanels) > 0 {
+		recipeMeta["repaired_panels"] = qaReport.RepairedPanels
+		recipeMeta["repair_cost_rmb"] = math.Round(qaReport.RepairCostRMB*1000) / 1000
+	}
+	if lastGridUsedModel != "" {
+		recipeMeta["actual_image_model"] = lastGridUsedModel
+	}
+	if lastGridFailoverFromModel != "" {
+		recipeMeta["failover_from_model"] = lastGridFailoverFromModel
+		recipeMeta["failoverFromModel"] = lastGridFailoverFromModel
+	}
+	if len(lastGridCircuitSkipped) > 0 {
+		recipeMeta["circuit_breaker_skipped"] = lastGridCircuitSkipped
+	}
+	recipeMeta["cost_breakdown"] = costBreakdown
+	if qaReport != nil {
+		recipeMeta["qa_report"] = qaReport
+	}
+
 	if recipeBytes, rErr := json.MarshalIndent(recipeMeta, "", "  "); rErr == nil {
 		recipePath := filepath.Join(itemDir, "recipe_meta.json")
 		recipeTmp := recipePath + ".tmp"
@@ -1466,31 +1927,44 @@ func (s *Server) GenerateOneJdSkuPost(
 		}
 	}
 	if s.store != nil && savedID > 0 {
-		var recSceneGroup string
-		recEnvUIDs := make([]string, 0, len(orchResult.ShotsPlan))
-		recPoseUIDs := make([]string, 0, len(orchResult.ShotsPlan))
-		for _, sp := range orchResult.ShotsPlan {
-			if recSceneGroup == "" && strings.TrimSpace(sp.SceneGroupID) != "" {
-				recSceneGroup = strings.TrimSpace(sp.SceneGroupID)
+		if strings.TrimSpace(orchResult.RecipeUID) != "" {
+			if uErr := s.store.RecordJdSceneRecipeUsageForContent(
+				savedID, sku.ID, sku.SkuID, slotIndex, orchResult.RecipeUID, time.Now().Unix(),
+			); uErr != nil {
+				log.Printf("[jd-usage] record scene_recipe usage failed content=%d err=%v", savedID, uErr)
+			} else {
+				releaseSkuRecipeSlot(sku.ID, slotIndex)
 			}
-			if eu := strings.TrimSpace(sp.EnvUID); eu != "" {
-				recEnvUIDs = append(recEnvUIDs, eu)
+			if qaReport != nil && (qaReport.Verdict == "PASS" || qaReport.Verdict == "WARN" || qaReport.Verdict == "FAIL") {
+				_, _ = s.store.RecordJdSceneRecipeQAOutcome(orchResult.RecipeUID, qaReport.Verdict, qaReport.Issues)
 			}
-			if pu := strings.TrimSpace(sp.PoseUID); pu != "" {
-				recPoseUIDs = append(recPoseUIDs, pu)
-			}
-		}
-		if recSceneGroup == "" {
-			if sg, ok := orchResult.SelectedAssets["scene_group_id"].(string); ok {
-				recSceneGroup = strings.TrimSpace(sg)
-			}
-		}
-		if uErr := s.store.RecordJdVisualAssetUsageForContent(
-			savedID, sku.ID, sku.SkuID, slotIndex, recSceneGroup, recEnvUIDs, recPoseUIDs, time.Now().Unix(),
-		); uErr != nil {
-			log.Printf("[jd-usage] record usage failed content=%d err=%v", savedID, uErr)
 		} else {
-			releaseSkuRecipeSlot(sku.ID, slotIndex)
+			var recSceneGroup string
+			recEnvUIDs := make([]string, 0, len(orchResult.ShotsPlan))
+			recPoseUIDs := make([]string, 0, len(orchResult.ShotsPlan))
+			for _, sp := range orchResult.ShotsPlan {
+				if recSceneGroup == "" && strings.TrimSpace(sp.SceneGroupID) != "" {
+					recSceneGroup = strings.TrimSpace(sp.SceneGroupID)
+				}
+				if eu := strings.TrimSpace(sp.EnvUID); eu != "" {
+					recEnvUIDs = append(recEnvUIDs, eu)
+				}
+				if pu := strings.TrimSpace(sp.PoseUID); pu != "" {
+					recPoseUIDs = append(recPoseUIDs, pu)
+				}
+			}
+			if recSceneGroup == "" {
+				if sg, ok := orchResult.SelectedAssets["scene_group_id"].(string); ok {
+					recSceneGroup = strings.TrimSpace(sg)
+				}
+			}
+			if uErr := s.store.RecordJdVisualAssetUsageForContent(
+				savedID, sku.ID, sku.SkuID, slotIndex, recSceneGroup, recEnvUIDs, recPoseUIDs, time.Now().Unix(),
+			); uErr != nil {
+				log.Printf("[jd-usage] record usage failed content=%d err=%v", savedID, uErr)
+			} else {
+				releaseSkuRecipeSlot(sku.ID, slotIndex)
+			}
 		}
 	}
 
@@ -1529,6 +2003,11 @@ func (s *Server) GenerateOneJdSkuPost(
 		"recommended_lora":   orchResult.RecommendedLora,
 		"taskId":             primaryTaskID,
 		"taskIds":            taskIDs,
+		"recipeUid":          orchResult.RecipeUID,
+		"sensorPreset":       orchResult.SensorPreset,
+		"styleCluster":       orchResult.StyleCluster,
+		"qaReport":           qaReport,
+		"costBreakdown":      costBreakdown,
 		"recipe":             recipeMeta,
 	}, http.StatusOK, nil
 }
@@ -2631,4 +3110,33 @@ func downgradeSingleShotForSafety(prompt string, refs []string, roles []string) 
 		cleaned = sanitizeAndAlignShotPromptRefs(cleaned, nextRoles)
 	}
 	return cleaned, nextRefs, nextRoles
+}
+
+// buildJdGraphicModelFailoverChain 构造京东图文四宫格三级容灾模型链：
+// 主用配置模型（默认 gpt-image-2） -> 大规模故障时自动切 seedream-v5.5 -> 最终兜底 seedream-v5-flash。
+func buildJdGraphicModelFailoverChain(primaryModel string, strictSelfHost bool) []string {
+	primary := strings.TrimSpace(primaryModel)
+	if primary == "" {
+		primary = "gpt-image-2"
+	}
+	if strictSelfHost {
+		return []string{primary}
+	}
+	chain := []string{primary}
+	appendIfNew := func(m string) {
+		low := strings.ToLower(strings.TrimSpace(m))
+		for _, cur := range chain {
+			cl := strings.ToLower(strings.TrimSpace(cur))
+			if cl == low {
+				return
+			}
+			if low == "doubao-seedream-5-0-flash-260915" && (cl == "seedream-v5-flash" || cl == "seedream-5.0-flash") {
+				return
+			}
+		}
+		chain = append(chain, m)
+	}
+	appendIfNew("seedream-v5.5")
+	appendIfNew("doubao-seedream-5-0-flash-260915")
+	return chain
 }

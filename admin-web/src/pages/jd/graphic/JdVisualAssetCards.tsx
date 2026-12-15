@@ -32,7 +32,11 @@ import {
   type PersonaModalData,
   POSE_CATEGORY_LABEL_MAP,
   parseViewIndexNumber,
+  RECIPE_DOMAIN_LABEL_MAP,
+  RECIPE_SENSOR_PRESET_LABEL_MAP,
   resolvePoseCategory,
+  resolveRecipeSeasonMeta,
+  resolveRecipeToneMeta,
   resolveSceneCarrierType,
   SCENE_CARRIER_LABEL_MAP,
   stripCategoryTitlePrefix,
@@ -389,6 +393,16 @@ export const JdEnvSceneGroupCard: React.FC<JdEnvSceneGroupCardProps> = ({
     0,
   );
 
+  const envCatL2 =
+    first.catL2 || readStringField(firstResolved.meta, 'cat_l2', 'catL2') || '';
+  const envCatL1 =
+    first.catL1 || readStringField(firstResolved.meta, 'cat_l1', 'catL1') || '';
+  const envAestheticTier = (
+    first.aestheticTier ||
+    readStringField(firstResolved.meta, 'aesthetic_tier', 'aestheticTier') ||
+    ''
+  ).toUpperCase();
+
   const compactTags: CompactTagDescriptor[] = [];
   if (groupNeedsAdjust) {
     compactTags.push({
@@ -396,6 +410,26 @@ export const JdEnvSceneGroupCard: React.FC<JdEnvSceneGroupCardProps> = ({
       label: '待调整',
       color: 'warning',
       tooltip: groupAdjustNote || '已移入待调整池并暂停自动调度',
+    });
+  }
+  if (envCatL2 || envCatL1) {
+    compactTags.push({
+      key: 'cat_l12',
+      label: envCatL2 || envCatL1,
+      color: 'geekblue',
+      tooltip: [envCatL1, envCatL2].filter(Boolean).join(' / '),
+    });
+  }
+  if (envAestheticTier && ['S', 'A', 'B'].includes(envAestheticTier)) {
+    compactTags.push({
+      key: 'aesthetic_tier',
+      label: `${envAestheticTier}级`,
+      color:
+        envAestheticTier === 'S'
+          ? 'gold'
+          : envAestheticTier === 'A'
+            ? 'green'
+            : 'default',
     });
   }
   compactTags.push({
@@ -645,6 +679,7 @@ export interface JdSingleVisualAssetCardProps {
   onQuickRestoreActive: (id: number) => void;
   onDeleteAsset: (item: JdVisualAssetItem) => void;
   onOpenPersonaModal: (data: PersonaModalData) => void;
+  onOpenRecipeDetail?: (item: JdVisualAssetItem) => void;
 }
 
 /** 单条视觉资产卡片：区分图片卡（动作/色卡/单张空镜）与一体化文本卡（素人骨相/机位/光影） */
@@ -661,6 +696,7 @@ export const JdSingleVisualAssetCard: React.FC<
   onQuickRestoreActive,
   onDeleteAsset,
   onOpenPersonaModal,
+  onOpenRecipeDetail,
 }) => {
   const { token } = theme.useToken();
   const resolved = resolveVisualAssetTitleAndCode(item);
@@ -674,6 +710,7 @@ export const JdSingleVisualAssetCard: React.FC<
   const isPersona = item.assetKind === 'persona_card';
   const isCamera = item.assetKind === 'camera_card';
   const isLighting = item.assetKind === 'lighting_rule';
+  const isSceneRecipe = item.assetKind === 'scene_recipe';
 
   const displayCardTitle = isColor
     ? stripCategoryTitlePrefix(resolved.title, item.catL3)
@@ -787,6 +824,320 @@ export const JdSingleVisualAssetCard: React.FC<
     });
   };
 
+  if (isSceneRecipe) {
+    const domainKey = (
+      item.categoryDomain ||
+      readStringField(resolved.meta, 'category_domain') ||
+      'apparel_outerwear'
+    ).toLowerCase();
+    const domainLabel = RECIPE_DOMAIN_LABEL_MAP[domainKey] || domainKey;
+    const sensorKey = (
+      item.sensorPreset ||
+      readStringField(resolved.meta, 'sensor_preset') ||
+      'iphone_overcast'
+    ).toLowerCase();
+    const sensorMeta = RECIPE_SENSOR_PRESET_LABEL_MAP[sensorKey] || {
+      label: sensorKey,
+      color: 'blue',
+    };
+    const colorDnaObj = (resolved.meta?.color_dna ||
+      item.colorDna ||
+      {}) as Record<string, unknown>;
+    const toneKey = (
+      item.toneKey ||
+      readStringField(resolved.meta, 'tone_key') ||
+      readStringField(colorDnaObj, 'tone_key') ||
+      'soft_overcast'
+    ).toLowerCase();
+    const toneMeta = resolveRecipeToneMeta(toneKey);
+    const seasonMeta = resolveRecipeSeasonMeta(
+      item.seasonTag || readStringField(resolved.meta, 'season_tag'),
+    );
+    const sceneCategoryLabel =
+      item.sceneCategory || readStringField(resolved.meta, 'scene_category') || '';
+    const styleCluster =
+      item.styleCluster ||
+      readStringField(resolved.meta, 'style_cluster') ||
+      '-';
+    const collarReq =
+      item.collarHoodRequired ||
+      readStringField(resolved.meta, 'collar_hood_required') ||
+      'none';
+    const qaPassRatePct = Math.round((item.qaPassRate ?? 0.8) * 100);
+    const recipeBody = (resolved.meta?.recipe || {}) as Record<string, unknown>;
+    const rawShots = Array.isArray(recipeBody.shots)
+      ? (recipeBody.shots as Array<Record<string, unknown>>)
+      : [];
+    const shotPills = rawShots.slice(0, 4).map((s, idx) => ({
+      index: idx + 1,
+      scale: String(s.shot_scale || `格${idx + 1}`),
+    }));
+    const presenceKey = (
+      item.presenceMode ||
+      readStringField(resolved.meta, 'presence_mode') ||
+      'with_person'
+    ).toLowerCase();
+    const presenceLabel =
+      presenceKey === 'no_person'
+        ? '无人静物'
+        : `有人·${resolved.genderLabel || '中性'}`;
+    const envProse =
+      readStringField(
+        recipeBody,
+        'environment_world',
+        'scene_environment_prose',
+      ) ||
+      item.promptText?.trim() ||
+      '反商业化自然语言摄影剧本（0原图直出）';
+
+    return (
+      <Col xs={24} sm={12} md={12} lg={8}>
+        <Card
+          size="small"
+          variant="outlined"
+          hoverable={Boolean(onOpenRecipeDetail)}
+          onClick={() => onOpenRecipeDetail?.(item)}
+          style={{
+            borderRadius: 10,
+            height: '100%',
+            opacity: item.enabled ? 1 : 0.68,
+            cursor: onOpenRecipeDetail ? 'pointer' : 'default',
+            borderColor:
+              itemStatus === 'needs_adjust'
+                ? token.colorWarningBorder
+                : undefined,
+          }}
+          styles={{
+            body: {
+              padding: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 9,
+              height: '100%',
+            },
+          }}
+        >
+          <Flex justify="space-between" align="center" gap={8}>
+            <Flex align="center" gap={6} style={{ minWidth: 0, flex: 1 }}>
+              <FileTextOutlined
+                style={{ color: token.colorPrimary, flexShrink: 0 }}
+              />
+              <Tooltip title={displayCardTitle}>
+                <Text
+                  strong
+                  ellipsis
+                  style={{ fontSize: 13.5, lineHeight: 1.4 }}
+                >
+                  {displayCardTitle}
+                </Text>
+              </Tooltip>
+            </Flex>
+            <Space size={4} style={{ flexShrink: 0 }}>
+              {item.hasEmptyScene && item.fileUrl ? (
+                <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
+                  实拍空镜
+                </Tag>
+              ) : (
+                <Tag color="default" style={{ margin: 0, fontSize: 11 }}>
+                  纯文本
+                </Tag>
+              )}
+              <Tag color={toneMeta.color} style={{ margin: 0, fontSize: 11 }}>
+                {toneMeta.label}
+              </Tag>
+              <Tag color={sensorMeta.color} style={{ margin: 0, fontSize: 11 }}>
+                {sensorMeta.label}
+              </Tag>
+              {itemStatus === 'needs_adjust' && (
+                <Tag color="warning" style={{ margin: 0, fontSize: 11 }}>
+                  已熔断
+                </Tag>
+              )}
+            </Space>
+          </Flex>
+
+          {item.hasEmptyScene && item.fileUrl && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                borderRadius: 8,
+                overflow: 'hidden',
+                height: 156,
+                border: `1px solid ${token.colorBorderSecondary}`,
+                background: token.colorFillQuaternary,
+              }}
+            >
+              <JdGridPreviewImage
+                rawUrl={buildAssetVersionedUrl(item)}
+                alt={displayCardTitle}
+                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+              />
+            </div>
+          )}
+
+          <Flex gap={4} wrap="wrap" align="center">
+            <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>
+              {domainLabel}
+            </Tag>
+            <Tag color={seasonMeta.color} style={{ margin: 0, fontSize: 11 }}>
+              {seasonMeta.label}
+              {sceneCategoryLabel ? ` · ${sceneCategoryLabel}` : ''}
+            </Tag>
+            <Tag
+              color={presenceKey === 'no_person' ? 'gold' : 'cyan'}
+              style={{ margin: 0, fontSize: 11 }}
+            >
+              {presenceLabel}
+            </Tag>
+            <Tag style={{ margin: 0, fontSize: 11 }}>{styleCluster}</Tag>
+            {collarReq !== 'none' && collarReq !== 'any' && (
+              <Tag color="orange" style={{ margin: 0, fontSize: 11 }}>
+                领帽:{collarReq}
+              </Tag>
+            )}
+            {item.hasBackPose && (
+              <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>
+                含背影(缺背替正)
+              </Tag>
+            )}
+          </Flex>
+
+          {shotPills.length > 0 && (
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+                gap: 4,
+              }}
+            >
+              {shotPills.map((sp) => (
+                <Tooltip
+                  key={`sp-${sp.index}`}
+                  title={`格${sp.index}：${sp.scale}`}
+                >
+                  <div
+                    style={{
+                      padding: '3px 6px',
+                      borderRadius: 6,
+                      background: token.colorFillQuaternary,
+                      border: `1px solid ${token.colorBorderSecondary}`,
+                      fontSize: 11,
+                      textAlign: 'center',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      color: token.colorTextSecondary,
+                    }}
+                  >
+                    {sp.index}.{sp.scale}
+                  </div>
+                </Tooltip>
+              ))}
+            </div>
+          )}
+
+          <div
+            style={{
+              fontSize: 12,
+              lineHeight: 1.5,
+              color: token.colorTextSecondary,
+              display: '-webkit-box',
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: 'vertical',
+              overflow: 'hidden',
+            }}
+          >
+            {envProse}
+          </div>
+
+          <Flex justify="space-between" align="center" gap={6} wrap="wrap">
+            <Space size={4}>
+              <Tag
+                color={qaPassRatePct >= 80 ? 'success' : 'warning'}
+                style={{ margin: 0, fontSize: 11 }}
+              >
+                QA {qaPassRatePct}% ({item.qaPassCount ?? 0}/
+                {item.qaWarnCount ?? 0}/{item.qaFailCount ?? 0})
+              </Tag>
+              <Tag style={{ margin: 0, fontSize: 11 }}>
+                美学 {item.aestheticScore ?? 9}分
+              </Tag>
+            </Space>
+            <Text type="secondary" style={{ fontSize: 11 }}>
+              复用 {item.usageCount ?? 0} 次
+            </Text>
+          </Flex>
+
+          <CardFooterBar
+            checked={item.enabled}
+            disabled={!canAuditAssets}
+            loading={togglingId === item.id}
+            statusLabel={
+              itemStatus === 'needs_adjust'
+                ? '熔断待调整'
+                : item.enabled
+                  ? '已启用'
+                  : '已停用'
+            }
+            onToggle={(checked) => onToggleEnabled(item, checked)}
+            actions={
+              <>
+                {onOpenRecipeDetail && (
+                  <Tooltip title="查看 10 维摄影剧本与 4 格分镜">
+                    <Button
+                      size="small"
+                      type="text"
+                      icon={<EyeOutlined />}
+                      aria-label="查看剧本详情"
+                      style={{
+                        color: token.colorTextTertiary,
+                        paddingInline: 5,
+                      }}
+                      onClick={() => onOpenRecipeDetail(item)}
+                    />
+                  </Tooltip>
+                )}
+                {itemStatus === 'needs_adjust' && canAuditAssets && (
+                  <Tooltip title="恢复剧本至正常调度池">
+                    <Button
+                      size="small"
+                      type="text"
+                      icon={<CheckCircleOutlined />}
+                      onClick={() => onQuickRestoreActive(item.id)}
+                    />
+                  </Tooltip>
+                )}
+                {canAuditAssets && (
+                  <Popconfirm
+                    title="确认删除该摄影剧本？"
+                    description="删除后进入墓碑清单，增量推库不会复活该剧本。"
+                    okText="删除"
+                    cancelText="取消"
+                    okButtonProps={{ danger: true }}
+                    onConfirm={() => onDeleteAsset(item)}
+                  >
+                    <Tooltip title="删除剧本">
+                      <Button
+                        size="small"
+                        type="text"
+                        loading={deletingId === item.id}
+                        icon={<DeleteOutlined />}
+                        style={{
+                          color: token.colorTextTertiary,
+                          paddingInline: 5,
+                        }}
+                      />
+                    </Tooltip>
+                  </Popconfirm>
+                )}
+              </>
+            }
+          />
+        </Card>
+      </Col>
+    );
+  }
+
   if (isPersona || isCamera || isLighting) {
     const headerIcon = isPersona ? (
       <UserOutlined style={{ color: token.colorInfo, flexShrink: 0 }} />
@@ -809,28 +1160,60 @@ export const JdSingleVisualAssetCard: React.FC<
         ? '光影'
         : '机位';
 
+    const isMultiviewPersona =
+      isPersona &&
+      !item.promptOnly &&
+      Boolean(item.fileUrl) &&
+      (item.personaMode === 'multiview_16x9' ||
+        readStringField(resolved.meta, 'persona_mode') === 'multiview_16x9' ||
+        Boolean(item.fileUrl));
+
     const kvRows: CompactKeyValueRow[] = isPersona
-      ? [
-          {
-            label: '骨相',
-            value:
-              distilledAppearanceCn ||
-              personaFaceBone ||
-              item.promptText?.trim() ||
-              '自然素人骨相档案',
-          },
-          {
-            label: '肤质',
-            value: personaSkinTexture || personaHair || '原生真实肌理',
-          },
-          {
-            label: '神态',
-            value:
-              [exprRule, microRule].filter(Boolean).join(' · ') ||
-              personaVibeText ||
-              '自然松弛日常态',
-          },
-        ]
+      ? isMultiviewPersona
+        ? [
+            {
+              label: '打底',
+              value:
+                item.baseOutfitCn ||
+                readStringField(resolved.meta, 'base_outfit_cn') ||
+                '纯素净面基础打底穿搭',
+            },
+            {
+              label: '适配',
+              value:
+                (Array.isArray(item.seasonTags) && item.seasonTags.length > 0
+                  ? item.seasonTags
+                  : Array.isArray(resolved.meta?.season_tags)
+                    ? (resolved.meta.season_tags as string[])
+                    : ['all_season']
+                ).join(' / '),
+            },
+            {
+              label: '复用',
+              value: `累计调用 ${item.usageCount ?? 0} 次 · 16:9 1×4 母版9`,
+            },
+          ]
+        : [
+            {
+              label: '骨相',
+              value:
+                distilledAppearanceCn ||
+                personaFaceBone ||
+                item.promptText?.trim() ||
+                '自然素人骨相档案',
+            },
+            {
+              label: '肤质',
+              value: personaSkinTexture || personaHair || '原生真实肌理',
+            },
+            {
+              label: '神态',
+              value:
+                [exprRule, microRule].filter(Boolean).join(' · ') ||
+                personaVibeText ||
+                '自然松弛日常态',
+            },
+          ]
       : isCamera
         ? [
             {
@@ -940,12 +1323,39 @@ export const JdSingleVisualAssetCard: React.FC<
               </Tooltip>
             </Flex>
             <Tag
-              color={isPersona ? 'cyan' : isLighting ? 'orange' : 'gold'}
+              color={
+                isMultiviewPersona
+                  ? 'green'
+                  : isPersona
+                    ? 'cyan'
+                    : isLighting
+                      ? 'orange'
+                      : 'gold'
+              }
               style={{ margin: 0, fontSize: 11, flexShrink: 0 }}
             >
-              {badgeTag}
+              {isMultiviewPersona ? `${resolved.genderLabel || '通用'} · 16:9多视图` : badgeTag}
             </Tag>
           </Flex>
+
+          {isMultiviewPersona && item.fileUrl && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                borderRadius: 8,
+                overflow: 'hidden',
+                height: 118,
+                border: `1px solid ${token.colorBorderSecondary}`,
+                background: '#ffffff',
+              }}
+            >
+              <JdGridPreviewImage
+                rawUrl={buildAssetVersionedUrl(item)}
+                alt={displayCardTitle}
+                style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+              />
+            </div>
+          )}
 
           <CompactKeyValueList rows={kvRows} />
 
@@ -1011,6 +1421,11 @@ export const JdSingleVisualAssetCard: React.FC<
     .filter(Boolean)
     .join(' · ');
 
+  const itemCatL1 =
+    item.catL1 || readStringField(resolved.meta, 'cat_l1', 'catL1') || '';
+  const itemCatL2 =
+    item.catL2 || readStringField(resolved.meta, 'cat_l2', 'catL2') || '';
+
   const compactTags: CompactTagDescriptor[] = [];
   if (isPose) {
     if (itemStatus === 'needs_adjust') {
@@ -1019,6 +1434,14 @@ export const JdSingleVisualAssetCard: React.FC<
         label: '待调整',
         color: 'warning',
         tooltip: itemAdjustNote || '已移入待调整池并暂停自动调度',
+      });
+    }
+    if (itemCatL2 || itemCatL1) {
+      compactTags.push({
+        key: 'cat_l12',
+        label: itemCatL2 || itemCatL1,
+        color: 'blue',
+        tooltip: [itemCatL1, itemCatL2].filter(Boolean).join(' / '),
       });
     }
     if (poseCategoryMeta) {

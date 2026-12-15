@@ -736,6 +736,19 @@ def _is_narrative_only_category(category: str, product_name: str, slot_index: An
     return any(k in joined for k in NARRATIVE_STYLE_CATEGORY_KEYWORDS)
 
 
+def _as_opt_bool(val: Any) -> Optional[bool]:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val != 0
+    s = str(val or "").strip().lower()
+    if s in ("true", "1", "yes", "y"):
+        return True
+    if s in ("false", "0", "no", "n"):
+        return False
+    return None
+
+
 def lint_single_post(payload: Dict[str, Any], lexicon: Dict[str, Any]) -> Dict[str, Any]:
     title = (payload.get("title") or "").strip()
     body = (payload.get("body") or "").strip()
@@ -743,7 +756,7 @@ def lint_single_post(payload: Dict[str, Any], lexicon: Dict[str, Any]) -> Dict[s
     product_name = (payload.get("product_name") or "").strip()
     spec_text = (payload.get("spec_text") or "").strip()
     category = (payload.get("category") or "").strip()
-    is_apple = bool(payload.get("is_apple")) or any(k in product_name.lower() for k in APPLE_KEYWORDS)
+    is_apple = (_as_opt_bool(payload.get("is_apple")) is True) or any(k in product_name.lower() for k in APPLE_KEYWORDS)
 
     ref_date = _parse_ref_date(payload.get("ref_date"))
 
@@ -758,7 +771,7 @@ def lint_single_post(payload: Dict[str, Any], lexicon: Dict[str, Any]) -> Dict[s
 
     biz_mode = str(payload.get("biz_mode") or "").strip()
     audio_mode = str(payload.get("audio_mode") or "").strip()
-    remux_relaxed_length = bool(payload.get("remux_relaxed_length"))
+    remux_relaxed_length = _as_opt_bool(payload.get("remux_relaxed_length")) is True
 
     # 2. 标题硬规则校验（12~20 字；空格不算断句；禁半角标点与句尾句号）
     t_errs, t_warns, title_len, title_raw_len = _validate_title_rules(title, "标题")
@@ -1007,7 +1020,7 @@ def _normalize_pipeline_payload(raw: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "biz_mode": biz_mode,
         "audio_mode": audio_mode,
-        "remux_relaxed_length": bool(raw.get("remux_relaxed_length")),
+        "remux_relaxed_length": _as_opt_bool(raw.get("remux_relaxed_length")) is True,
         "title": str(raw.get("title") or "").strip(),
         "alt_titles": alt_titles,
         "body": body,
@@ -1019,7 +1032,7 @@ def _normalize_pipeline_payload(raw: Dict[str, Any]) -> Dict[str, Any]:
         "spec_text": spec_text,
         "extra_verified_text": "\n".join(extra_parts),
         "category": category,
-        "is_apple": bool(raw.get("is_apple")),
+        "is_apple": _as_opt_bool(raw.get("is_apple")) is True,
         "ref_date": raw.get("ref_date"),
         "multiview_meta": mv_meta,
         "cropped_4_images": raw.get("cropped_4_images") if isinstance(raw.get("cropped_4_images"), list) else [],
@@ -1038,16 +1051,6 @@ def _check_missing_view_hallucinations(
     fixes: List[Dict[str, str]] = []
     if not multiview_meta:
         return errors, fixes
-
-    def _as_opt_bool(val: Any) -> Optional[bool]:
-        if isinstance(val, bool):
-            return val
-        s = str(val or "").strip().lower()
-        if s in ("true", "1", "yes"):
-            return True
-        if s in ("false", "0", "no"):
-            return False
-        return None
 
     has_back = _as_opt_bool(multiview_meta.get("has_back")) if "has_back" in multiview_meta else None
     has_side = _as_opt_bool(multiview_meta.get("has_side")) if "has_side" in multiview_meta else None

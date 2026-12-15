@@ -31,9 +31,9 @@ version: 2.8.1
 
 ---
 
-### 4. 机器终检与自动修复闭环（`lint-json`）
+### 机器终检与自动修复闭环（`lint-json`）
 ```bash
-cat pipeline_post.json | python3 -B ~/.gemini/config/skills/jd-seed-copywriting/scripts/jd_copy_lint.py lint-json --json-stdin
+cat pipeline_post.json | python3 -B scripts/jd_copy_lint.py lint-json --json-stdin
 ```
 返回 `FAIL`（退出码 `2`）时按 `auto_fix_prompt`、`errors`、`fixes` 定向重写（最多 2 次）至 `PASS`。
 
@@ -43,7 +43,7 @@ cat pipeline_post.json | python3 -B ~/.gemini/config/skills/jd-seed-copywriting/
 
 1. **图组预检与视觉盘点**：运行 `inspect-images`（确认 `3～20` 张 `3:4` ≥1080P）并逐张核查颜色、款式、件数、Logo、顺序及安全区留白：
    ```bash
-   python3 -B ~/.gemini/config/skills/jd-seed-copywriting/scripts/jd_copy_lint.py inspect-images --dir "/path/to/generated_images"
+   python3 -B scripts/jd_copy_lint.py inspect-images --dir "/path/to/generated_images"
    ```
 2. **锁定 SKU 事实与时效**：提取硬规格数值、版本属性、备案功效，过滤过期大促与错季词。
 3. **匹配赛道与 5 方向矩阵**：查阅 `references/category-copy-playbook.md` 分配单篇赛道或同品 5 槽位正交切角（`Dir-1..5`）。
@@ -51,10 +51,10 @@ cat pipeline_post.json | python3 -B ~/.gemini/config/skills/jd-seed-copywriting/
 5. **机检闭环**：
    ```bash
    # 单篇校验
-   python3 -B ~/.gemini/config/skills/jd-seed-copywriting/scripts/jd_copy_lint.py lint \
+   python3 -B scripts/jd_copy_lint.py lint \
      --title "标题" --body "正文" --overlay "花字" --product-name "品名" --spec-text "参数" --category "类目"
    # 同品批量防撞校验（含 posts 数组）
-   python3 -B ~/.gemini/config/skills/jd-seed-copywriting/scripts/jd_copy_lint.py batch-lint --json-file "./sku_batch_posts.json"
+   python3 -B scripts/jd_copy_lint.py batch-lint --json-file "./sku_batch_posts.json"
    ```
    遇 `conditional_filing_words`（如“美白/抗皱”）须核对商详备案后保留或替换；直至输出 `"status": "PASS"`。
 

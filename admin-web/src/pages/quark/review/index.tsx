@@ -39,12 +39,12 @@ import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { PlatformLogo } from '@/components';
 import { quarkApi } from '@/services/manage/quark';
-import { toSafeHttpUrl } from '@/utils/safeUrl';
 import type {
   QuarkAccount,
   QuarkReviewDailyOrgStat,
   QuarkReviewLog,
 } from '@/services/manage/types';
+import { toSafeHttpUrl } from '@/utils/safeUrl';
 import { calcOrgDailyApproveRate } from './dailyStatsHelper';
 import { ManageRejectReasonsModal } from './ManageRejectReasonsModal';
 import {

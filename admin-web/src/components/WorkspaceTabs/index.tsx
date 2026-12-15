@@ -110,9 +110,11 @@ export const WorkspaceTabs: React.FC = () => {
         orgId?: number;
         aigcUserId?: number | string;
         id?: number | string;
+        yuntuEnabled?: boolean;
       })
     | undefined;
   const isSupplier = isExternalSupplier(cu);
+  const canUseCreator = cu?.yuntuEnabled !== false;
   const userId = resolveTabUserKey(cu);
   if (!userId) return null;
   return (
@@ -120,6 +122,7 @@ export const WorkspaceTabs: React.FC = () => {
       key={userId}
       storageKey={`${UNIFIED_TABS_PREFIX}${userId}`}
       isSupplier={isSupplier}
+      canUseCreator={canUseCreator}
     />
   );
 };
@@ -127,12 +130,19 @@ export const WorkspaceTabs: React.FC = () => {
 function UserWorkspaceTabs({
   storageKey,
   isSupplier,
+  canUseCreator,
 }: {
   storageKey: string;
   isSupplier: boolean;
+  canUseCreator: boolean;
 }) {
   const location = useLocation();
-  const [tabs, setTabs] = useState(() => readStoredTabs(storageKey));
+  const [tabs, setTabs] = useState(() => {
+    const stored = readStoredTabs(storageKey);
+    return canUseCreator
+      ? stored
+      : stored.filter((tab) => tab.surface !== 'creator');
+  });
   const cleared = useRef(false);
   const {
     scrollRef,
@@ -154,7 +164,12 @@ function UserWorkspaceTabs({
     };
     const handlePageShow = (event: PageTransitionEvent) => {
       if (!event.persisted || !storageKey) return;
-      setTabs(readStoredTabs(storageKey));
+      const stored = readStoredTabs(storageKey);
+      setTabs(
+        canUseCreator
+          ? stored
+          : stored.filter((tab) => tab.surface !== 'creator'),
+      );
     };
     window.addEventListener(CLEAR_TABS_EVENT, handleClear);
     window.addEventListener('pageshow', handlePageShow);
@@ -162,7 +177,16 @@ function UserWorkspaceTabs({
       window.removeEventListener(CLEAR_TABS_EVENT, handleClear);
       window.removeEventListener('pageshow', handlePageShow);
     };
-  }, [storageKey]);
+  }, [storageKey, canUseCreator]);
+
+  useEffect(() => {
+    if (canUseCreator) return;
+    setTabs((prev) =>
+      prev.some((tab) => tab.surface === 'creator')
+        ? prev.filter((tab) => tab.surface !== 'creator')
+        : prev,
+    );
+  }, [canUseCreator]);
 
   useEffect(() => {
     if (cleared.current) return;
@@ -292,7 +316,7 @@ function UserWorkspaceTabs({
                   {item.title}
                 </span>
               </button>
-              {(tabs.length > 1 || item.managePath !== WORKPLACE_PATH) && (
+              {(manageTabs.length > 1 || item.managePath !== WORKPLACE_PATH) && (
                 <button
                   type="button"
                   data-tab-close="true"

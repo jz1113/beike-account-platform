@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchManageUser } from './manageSession';
 import { isExternalSupplier } from '@/utils/supplier';
-import { UNIFIED_SESSION_CACHE_KEY } from '@/utils/sessionSnapshot';
+import { saveManageUserSnapshot, UNIFIED_SESSION_CACHE_KEY } from '@/utils/sessionSnapshot';
 import { buildAuthedDownloadUrl } from './manage/transport';
 import { channelOrigin } from '@/pages/tech/ai/channelOrigin';
 
@@ -28,6 +28,8 @@ describe('管理中心跨端会话', () => {
     expect(mocks.setAuthToken).toHaveBeenCalledWith('');
     expect(storage.setItem.mock.calls[0][0]).toBe(UNIFIED_SESSION_CACHE_KEY);
     expect(JSON.parse(storage.setItem.mock.calls[0][1])).toEqual({ts: expect.any(Number), userKey:'18'});
+    saveManageUserSnapshot({ ...cookieUser, yuntuEnabled: false } as API.CurrentUser);
+    expect(storage.removeItem).toHaveBeenCalledWith(UNIFIED_SESSION_CACHE_KEY);
   });
   it('临时失败保留令牌且不用旧账号作为成功结果', async () => {
     mocks.getAuthToken.mockReturnValue('old');

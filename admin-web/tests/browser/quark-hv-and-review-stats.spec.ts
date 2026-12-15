@@ -416,3 +416,169 @@ test('终审工作台支持管理快捷驳回原因（添加、修改、删除�
     rejectDialog.getByText('将提交驳回原因：粉丝量未达准入线'),
   ).toBeVisible();
 });
+
+test('高价值账号表头全选可选中跨页全部账号并一次性派单', async ({ page }) => {
+  const hvList = Array.from({ length: 30 }, (_, idx) => ({
+    id: 2000 + idx,
+    platform: '抖音',
+    nickname: `跨页全选达人_${idx + 1}`,
+    homepage: `https://www.douyin.com/user/hv_all_${idx + 1}`,
+    urlKey: `https://www.douyin.com/user/hv_all_${idx + 1}`,
+    externalId: `hv_all_${idx + 1}`,
+    accountLevel: 'B',
+    assignedOrgId: 0,
+    assignedSupplier: '',
+    assignedAt: 0,
+    note: '',
+    updatedAt: 1796192000000,
+  }));
+  let assignPayload: { ids?: number[]; orgId?: number } | null = null;
+
+  await page.route('**/api/quark/**', async (route) => {
+    const req = route.request();
+    const { pathname } = new URL(req.url());
+    if (pathname === '/api/quark/orgs') {
+      return route.fulfill({
+        json: {
+          success: true,
+          data: [
+            { id: 2, name: '思伯尔', kind: 'SUPPLIER', active: true },
+            { id: 3, name: '予安', kind: 'SUPPLIER', active: true },
+          ],
+        },
+      });
+    }
+    if (pathname === '/api/quark/high-value') {
+      return route.fulfill({ json: { success: true, data: hvList } });
+    }
+    if (pathname === '/api/quark/high-value/assign' && req.method() === 'POST') {
+      assignPayload = JSON.parse(req.postData() || '{}');
+      return route.fulfill({ json: { success: true, data: null } });
+    }
+    return route.fulfill({ json: { success: true, data: [] } });
+  });
+
+  await page.goto('/manage/quark/highvalue');
+  await expect(
+    page.getByText('跨页全选达人_1', { exact: true }),
+  ).toBeVisible();
+
+  await page.getByRole('checkbox', { name: '全选全部高价值账号' }).check();
+  await expect(page.getByText('已选中 30 个高价值账号')).toBeVisible();
+
+  // 未选供应商时阻止静默误派
+  await page.getByRole('button', { name: '下发 / 改派到供应商' }).click();
+  await expect(page.getByText('请先选择目标合作供应商')).toBeVisible();
+  expect(assignPayload).toBeNull();
+
+  // 选择供应商后提交全量 30 条 ID
+  await page
+    .locator('.ant-select')
+    .filter({ hasText: '选择目标合作供应商' })
+    .click();
+  await page.getByTitle('予安').click();
+  await page.getByRole('button', { name: '下发 / 改派到供应商' }).click();
+
+  await expect.poll(() => assignPayload?.ids?.length ?? 0).toBe(30);
+  expect((assignPayload as { orgId?: number } | null)?.orgId).toBe(3);
+});
+
+test('账号提报操作列包含修改按钮并支持修改所属机构', async ({ page }) => {
+  let accountOrgId = 2;
+  let accountOrgName = '予安';
+  let updateOrgPayload: { orgId?: number; groupId?: number } | null = null;
+
+  await page.route('**/api/quark/**', async (route) => {
+    const req = route.request();
+    const { pathname } = new URL(req.url());
+    if (pathname === '/api/quark/orgs') {
+      return route.fulfill({
+        json: {
+          success: true,
+          data: [
+            { id: 1, name: '贝壳', kind: 'BEIKE', active: true },
+            { id: 2, name: '予安', kind: 'SUPPLIER', active: true },
+            { id: 3, name: '思伯尔', kind: 'SUPPLIER', active: true },
+          ],
+        },
+      });
+    }
+    if (pathname === '/api/quark/groups') {
+      return route.fulfill({
+        json: {
+          success: true,
+          data: [{ id: 11, orgId: 3, orgName: '思伯尔', name: '二组' }],
+        },
+      });
+    }
+    if (pathname === '/api/quark/accounts/summary') {
+      return route.fulfill({ json: { success: true, data: { total: 1 } } });
+    }
+    if (pathname === '/api/quark/accounts') {
+      return route.fulfill({
+        json: {
+          success: true,
+          data: {
+            items: [
+              {
+                id: 501,
+                orgId: accountOrgId,
+                orgName: accountOrgName,
+                groupId: 0,
+                groupName: '',
+                platform: 'B站',
+                nickname: '测试修改机构达人',
+                accountId: 'bili_501',
+                homepage: 'https://space.bilibili.com/501',
+                followers: 12000,
+                works: '137',
+                category: '知识',
+                reporter: '一组黄明阳',
+                status: 'EXPORTED',
+                reviewState: 'APPROVED',
+                customerAuditStatus: '审核通过',
+                customerLevel: 'B',
+                createdAt: 1796192000000,
+              },
+            ],
+            total: 1,
+          },
+        },
+      });
+    }
+    if (
+      pathname === '/api/quark/accounts/501/org' &&
+      req.method() === 'PUT'
+    ) {
+      updateOrgPayload = JSON.parse(req.postData() || '{}');
+      accountOrgId = Number(updateOrgPayload?.orgId || 3);
+      accountOrgName = accountOrgId === 3 ? '思伯尔' : '予安';
+      return route.fulfill({
+        json: {
+          success: true,
+          data: { id: 501, orgId: accountOrgId, orgName: accountOrgName },
+        },
+      });
+    }
+    return route.fulfill({ json: { success: true, data: [] } });
+  });
+
+  await page.goto('/manage/quark/accounts');
+  const row = page.getByRole('row', { name: /测试修改机构达人/ });
+  await expect(row.getByRole('link', { name: '主页' })).toBeVisible();
+  await expect(row.getByText('评级', { exact: true })).toBeVisible();
+  await expect(row.getByText('记录', { exact: true })).toBeVisible();
+  await expect(row.getByText('修改', { exact: true })).toBeVisible();
+
+  await row.getByText('修改', { exact: true }).click();
+  const modal = page.getByRole('dialog', { name: /修改所属机构/ });
+  await expect(modal).toBeVisible();
+
+  await modal.locator('.ant-select').first().click();
+  await page.getByTitle('思伯尔').click();
+  await modal.getByRole('button', { name: /确\s*定|提\s*交|保\s*存|OK/ }).click();
+
+  await expect.poll(() => updateOrgPayload?.orgId ?? 0).toBe(3);
+  await expect(modal).toBeHidden();
+  await expect(row.getByText('思伯尔', { exact: true })).toBeVisible();
+});

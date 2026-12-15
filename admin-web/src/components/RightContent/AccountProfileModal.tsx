@@ -124,12 +124,18 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
   const queryClient = useQueryClient();
   const { initialState, setInitialState } = useModel('@@initialState');
   const currentUser = initialState?.currentUser as
-    | (API.CurrentUser & { orgName?: string; groupName?: string })
+    | (API.CurrentUser & {
+        orgName?: string;
+        groupName?: string;
+        yuntuEnabled?: boolean;
+      })
     | undefined;
+  const canUseCreator = currentUser?.yuntuEnabled !== false;
 
-  const [activeTab, setActiveTab] = useState<PrimaryAccountTab>(
-    () => resolveModalTabs(initialTab).primary,
-  );
+  const [activeTab, setActiveTab] = useState<PrimaryAccountTab>(() => {
+    const resolved = resolveModalTabs(initialTab).primary;
+    return canUseCreator ? resolved : 'account';
+  });
   const [subMode, setSubMode] = useState<AccountSubMode>(
     () => resolveModalTabs(initialTab).subMode,
   );
@@ -138,10 +144,12 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
   useEffect(() => {
     if (open) {
       const next = resolveModalTabs(initialTab);
-      setActiveTab(next.primary);
+      setActiveTab(canUseCreator ? next.primary : 'account');
       setSubMode(next.subMode);
     }
-  }, [open, initialTab]);
+  }, [open, initialTab, canUseCreator]);
+
+  const effectiveTab: PrimaryAccountTab = canUseCreator ? activeTab : 'account';
 
   const { data: me, isLoading } = useQuery({
     queryKey: ['auth-me'],
@@ -237,15 +245,17 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
         <Flex vertical gap={16}>
           <Segmented
             block
-            value={activeTab}
+            value={effectiveTab}
             onChange={(val) => {
               const next = val as PrimaryAccountTab;
+              if (next === 'usage' && !canUseCreator) return;
               setActiveTab(next);
               if (next === 'account') setSubMode('view');
             }}
             options={[
               {
                 value: 'usage',
+                disabled: !canUseCreator,
                 label: (
                   <Flex align="center" justify="center" gap={6}>
                     <LineChartOutlined />
@@ -265,9 +275,9 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
             ]}
           />
 
-          {activeTab === 'usage' && <AccountUsagePanel />}
+          {effectiveTab === 'usage' && <AccountUsagePanel />}
 
-          {activeTab === 'account' && subMode === 'view' && (
+          {effectiveTab === 'account' && subMode === 'view' && (
             <Flex vertical gap={14}>
               <Flex
                 align="center"
@@ -442,7 +452,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
             </Flex>
           )}
 
-          {activeTab === 'account' && subMode === 'profile' && me && (
+          {effectiveTab === 'account' && subMode === 'profile' && me && (
             <Flex vertical gap={14}>
               <div>
                 <Button
@@ -550,7 +560,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
             </Flex>
           )}
 
-          {activeTab === 'account' && subMode === 'security' && (
+          {effectiveTab === 'account' && subMode === 'security' && (
             <Flex vertical gap={12}>
               <div>
                 <Button

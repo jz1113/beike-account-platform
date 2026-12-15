@@ -147,6 +147,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/quark/distribution/export", qkAudit(s.handleExportDistributionXlsx))
 	mux.HandleFunc("PUT /api/quark/accounts/{id}/customer-rating", qkAudit(s.handleSaveCustomerRatingManual))
 	mux.HandleFunc("GET /api/quark/accounts/{id}/customer-rating/history", qkAudit(s.handleCustomerRatingHistory))
+	mux.HandleFunc("PUT /api/quark/accounts/{id}/org", qkAudit(s.handleUpdateQuarkAccountOrg))
 
 	// 5.4 夸克授权、官方授权库与高价值池
 	mux.HandleFunc("GET /api/quark/summary", qkAll(s.handleQuarkSummary))
@@ -248,6 +249,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/jd/graphic/audit-feedback", jdGraphicAll(s.handleListJdAuditFeedback))
 	mux.HandleFunc("GET /api/jd/graphic/visual-assets", jdGraphicAll(s.handleListJdVisualAssets))
 	mux.HandleFunc("POST /api/jd/graphic/visual-assets/import-bundle", jdGraphicLead(s.handleImportJdVisualAssetsBundle))
+	mux.HandleFunc("POST /api/jd/graphic/visual-assets/scene-recipes/import", jdGraphicLead(s.handleImportJdSceneRecipes))
+	mux.HandleFunc("POST /api/jd/graphic/visual-assets/scene-recipes/import-media", jdGraphicLead(s.handleImportJdSceneRecipeMedia))
+	mux.HandleFunc("POST /api/jd/graphic/visual-assets/personas/import", jdGraphicLead(s.handleImportJdVisualPersona))
+	mux.HandleFunc("POST /api/jd/graphic/visual-assets/personas/generate", jdGraphicLead(s.handleGenerateJdVisualPersona))
 	mux.HandleFunc("PATCH /api/jd/graphic/visual-assets/{id}/enabled", jdGraphicAudit(s.handleToggleJdVisualAssetEnabled))
 	mux.HandleFunc("PATCH /api/jd/graphic/visual-assets/{id}/tags", jdGraphicAudit(s.handleUpdateJdVisualAssetTags))
 	mux.HandleFunc("DELETE /api/jd/graphic/visual-assets/{id}", jdGraphicAudit(s.handleDeleteJdVisualAsset))

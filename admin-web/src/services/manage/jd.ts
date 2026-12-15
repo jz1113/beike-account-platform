@@ -42,6 +42,7 @@ import type {
   JdVisualAssetListResponse,
   JdVisualAssetPurgeResponse,
   JdVisualAssetTagPatch,
+  JdVisualAssetItem,
   JdVisualAssetToggleResponse,
   JdVisualSceneGroupDeleteResponse,
   JdVisualSceneGroupToggleResponse,
@@ -804,6 +805,79 @@ export const jdApi = {
           data: { localDir, ...(options?.replaceAll ? { replaceAll: true } : {}) },
         },
       ),
+    ),
+  importJdSceneRecipes: (payload: {
+    sourceBatch?: string;
+    recipes: Record<string, unknown>[];
+    skipTombstones?: boolean;
+  }) =>
+    unwrap(
+      request<
+        ApiRes<{
+          sourceBatch: string;
+          received: number;
+          imported: number;
+          updated: number;
+          invalid: number;
+          skipped: number;
+          stats: JdVisualAssetToggleResponse['stats'];
+        }>
+      >('/api/jd/graphic/visual-assets/scene-recipes/import', {
+        method: 'POST',
+        data: payload,
+      }),
+    ),
+  importJdSceneRecipeMedia: (formData: FormData) =>
+    unwrap(
+      request<
+        ApiRes<{
+          assetUid: string;
+          skipped: boolean;
+          fileUrl: string;
+          emptyPanelUrls?: string[];
+        }>
+      >('/api/jd/graphic/visual-assets/scene-recipes/import-media', {
+        method: 'POST',
+        data: formData,
+        requestType: 'form',
+      }),
+    ),
+  importJdVisualPersona: (formData: FormData) =>
+    unwrap(
+      request<
+        ApiRes<{
+          assetUid: string;
+          skipped: boolean;
+          item?: JdVisualAssetItem;
+        }>
+      >('/api/jd/graphic/visual-assets/personas/import', {
+        method: 'POST',
+        data: formData,
+        requestType: 'form',
+      }),
+    ),
+  generateJdVisualPersona: (payload: {
+    title?: string;
+    gender: '男' | '女';
+    ageGroup?: string;
+    seasonTags?: string[];
+    styleClusters?: string[];
+    baseOutfitCn?: string;
+    appearanceAnchorCn?: string;
+    imageModel?: string;
+  }) =>
+    unwrap(
+      request<
+        ApiRes<{
+          assetUid: string;
+          taskId: string;
+          item?: JdVisualAssetItem;
+        }>
+      >('/api/jd/graphic/visual-assets/personas/generate', {
+        method: 'POST',
+        data: payload,
+        timeout: 360000,
+      }),
     ),
   setJdVisualAssetEnabled: (id: number, enabled: boolean) =>
     unwrap(

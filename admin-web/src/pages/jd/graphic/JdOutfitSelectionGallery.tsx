@@ -125,12 +125,21 @@ function parseSlotSummary(
       envSheet.sceneGroupId ||
       envSheet.group_id ||
       envSheet.asset_uid ||
+      selAssets.recipe_uid ||
+      rAny.recipe_uid ||
       '',
   ).trim();
   const rawSpaceType = String(envSheet.space_type || '').trim();
   const spaceTypeLabel =
     SPACE_TYPE_LABELS[rawSpaceType] ||
-    String(envSheet.scene_type || envSheet.title || post.directionTag || '')
+    String(
+      envSheet.scene_type ||
+        envSheet.title ||
+        selAssets.scene_category ||
+        rAny.recipe_title ||
+        post.directionTag ||
+        '',
+    )
       .replace(/·.*$/, '')
       .trim() ||
     `方案 #${post.slotIndex || idx + 1}`;
@@ -139,7 +148,12 @@ function parseSlotSummary(
   const lightingTitle = rawLight.replace(/（.*?）|\(.*?\)/g, '').trim();
 
   const personaId = String(
-    personaCard.asset_uid || personaCard.assetUid || personaCard.id || '',
+    personaCard.asset_uid ||
+      personaCard.assetUid ||
+      personaCard.id ||
+      rAny.persona_uid ||
+      selAssets.persona_uid ||
+      '',
   ).trim();
   const shortPersonaCode = personaId
     .replace(/^persona:/i, '')

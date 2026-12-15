@@ -18,7 +18,9 @@ describe('toSafeHttpUrl', () => {
     expect(toSafeHttpUrl('javascript:alert(1)')).toBeNull();
     expect(toSafeHttpUrl('  JAVASCRIPT:alert(1)  ')).toBeNull();
     expect(toSafeHttpUrl('java\nscript:alert(1)')).toBeNull();
-    expect(toSafeHttpUrl('data:text/html,<script>alert(1)</script>')).toBeNull();
+    expect(
+      toSafeHttpUrl('data:text/html,<script>alert(1)</script>'),
+    ).toBeNull();
     expect(toSafeHttpUrl('vbscript:msgbox(1)')).toBeNull();
     expect(toSafeHttpUrl('file:///etc/passwd')).toBeNull();
     expect(toSafeHttpUrl('ftp://example.test/file.zip')).toBeNull();

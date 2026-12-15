@@ -198,7 +198,7 @@ func (s *Server) runStage2VlmPromptReintegration(
 	if origGroupKey == "" {
 		origGroupKey = strings.TrimSpace((*shotsPlan)[0].EnvUID)
 	}
-	keySeed := fmt.Sprintf("v41|%s|%d|%s|%s|%s|%s|%d|%d|%d|%d", sku.SkuID, slotIndex, out.Mode, effEnvMode, mvHash, origGroupKey, snapUpdated, poseCnt, envCnt, hasPersonaFlag)
+	keySeed := fmt.Sprintf("v41|%s|%d|%s|%s|%s|%s|%s|%d|%d|%d|%d", sku.SkuID, slotIndex, out.Mode, strings.TrimSpace(out.SlotStrategy), effEnvMode, mvHash, origGroupKey, snapUpdated, poseCnt, envCnt, hasPersonaFlag)
 	keySum := sha1.Sum([]byte(keySeed))
 	cacheKey := hex.EncodeToString(keySum[:8])
 

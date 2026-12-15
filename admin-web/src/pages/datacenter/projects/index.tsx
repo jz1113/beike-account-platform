@@ -78,7 +78,8 @@ const TOKEN_ISOLATION_OPTIONS: {
   },
   {
     value: 'fallback_same_group',
-    label: '柔性同组回退（优先本项目令牌；未覆盖模型仅回退显式白名单站点，禁通配）',
+    label:
+      '柔性同组回退（优先本项目令牌；未覆盖模型仅回退显式白名单站点，禁通配）',
   },
   {
     value: 'strict',
@@ -362,6 +363,16 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
       multiviewSiteId: cur.multiviewSiteId || 0,
       imageSiteId: cur.imageSiteId || 0,
       videoSiteId: cur.videoSiteId || 0,
+      graphicPipelineMode: cur.graphicPipelineMode || 'hybrid_scene_grid',
+      costRoutingMode: cur.costRoutingMode || 'primary_failover',
+      candidateImageModels: cur.candidateImageModels?.length
+        ? cur.candidateImageModels
+        : ['gpt-image-2', 'seedream-v5.5', 'doubao-seedream-5-0-flash-260915'],
+      enableSensorSoften: cur.enableSensorSoften ?? true,
+      enableClientQa: cur.enableClientQa ?? true,
+      qaRetryLimit: cur.qaRetryLimit ?? 1,
+      enableSinglePanelRepair: cur.enableSinglePanelRepair ?? true,
+      maxPanelRepairsPerPost: cur.maxPanelRepairsPerPost ?? 1,
     });
   };
 
@@ -621,7 +632,11 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
       width: 118,
       align: 'center',
       render: (_, r) => {
-        const studioOpen = r.aiConfig?.creativeStudioEnabled ?? true;
+        const studioOpen = Boolean(
+          r.aiEnabled &&
+            !r.creativeStudioLocked &&
+            (r.aiConfig?.creativeStudioEnabled ?? true),
+        );
         return isPlatformAdmin ? (
           <Switch
             checked={studioOpen}
@@ -803,7 +818,9 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
 
   const refreshSitesAndProjects = async () => {
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['datacenter-project-ai-sites'] }),
+      queryClient.invalidateQueries({
+        queryKey: ['datacenter-project-ai-sites'],
+      }),
       queryClient.invalidateQueries({ queryKey: ['datacenter-ai-projects'] }),
       queryClient.invalidateQueries({ queryKey: ['tech-ai-sites'] }),
     ]);
@@ -856,10 +873,7 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
     }
   };
 
-  const renderStageTokenBar = (
-    stageKey: ProjectStageKey,
-    modelId?: string,
-  ) => {
+  const renderStageTokenBar = (stageKey: ProjectStageKey, modelId?: string) => {
     if (!isPlatformAdmin || !editingRow || !modelId) return null;
     const field = STAGE_SITE_FIELD_MAP[stageKey];
     return (
@@ -1193,7 +1207,11 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
                 </div>
               </div>
               <Switch
-                checked={draftConfig.creativeStudioEnabled ?? true}
+                checked={Boolean(
+                  draftEnabled &&
+                    !editingRow.creativeStudioLocked &&
+                    (draftConfig.creativeStudioEnabled ?? true),
+                )}
                 disabled={!draftEnabled || editingRow.creativeStudioLocked}
                 checkedChildren="开放"
                 unCheckedChildren="关闭"
@@ -1719,6 +1737,201 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
                       activeImgModel?.modelId || draftConfig.imageModel,
                     )}
                   </Col>
+                  {editingRow.projectKey === 'jd_graphic' && (
+                    <Col span={24}>
+                      <Card
+                        size="small"
+                        variant="outlined"
+                        style={{ borderRadius: 8, marginTop: 4 }}
+                        title="种草图文剧本直出、按单价智能路由与甲方终检飞轮"
+                      >
+                        <Row gutter={[12, 12]}>
+                          <Col span={12}>
+                            <Text
+                              type="secondary"
+                              style={{
+                                display: 'block',
+                                marginBottom: 4,
+                                fontSize: 12,
+                              }}
+                            >
+                              图文核心生图路线
+                            </Text>
+                            <Select
+                              style={{ width: '100%' }}
+                              value={
+                                draftConfig.graphicPipelineMode ||
+                                'hybrid_scene_grid'
+                              }
+                              onChange={(val) =>
+                                setDraftConfig((prev) => ({
+                                  ...prev,
+                                  graphicPipelineMode: val,
+                                }))
+                              }
+                              options={[
+                                {
+                                  label:
+                                    '实拍空镜四宫格 + 16:9人物资产池（推荐 · ¥0.10/篇）',
+                                  value: 'hybrid_scene_grid',
+                                },
+                                {
+                                  label:
+                                    '实拍空镜单张满画质 + 16:9人物池（2480×3312 · ¥0.40/篇）',
+                                  value: 'hybrid_single',
+                                },
+                                {
+                                  label:
+                                    '反商业化纯文本摄影剧本 + 0原图四宫格（兼容模式）',
+                                  value: 'recipe_grid',
+                                },
+                                {
+                                  label: '旧版空镜线稿编排（历史回退）',
+                                  value: 'legacy',
+                                },
+                              ]}
+                            />
+                          </Col>
+                          <Col span={12}>
+                            <Text
+                              type="secondary"
+                              style={{
+                                display: 'block',
+                                marginBottom: 4,
+                                fontSize: 12,
+                              }}
+                            >
+                              四宫格成本路由策略
+                            </Text>
+                            <Select
+                              style={{ width: '100%' }}
+                              value={
+                                draftConfig.costRoutingMode ||
+                                'primary_failover'
+                              }
+                              onChange={(val) =>
+                                setDraftConfig((prev) => ({
+                                  ...prev,
+                                  costRoutingMode: val,
+                                }))
+                              }
+                              options={[
+                                {
+                                  label:
+                                    '主力优先 + 三级容灾（推荐：gpt-image-2 → seedream-v5.5 → v5-flash）',
+                                  value: 'primary_failover',
+                                },
+                                {
+                                  label:
+                                    '按渠道单价自动选最便宜就绪模型（省钱优先）',
+                                  value: 'cheapest_ready',
+                                },
+                                {
+                                  label: '锁定上方指定正式生图模型',
+                                  value: 'fixed_model',
+                                },
+                              ]}
+                            />
+                          </Col>
+                          <Col span={8}>
+                            <Space>
+                              <Switch
+                                checked={draftConfig.enableSensorSoften ?? true}
+                                onChange={(checked) =>
+                                  setDraftConfig((prev) => ({
+                                    ...prev,
+                                    enableSensorSoften: checked,
+                                  }))
+                                }
+                              />
+                              <Text style={{ fontSize: 12.5 }}>
+                                0元手机传感器微柔化
+                              </Text>
+                            </Space>
+                          </Col>
+                          <Col span={8}>
+                            <Space>
+                              <Switch
+                                checked={draftConfig.enableClientQa ?? true}
+                                onChange={(checked) =>
+                                  setDraftConfig((prev) => ({
+                                    ...prev,
+                                    enableClientQa: checked,
+                                  }))
+                                }
+                              />
+                              <Text style={{ fontSize: 12.5 }}>
+                                glm-5.3-flash 7项终检
+                              </Text>
+                            </Space>
+                          </Col>
+                          <Col span={8}>
+                            <Space>
+                              <Text type="secondary" style={{ fontSize: 12 }}>
+                                FAIL重抽上限
+                              </Text>
+                              <Select
+                                size="small"
+                                style={{ width: 88 }}
+                                value={draftConfig.qaRetryLimit ?? 1}
+                                onChange={(val) =>
+                                  setDraftConfig((prev) => ({
+                                    ...prev,
+                                    qaRetryLimit: val,
+                                  }))
+                                }
+                                options={[
+                                  { label: '不重抽 (0)', value: 0 },
+                                  { label: '重抽 1 次', value: 1 },
+                                  { label: '重抽 2 次', value: 2 },
+                                ]}
+                              />
+                            </Space>
+                          </Col>
+                          <Col span={12}>
+                            <Space>
+                              <Switch
+                                checked={
+                                  draftConfig.enableSinglePanelRepair ?? true
+                                }
+                                onChange={(checked) =>
+                                  setDraftConfig((prev) => ({
+                                    ...prev,
+                                    enableSinglePanelRepair: checked,
+                                  }))
+                                }
+                              />
+                              <Text style={{ fontSize: 12.5 }}>
+                                QA 异常单格精准补绘（仅重画问题格 ¥0.10/格）
+                              </Text>
+                            </Space>
+                          </Col>
+                          <Col span={12}>
+                            <Space>
+                              <Text type="secondary" style={{ fontSize: 12 }}>
+                                单篇单格补绘上限
+                              </Text>
+                              <Select
+                                size="small"
+                                style={{ width: 150 }}
+                                value={draftConfig.maxPanelRepairsPerPost ?? 1}
+                                onChange={(val) =>
+                                  setDraftConfig((prev) => ({
+                                    ...prev,
+                                    maxPanelRepairsPerPost: val,
+                                  }))
+                                }
+                                options={[
+                                  { label: '最多 1 格（¥0.20 封顶）', value: 1 },
+                                  { label: '最多 2 格（¥0.30 封顶）', value: 2 },
+                                ]}
+                              />
+                            </Space>
+                          </Col>
+                        </Row>
+                      </Card>
+                    </Col>
+                  )}
                   <Col span={10}>
                     <Text
                       type="secondary"
@@ -2030,7 +2243,8 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
           }
           const nextConfig: ProjectAiMediaConfig = { ...draftConfig };
           if (opts.targetStageKey) {
-            nextConfig[STAGE_SITE_FIELD_MAP[opts.targetStageKey]] = savedSite.id;
+            nextConfig[STAGE_SITE_FIELD_MAP[opts.targetStageKey]] =
+              savedSite.id;
           }
           if (opts.applySameFamilyStages) {
             const stageModels: [ProjectStageKey, string | undefined][] = [
@@ -2043,10 +2257,7 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
               ['video', nextConfig.videoModel],
             ];
             for (const [sk, mid] of stageModels) {
-              if (
-                mid &&
-                inferModelGroupFamily(mid) === opts.family
-              ) {
+              if (mid && inferModelGroupFamily(mid) === opts.family) {
                 nextConfig[STAGE_SITE_FIELD_MAP[sk]] = savedSite.id;
               }
             }

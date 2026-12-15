@@ -92,6 +92,9 @@ export function getRouteBadgeMeta(routeMode?: string): {
   color: string;
 } {
   const mode = (routeMode || '').toLowerCase();
+  if (mode.includes('recipe-grid')) {
+    return { label: '剧本四宫格（1参考图）', color: 'magenta' };
+  }
   if (mode.includes('plan_a') || mode.includes('8ref')) {
     return { label: '8图弹性（3线稿+1微距）', color: 'cyan' };
   }
@@ -302,6 +305,72 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
     data?.fusionMode ||
     ''
   ).trim();
+  const dataRec = (data || {}) as Record<string, unknown>;
+  const recipeUidText =
+    readStringField(dataRec, 'recipe_uid', 'recipeUid') ||
+    readStringField(
+      selectedAssets as Record<string, unknown> | null,
+      'recipe_uid',
+    );
+  const recipeTitleText =
+    readStringField(dataRec, 'recipe_title', 'recipeTitle') ||
+    readStringField(
+      selectedAssets as Record<string, unknown> | null,
+      'recipe_title',
+    );
+  const recipeSensorPreset =
+    readStringField(dataRec, 'sensor_preset', 'sensorPreset') ||
+    readStringField(
+      selectedAssets as Record<string, unknown> | null,
+      'sensor_preset',
+    );
+  const recipeStyleCluster =
+    readStringField(dataRec, 'style_cluster', 'styleCluster') ||
+    readStringField(
+      selectedAssets as Record<string, unknown> | null,
+      'style_cluster',
+    );
+  const recipeToneKey =
+    readStringField(dataRec, 'tone_key', 'toneKey') ||
+    readStringField(
+      selectedAssets as Record<string, unknown> | null,
+      'tone_key',
+    );
+  const failoverFromModel = readStringField(
+    dataRec,
+    'failover_from_model',
+    'failoverFromModel',
+  );
+  const actualImageModel = readStringField(dataRec, 'actual_image_model');
+  const TONE_KEY_LABEL_MAP: Record<string, string> = {
+    high_key_bright: '高调通透',
+    punchy_flash: '夜景直闪',
+    warm_earthy: '暖调实色',
+    warm_vivid: '暖调实色',
+    cool_crisp: '清冷高反差',
+    cool_clean: '清冷高反差',
+    neutral_daily: '自然中性',
+    soft_overcast: '自然柔和',
+  };
+  const recipeToneLabel = TONE_KEY_LABEL_MAP[recipeToneKey] || recipeToneKey;
+  const isRecipeGridMode =
+    rawRouteMode.toLowerCase().includes('recipe-grid') ||
+    Boolean(recipeUidText);
+  const qaReportObj = (dataRec.qa_report || dataRec.qaReport) as
+    | {
+        verdict?: string;
+        overall_score?: number;
+        retried?: boolean;
+        issues?: string[];
+      }
+    | undefined;
+  const costBreakdownObj = (dataRec.cost_breakdown || dataRec.costBreakdown) as
+    | {
+        image_model?: string;
+        total_cost_rmb?: number;
+        cost_route_reason?: string;
+      }
+    | undefined;
   const routeBadgeMeta =
     !isLoading && !showPendingOrchestrate && !mmMeta.skipped && rawRouteMode
       ? getRouteBadgeMeta(rawRouteMode)
@@ -785,6 +854,107 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                       {routeBadgeMeta.label}
                     </Tag>
                   )}
+                  {recipeUidText && (
+                    <Tooltip
+                      title={[
+                        recipeTitleText && `剧本：${recipeTitleText}`,
+                        `编号：${recipeUidText}`,
+                        recipeStyleCluster && `风格：${recipeStyleCluster}`,
+                        recipeSensorPreset && `传感器：${recipeSensorPreset}`,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    >
+                      <Tag
+                        color="purple"
+                        style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}
+                      >
+                        剧本 {recipeTitleText || recipeUidText}
+                      </Tag>
+                    </Tooltip>
+                  )}
+                  {recipeSensorPreset && (
+                    <Tag
+                      color="cyan"
+                      style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}
+                    >
+                      微柔化:{recipeSensorPreset}
+                    </Tag>
+                  )}
+                  {recipeToneLabel && (
+                    <Tag
+                      color="geekblue"
+                      style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}
+                    >
+                      影调:{recipeToneLabel}
+                    </Tag>
+                  )}
+                  {failoverFromModel && (
+                    <Tooltip
+                      title={`主力模型 ${failoverFromModel} 上游异常，已自动三级容灾切换至 ${actualImageModel || costBreakdownObj?.image_model || '备选模型'}`}
+                    >
+                      <Tag
+                        color="gold"
+                        style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}
+                      >
+                        容灾切流:
+                        {actualImageModel ||
+                          costBreakdownObj?.image_model ||
+                          '备选'}
+                      </Tag>
+                    </Tooltip>
+                  )}
+                  {qaReportObj?.verdict &&
+                    qaReportObj.verdict !== 'SKIPPED' && (
+                      <Tooltip
+                        title={
+                          qaReportObj.issues?.length
+                            ? `问题：${qaReportObj.issues.join('；')}`
+                            : `甲方7项综合分：${qaReportObj.overall_score ?? '-'}`
+                        }
+                      >
+                        <Tag
+                          color={
+                            qaReportObj.verdict === 'PASS'
+                              ? 'success'
+                              : qaReportObj.verdict === 'WARN'
+                                ? 'warning'
+                                : 'error'
+                          }
+                          style={{
+                            margin: 0,
+                            fontSize: 11,
+                            lineHeight: '18px',
+                          }}
+                        >
+                          终检 {qaReportObj.verdict}
+                          {qaReportObj.overall_score
+                            ? ` ${qaReportObj.overall_score}分`
+                            : ''}
+                          {qaReportObj.retried ? ' (已重抽)' : ''}
+                        </Tag>
+                      </Tooltip>
+                    )}
+                  {typeof costBreakdownObj?.total_cost_rmb === 'number' &&
+                    costBreakdownObj.total_cost_rmb > 0 && (
+                      <Tooltip
+                        title={
+                          costBreakdownObj.cost_route_reason ||
+                          `模型：${costBreakdownObj.image_model || '-'}`
+                        }
+                      >
+                        <Tag
+                          color="green"
+                          style={{
+                            margin: 0,
+                            fontSize: 11,
+                            lineHeight: '18px',
+                          }}
+                        >
+                          ¥{costBreakdownObj.total_cost_rmb.toFixed(2)}/篇
+                        </Tag>
+                      </Tooltip>
+                    )}
                   {!showCompactMultiviewSection &&
                     !isObjectMode &&
                     !showPendingOrchestrate && (
@@ -803,6 +973,7 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                 {!isLoading &&
                   !showPendingOrchestrate &&
                   !mmMeta.skipped &&
+                  !isRecipeGridMode &&
                   (hasViewfinderAssets ||
                     hasRecomposedOrZoomedAssets ||
                     rawPosePreviewUrls.length > 0 ||
@@ -851,13 +1022,70 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                 <Alert
                   type="warning"
                   showIcon
-                  title="已跳过（缺匹配场景/资产）"
+                  title="已跳过（缺匹配摄影剧本）"
                   description={
                     <Text style={{ fontSize: 11.5 }}>
-                      {mmMeta.skipReason || '当前商品场景未匹配'}
+                      {mmMeta.skipReason || '当前商品场景未匹配摄影剧本'}
                     </Text>
                   }
                 />
+              ) : isRecipeGridMode && shotsPlan.length > 0 ? (
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                    gap: 6,
+                  }}
+                >
+                  {shotsPlan.slice(0, 4).map((shot) => {
+                    const summary =
+                      shot.actionAndHands ||
+                      shot.compositionRule ||
+                      shot.headAndGaze ||
+                      shot.prompt?.slice(0, 42) ||
+                      '自然实拍分镜';
+                    return (
+                      <Tooltip
+                        key={`recipe-shot-${shot.shotIndex}`}
+                        title={shot.prompt || summary}
+                      >
+                        <div
+                          style={{
+                            padding: '6px 8px',
+                            borderRadius: 8,
+                            border: `1px solid ${token.colorBorderSecondary}`,
+                            background: token.colorFillQuaternary,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 3,
+                          }}
+                        >
+                          <Flex justify="space-between" align="center" gap={4}>
+                            <Tag
+                              color="magenta"
+                              style={{ margin: 0, fontSize: 10.5 }}
+                            >
+                              格{shot.shotIndex} ·{' '}
+                              {shot.shotLabel || shot.shotScaleLabel || '分镜'}
+                            </Tag>
+                            {shot.zoomFactor && (
+                              <Text type="secondary" style={{ fontSize: 10.5 }}>
+                                {shot.zoomFactor}
+                              </Text>
+                            )}
+                          </Flex>
+                          <Text
+                            type="secondary"
+                            ellipsis
+                            style={{ fontSize: 11 }}
+                          >
+                            {summary}
+                          </Text>
+                        </div>
+                      </Tooltip>
+                    );
+                  })}
+                </div>
               ) : shotsPlan.length > 0 ? (
                 <JdImagePreviewGroup rawUrls={cameraPlanRawUrls}>
                   <div
@@ -1071,7 +1299,7 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
               </Space>
 
               <Space size={6} wrap>
-                {!readonly && !isSavedRecipe && (
+                {!readonly && !isSavedRecipe && !isRecipeGridMode && (
                   <Segmented
                     size="small"
                     value={effectiveEnvMode}
@@ -1097,7 +1325,7 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                       color: token.colorTextSecondary,
                     }}
                   >
-                    重新匹配
+                    {isRecipeGridMode ? '重抽剧本' : '重新匹配'}
                   </Button>
                 )}
                 {!readonly && (
@@ -1105,14 +1333,18 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                     size="small"
                     type="text"
                     icon={<FolderOpenOutlined />}
-                    onClick={() => onOpenAssetLibrary('ALL')}
+                    onClick={() =>
+                      onOpenAssetLibrary(
+                        isRecipeGridMode ? 'scene_recipe' : 'ALL',
+                      )
+                    }
                     style={{
                       paddingInline: 6,
                       fontSize: 12,
                       color: token.colorTextSecondary,
                     }}
                   >
-                    资产库
+                    {isRecipeGridMode ? '剧本库' : '资产库'}
                   </Button>
                 )}
               </Space>
@@ -1139,11 +1371,10 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                 </Text>
                 <Text
                   type="secondary"
-                  style={{ fontSize: 12, lineHeight: 1.6, maxWidth: 420 }}
+                  style={{ fontSize: 12, lineHeight: 1.6, maxWidth: 440 }}
                 >
-                  配方资料将在 Prompt
-                  编排时根据商品类目、穿戴/器物形态与多视图自动区分并查找匹配（素人骨相档案
-                  · 一组 4 张实景空镜 · 4 张构图线稿）
+                  编排时将根据商品类目、版型与多视图特征自动匹配反商业化摄影剧本（scene_recipe），锁定唯一
+                  16:9 商品多视图锚点 + 原片 ColorDNA 影调 + 2×2 四宫格连贯分镜
                 </Text>
                 {!readonly && (
                   <Button
@@ -1161,15 +1392,16 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                 type="warning"
                 showIcon
                 title={
-                  mmMeta.skipReason?.includes('资产库为空')
-                    ? '视觉资产库为空（已拦截盲目生图）'
-                    : '已智能跳过：缺匹配场景/资产（已拦截盲目生图）'
+                  mmMeta.skipReason?.includes('资产库为空') ||
+                  mmMeta.skipReason?.includes('剧本库为空')
+                    ? '摄影剧本库为空（已拦截盲目生图）'
+                    : '已智能跳过：缺匹配摄影剧本（已拦截盲目生图）'
                 }
                 description={
                   <Flex vertical gap={6} style={{ marginTop: 4 }}>
                     <Text style={{ fontSize: 12 }}>
                       {mmMeta.skipReason ||
-                        '当前商品使用环境与现有视觉资产库场景不匹配，已自动跳过以防穿帮与无效消耗。'}
+                        '当前商品与现有摄影剧本库标签/环境不匹配，已自动跳过以防穿帮与无效消耗。'}
                     </Text>
                     {mmMeta.productVisualFacts && (
                       <Text type="secondary" style={{ fontSize: 11.5 }}>
@@ -1188,23 +1420,146 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                           type="primary"
                           ghost
                           icon={<FolderOpenOutlined />}
-                          onClick={() =>
-                            onOpenAssetLibrary(
-                              mmMeta.skipReason?.includes('资产库为空')
-                                ? 'ALL'
-                                : 'env_sheet',
-                            )
-                          }
+                          onClick={() => onOpenAssetLibrary('scene_recipe')}
                         >
-                          {mmMeta.skipReason?.includes('资产库为空')
-                            ? '打开视觉资产库导入资产包'
-                            : '去资产库补充对应实景空镜'}
+                          打开摄影剧本库同步剧本
                         </Button>
                       </div>
                     )}
                   </Flex>
                 }
               />
+            ) : isRecipeGridMode ? (
+              <Flex vertical gap={10}>
+                <div
+                  style={{
+                    borderRadius: 8,
+                    padding: '9px 11px',
+                    border: `1px solid ${token.colorBorderSecondary}`,
+                    background: token.colorFillQuaternary,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <Flex
+                    justify="space-between"
+                    align="center"
+                    wrap="wrap"
+                    gap={6}
+                  >
+                    <Space size={6} wrap>
+                      <FileTextOutlined style={{ color: token.colorPrimary }} />
+                      <Text strong style={{ fontSize: 12.5 }}>
+                        {recipeTitleText ||
+                          recipeUidText ||
+                          '摄影剧本四宫格直出'}
+                      </Text>
+                      {recipeStyleCluster && (
+                        <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>
+                          {recipeStyleCluster}
+                        </Tag>
+                      )}
+                      {recipeToneLabel && (
+                        <Tag
+                          color="geekblue"
+                          style={{ margin: 0, fontSize: 11 }}
+                        >
+                          影调:{recipeToneLabel}
+                        </Tag>
+                      )}
+                      {recipeSensorPreset && (
+                        <Tag color="cyan" style={{ margin: 0, fontSize: 11 }}>
+                          微柔化:{recipeSensorPreset}
+                        </Tag>
+                      )}
+                    </Space>
+                    <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
+                      严格仅传 @图1 商品多视图（0原图）
+                    </Tag>
+                  </Flex>
+                  {mmMeta.productVisualFacts && (
+                    <Text type="secondary" style={{ fontSize: 11.5 }}>
+                      商品多视图锚点：{mmMeta.productVisualFacts}
+                    </Text>
+                  )}
+                </div>
+
+                {shotsPlan.length > 0 && (
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                      gap: 8,
+                    }}
+                  >
+                    {shotsPlan.slice(0, 4).map((shot) => {
+                      const summary =
+                        shot.actionAndHands ||
+                        shot.compositionRule ||
+                        shot.headAndGaze ||
+                        shot.prompt?.slice(0, 68) ||
+                        '自然语言实拍分镜动作描述';
+                      return (
+                        <Tooltip
+                          key={`rg-shot-${shot.shotIndex}`}
+                          title={shot.prompt || summary}
+                        >
+                          <div
+                            style={{
+                              borderRadius: 8,
+                              padding: '8px 10px',
+                              border: `1px solid ${token.colorBorderSecondary}`,
+                              background: token.colorBgContainer,
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 4,
+                            }}
+                          >
+                            <Flex
+                              justify="space-between"
+                              align="center"
+                              gap={6}
+                            >
+                              <Space size={5}>
+                                <Tag
+                                  color="magenta"
+                                  style={{ margin: 0, fontSize: 11 }}
+                                >
+                                  格 {shot.shotIndex}
+                                </Tag>
+                                <Text strong style={{ fontSize: 12 }}>
+                                  {shot.shotLabel ||
+                                    shot.shotScaleLabel ||
+                                    '分镜'}
+                                </Text>
+                              </Space>
+                              {shot.zoomFactor && (
+                                <Tag style={{ margin: 0, fontSize: 10.5 }}>
+                                  {shot.zoomFactor}
+                                </Tag>
+                              )}
+                            </Flex>
+                            <Text
+                              type="secondary"
+                              style={{
+                                fontSize: 11.5,
+                                lineHeight: 1.5,
+                                display: '-webkit-box',
+                                WebkitLineClamp: 2,
+                                WebkitBoxOrient: 'vertical',
+                                overflow: 'hidden',
+                              }}
+                            >
+                              {summary}
+                            </Text>
+                          </div>
+                        </Tooltip>
+                      );
+                    })}
+                  </div>
+                )}
+              </Flex>
             ) : (
               <Flex vertical gap={10}>
                 {/* ② 出镜素人骨相与神态档案 */}

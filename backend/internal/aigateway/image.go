@@ -393,9 +393,10 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 			FinalPrompt:    finalPrompt,
 			RequestJSON:    truncateString(string(reqJSON), 4000),
 			RawResponse:    truncateString(lastRaw, 8000),
-			DurationMs:     dur,
-			CreatedBy:      req.CreatedBy,
-			OwnerSubject:   req.OwnerSubject,
+			DurationMs:       dur,
+			CreatedBy:        req.CreatedBy,
+			OwnerSubject:     req.OwnerSubject,
+			EstimatedCostRMB: EstimateModelSiteUnitPriceRMB(site, canonical),
 		}
 
 		if len(directURLs) > 0 {
@@ -560,6 +561,8 @@ func buildImageRequestPlan(
 	case isGeminiNano:
 		lowerModel := strings.ToLower(strings.TrimSpace(wireModel))
 		switch {
+		case strings.HasSuffix(lowerModel, "-8k"):
+			resTier = "8K"
 		case strings.HasSuffix(lowerModel, "-4k"):
 			resTier = "4K"
 		case strings.HasSuffix(lowerModel, "-2k"):
@@ -573,6 +576,8 @@ func buildImageRequestPlan(
 			switch {
 			case strings.EqualFold(wireModel, "gemini-nano-banana-3"):
 				switch resTier {
+				case "8K":
+					wireModel = "gemini-nano-banana-3-8k"
 				case "4K":
 					wireModel = "gemini-nano-banana-3-4k"
 				case "2K":
@@ -661,10 +666,12 @@ func buildImageRequestPlan(
 		return payload, []string{root + "/api/v3/images/generations"}, "", false
 	}
 
-	// 聚合网关下的 Seedream 5.5
+	// 聚合网关下的 Seedream 5 系列（v5.5 / v5-flash / v5-pro）
 	if IsSeedream55Model(canonical) {
 		payload["response_format"] = "url"
 		payload["output_format"] = "png"
+		payload["sequential_image_generation"] = "disabled"
+		payload["watermark"] = false
 		if peEnabled {
 			payload["optimize_prompt_options"] = map[string]any{"mode": "standard"}
 		}

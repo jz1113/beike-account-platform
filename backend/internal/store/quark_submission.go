@@ -2067,7 +2067,7 @@ func (s *Store) ListQuarkAccounts(f QuarkAccountFilter) ([]model.QuarkAccount, i
 		FROM (SELECT a.id FROM quark_accounts a WHERE `+where+` ORDER BY a.id DESC LIMIT ? OFFSET ?) page
 		JOIN quark_accounts a ON a.id = page.id
 		LEFT JOIN quark_source_rows sr ON TRIM(a.works) = '' AND sr.id = a.source_row_id
-			AND sr.org_id = a.org_id AND sr.batch_id = a.batch_id AND sr.account_id = a.account_id AND sr.url_key = a.url_key
+			AND sr.batch_id = a.batch_id AND sr.account_id = a.account_id AND sr.url_key = a.url_key
 		LEFT JOIN quark_imports imp ON TRIM(sr.works) = '' AND imp.id = sr.batch_id AND imp.org_id = sr.org_id
 		LEFT JOIN quark_orgs o ON o.id = a.org_id
 		LEFT JOIN quark_groups g ON g.id = a.group_id
@@ -3236,4 +3236,67 @@ func (s *Store) GetQuarkReviewDailyStats(date string) (model.QuarkReviewDailySta
 		return stats, err
 	}
 	return cloneQuarkReviewDailyStats(stats), nil
+}
+
+// UpdateQuarkAccountOrg 修改提报账号所属合作机构（及可选小组），并同步维护关联审核/修正记录的机构归属。
+func (s *Store) UpdateQuarkAccountOrg(accountID, targetOrgID int64, groupID *int64) (string, string, error) {
+	if accountID <= 0 || targetOrgID <= 1 {
+		return "", "", errors.New("请选择有效的合作供应商机构")
+	}
+	targetOrg, err := s.GetOrgByID(targetOrgID)
+	if err != nil || targetOrg == nil || targetOrg.Kind != "SUPPLIER" || !targetOrg.HasProject("quark_account") {
+		return "", "", errors.New("目标合作机构不存在或未签约夸克引入业务")
+	}
+	if !targetOrg.Active {
+		return "", "", errors.New("目标合作机构已停用，请选择启用中的机构")
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", "", err
+	}
+	defer tx.Rollback()
+
+	var curOrgID, curGroupID int64
+	var prevOrgName string
+	if err := tx.QueryRow(`
+		SELECT a.org_id, a.group_id, COALESCE(o.name, '')
+		FROM quark_accounts a
+		LEFT JOIN quark_orgs o ON o.id = a.org_id
+		WHERE a.id = ?`, accountID).Scan(&curOrgID, &curGroupID, &prevOrgName); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", "", errors.New("提报账号不存在")
+		}
+		return "", "", err
+	}
+
+	nextGroupID := int64(0)
+	if groupID != nil {
+		if *groupID > 0 {
+			var grpMatch int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM quark_groups WHERE id = ? AND org_id = ?`, *groupID, targetOrgID).Scan(&grpMatch); err != nil {
+				return "", "", err
+			}
+			if grpMatch == 0 {
+				return "", "", errors.New("所选小组不属于目标合作机构")
+			}
+			nextGroupID = *groupID
+		}
+	} else if curOrgID == targetOrgID {
+		nextGroupID = curGroupID
+	}
+
+	if _, err := tx.Exec(`UPDATE quark_accounts SET org_id = ?, group_id = ? WHERE id = ?`, targetOrgID, nextGroupID, accountID); err != nil {
+		return "", "", err
+	}
+	if _, err := tx.Exec(`UPDATE quark_account_reviews SET org_id = ? WHERE account_id = ?`, targetOrgID, accountID); err != nil {
+		return "", "", err
+	}
+	if _, err := tx.Exec(`UPDATE quark_customer_edits SET org_id = ? WHERE account_id = ?`, targetOrgID, accountID); err != nil {
+		return "", "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", "", err
+	}
+	return prevOrgName, targetOrg.Name, nil
 }

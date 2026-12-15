@@ -849,6 +849,30 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
     ''
   ).trim();
 
+  const rawRouteMode = (
+    data?.routeMode ||
+    data?.route_mode ||
+    data?.fusion_mode ||
+    data?.fusionMode ||
+    ''
+  ).trim();
+  const dataRec = (data || {}) as Record<string, unknown>;
+  const recipeUidText = readStringField(dataRec, 'recipe_uid', 'recipeUid');
+  const recipeTitleText = readStringField(
+    dataRec,
+    'recipe_title',
+    'recipeTitle',
+  );
+  const recipeToneKey = readStringField(dataRec, 'tone_key', 'toneKey');
+  const recipeSensorPreset = readStringField(
+    dataRec,
+    'sensor_preset',
+    'sensorPreset',
+  );
+  const isRecipeGridMode =
+    rawRouteMode.toLowerCase().includes('recipe-grid') ||
+    Boolean(recipeUidText);
+
   const effectiveTab =
     (!hasSingleShots && activeTab.startsWith('shot_')) ||
     (activeTab === 'master' && !gridMasterUrl)
@@ -1042,17 +1066,22 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
     const groups: CleanRefGroupItem[] = [
       {
         key: 'multiview',
-        title: '1 · 商品多视图',
+        title: isRecipeGridMode
+          ? '1 · 商品多视图（0原图唯一真值锚点）'
+          : '1 · 商品多视图',
         layout: 'single',
         items: [
           {
             index: 1,
-            label: '商品多视图',
+            label: isRecipeGridMode ? '商品多视图(唯一参考)' : '商品多视图',
             urls: resolvedMultiviewUrl ? [resolvedMultiviewUrl] : [],
           },
         ],
       },
     ];
+    if (isRecipeGridMode) {
+      return groups;
+    }
     let nextIdx = 2;
     if (effectiveTab === 'grid') {
       const poseUrls = shotsPlan
@@ -1188,6 +1217,7 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
     }
     return groups;
   }, [
+    isRecipeGridMode,
     resolvedMultiviewUrl,
     effectiveTab,
     shotsPlan,
@@ -1608,11 +1638,36 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
                 {isSavedRecipe ? '落盘配方' : '实时预演'}
               </Tag>
               <Tag
-                color={runMode === 'grid' ? 'purple' : 'cyan'}
+                color={
+                  isRecipeGridMode
+                    ? 'magenta'
+                    : runMode === 'grid'
+                      ? 'purple'
+                      : 'cyan'
+                }
                 style={{ margin: 0, fontSize: 11 }}
               >
-                {runMode === 'grid' ? '4K 四宫格净切' : '4镜单图直出'}
+                {isRecipeGridMode
+                  ? '剧本四宫格 · 1参考图0原图'
+                  : runMode === 'grid'
+                    ? '4K 四宫格净切'
+                    : '4镜单图直出'}
               </Tag>
+              {(recipeTitleText || recipeUidText) && (
+                <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>
+                  {recipeTitleText || recipeUidText}
+                </Tag>
+              )}
+              {recipeToneKey && (
+                <Tag color="geekblue" style={{ margin: 0, fontSize: 11 }}>
+                  影调:{recipeToneKey}
+                </Tag>
+              )}
+              {recipeSensorPreset && (
+                <Tag color="cyan" style={{ margin: 0, fontSize: 11 }}>
+                  {recipeSensorPreset}
+                </Tag>
+              )}
             </>
           ) : isAwaitingOrchestrate ? (
             <Tag color="default" style={{ margin: 0, fontSize: 11 }}>
@@ -1703,7 +1758,7 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
               )}
             </>
           )}
-          {!isObjectMode && personaCard && (
+          {!isObjectMode && !isRecipeGridMode && personaCard && (
             <Button
               size="small"
               type="link"
@@ -1754,7 +1809,8 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
             type="secondary"
             style={{ fontSize: 12.5, maxWidth: 460, lineHeight: 1.6 }}
           >
-            打开商品页不再自动盲配提示词；确认左侧商品主图与类目后，可点击下方按钮按当前商品形态与视觉资产库执行精准编排。
+            打开商品页不再自动盲配提示词；确认左侧商品主图与类目后，可点击下方按钮按商品多视图与摄影剧本库执行
+            0 原图精准编排。
           </Text>
           {onTriggerOrchestrate && (
             <Button
@@ -1772,15 +1828,16 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
           type="warning"
           showIcon
           title={
-            mmMeta.skipReason?.includes('资产库为空')
-              ? '视觉资产库为空（已拦截盲目生图）'
-              : '已智能跳过：缺匹配场景/资产（已拦截盲目生图）'
+            mmMeta.skipReason?.includes('资产库为空') ||
+            mmMeta.skipReason?.includes('剧本库为空')
+              ? '摄影剧本库为空（已拦截盲目生图）'
+              : '已智能跳过：缺匹配摄影剧本（已拦截盲目生图）'
           }
           description={
             <Flex vertical gap={4}>
               <span>
                 {mmMeta.skipReason ||
-                  '当前商品使用环境与视觉资产库空镜不匹配，已自动跳过以防无效生图。'}
+                  '当前商品与摄影剧本库暂未匹配，已自动跳过以防无效生图。'}
               </span>
               {mmMeta.productVisualFacts && (
                 <Text type="secondary" style={{ fontSize: 12 }}>

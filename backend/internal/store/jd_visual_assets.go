@@ -203,6 +203,18 @@ func hydrateJdVisualAssetDerivedFields(it *model.JdVisualAssetItem) {
 	if st := jsonMapString(meta, "season_tag"); st != "" {
 		it.SeasonTag = strings.ToLower(st)
 	}
+	if cl1 := jsonMapString(meta, "cat_l1"); cl1 != "" {
+		it.CatL1 = cl1
+	}
+	if cl2 := jsonMapString(meta, "cat_l2"); cl2 != "" {
+		it.CatL2 = cl2
+	}
+	if at := strings.ToUpper(jsonMapString(meta, "aesthetic_tier")); at != "" {
+		it.AestheticTier = at
+	}
+	if ss := strings.ToLower(jsonMapString(meta, "scene_style")); ss != "" {
+		it.SceneStyle = ss
+	}
 	if it.AssetKind == model.JdVisualAssetKindEnvSheet {
 		if it.SceneUsage == "" {
 			if strings.EqualFold(it.ProductMode, "object") {
@@ -234,6 +246,156 @@ func hydrateJdVisualAssetDerivedFields(it *model.JdVisualAssetItem) {
 	it.ExcellentCount = int(jsonMapFloat(meta, "excellent_count"))
 	it.RejectCount = int(jsonMapFloat(meta, "reject_count"))
 	it.SingleDeleteCount = int(jsonMapFloat(meta, "single_delete_count"))
+	if it.AssetKind == model.JdVisualAssetKindSceneRecipe {
+		it.PromptOnly = true
+		rt, _ := meta["routing_tags"].(map[string]any)
+		pickTag := func(key string) string {
+			if v := jsonMapString(meta, key); v != "" {
+				return v
+			}
+			if rt != nil {
+				return jsonMapString(rt, key)
+			}
+			return ""
+		}
+		if v := strings.ToLower(pickTag("category_domain")); v != "" {
+			it.CategoryDomain = v
+		}
+		if v := strings.ToLower(pickTag("presence_mode")); v != "" {
+			it.PresenceMode = v
+		} else if strings.EqualFold(pickTag("subject_mode"), "flatlay") || strings.EqualFold(it.ProductMode, "object") {
+			it.PresenceMode = "no_person"
+		} else {
+			it.PresenceMode = "with_person"
+		}
+		if v := strings.ToLower(pickTag("age_group")); v != "" {
+			it.AgeGroup = v
+		}
+		if v := strings.ToLower(pickTag("subject_mode")); v != "" {
+			it.SubjectMode = v
+		}
+		if v := strings.ToLower(pickTag("gender")); v != "" && strings.TrimSpace(it.Gender) == "" {
+			it.Gender = v
+		}
+		if v := strings.ToLower(pickTag("silhouette_fit")); v != "" {
+			it.SilhouetteFit = v
+		}
+		if v := strings.ToLower(pickTag("collar_hood_required")); v != "" {
+			it.CollarHoodRequired = v
+		}
+		if v := strings.TrimSpace(pickTag("cat_l1")); v != "" {
+			it.CatL1 = v
+		}
+		if v := strings.TrimSpace(pickTag("cat_l2")); v != "" {
+			it.CatL2 = v
+		}
+		if v := strings.TrimSpace(pickTag("scene_category")); v != "" {
+			it.SceneCategory = v
+		}
+		if v := strings.ToLower(pickTag("style_cluster")); v != "" {
+			it.StyleCluster = v
+		}
+		if v := strings.ToLower(pickTag("sensor_preset")); v != "" {
+			it.SensorPreset = v
+		}
+		if v := strings.ToLower(pickTag("tone_key")); v != "" {
+			it.ToneKey = v
+		} else if cd, ok := meta["color_dna"].(map[string]any); ok {
+			if tv := strings.ToLower(jsonMapString(cd, "tone_key")); tv != "" {
+				it.ToneKey = tv
+			}
+		}
+		if v := strings.ToLower(pickTag("season_tag")); v != "" {
+			switch v {
+			case "冬季", "autumn_winter":
+				it.SeasonTag = "winter"
+			case "春秋":
+				it.SeasonTag = "spring_autumn"
+			case "夏季", "spring_summer":
+				it.SeasonTag = "summer"
+			case "四季通用":
+				it.SeasonTag = "all_season"
+			default:
+				it.SeasonTag = v
+			}
+		}
+		if score := int(jsonMapFloat(meta, "aesthetic_score")); score > 0 {
+			it.AestheticScore = score
+		}
+		qaMap, _ := meta["qa_stats"].(map[string]any)
+		if qaMap != nil {
+			it.QAPassCount = int(jsonMapFloat(qaMap, "qa_pass_count"))
+			it.QAWarnCount = int(jsonMapFloat(qaMap, "qa_warn_count"))
+			it.QAFailCount = int(jsonMapFloat(qaMap, "qa_fail_count"))
+			it.QAPassRate = jsonMapFloat(qaMap, "qa_pass_rate")
+			it.EffectiveWeight = jsonMapFloat(qaMap, "effective_weight")
+		} else {
+			it.QAPassCount = int(jsonMapFloat(meta, "qa_pass_count"))
+			it.QAWarnCount = int(jsonMapFloat(meta, "qa_warn_count"))
+			it.QAFailCount = int(jsonMapFloat(meta, "qa_fail_count"))
+			it.QAPassRate = jsonMapFloat(meta, "qa_pass_rate")
+			it.EffectiveWeight = jsonMapFloat(meta, "effective_weight")
+		}
+		if it.QAPassRate <= 0 {
+			it.QAPassRate = 0.80
+		}
+		if it.EffectiveWeight <= 0 {
+			it.EffectiveWeight = 1.0
+		}
+		if esa, okESA := meta["empty_scene_assets"].(map[string]any); okESA {
+			gridURL := strings.TrimSpace(jsonMapString(esa, "grid_file_url"))
+			gridPath := strings.TrimSpace(jsonMapString(esa, "grid_file_path"))
+			if gridURL == "" {
+				gridURL = strings.TrimSpace(it.FileURL)
+			}
+			if gridPath == "" {
+				gridPath = strings.TrimSpace(it.FilePath)
+			}
+			statusReady := strings.EqualFold(strings.TrimSpace(jsonMapString(esa, "status")), "ready")
+			if (statusReady || gridURL != "" || gridPath != "") && (gridURL != "" || gridPath != "") {
+				it.HasEmptyScene = true
+				it.PromptOnly = false
+			}
+			if rawPanels, okP := esa["panel_file_urls"].([]any); okP && len(rawPanels) > 0 {
+				urls := make([]string, 0, len(rawPanels))
+				for _, rp := range rawPanels {
+					if s := strings.TrimSpace(fmt.Sprintf("%v", rp)); s != "" && s != "<nil>" {
+						urls = append(urls, s)
+					}
+				}
+				it.EmptyPanelURLs = urls
+			}
+		} else if strings.TrimSpace(it.FileURL) != "" || strings.TrimSpace(it.FilePath) != "" {
+			it.HasEmptyScene = true
+			it.PromptOnly = false
+		}
+	}
+	if it.AssetKind == model.JdVisualAssetKindPersonaCard {
+		pm := strings.ToLower(strings.TrimSpace(jsonMapString(meta, "persona_mode")))
+		if pm == "" {
+			if !jsonMapBool(meta, "prompt_only") && (strings.TrimSpace(it.FileURL) != "" || strings.TrimSpace(it.FilePath) != "") {
+				pm = "multiview_16x9"
+			} else {
+				pm = "prompt_only"
+			}
+		}
+		it.PersonaMode = pm
+		if pm == "multiview_16x9" && (strings.TrimSpace(it.FileURL) != "" || strings.TrimSpace(it.FilePath) != "") {
+			it.PromptOnly = false
+		}
+		if bo := strings.TrimSpace(jsonMapString(meta, "base_outfit_cn")); bo != "" {
+			it.BaseOutfitCN = bo
+		}
+		if rawST, okST := meta["season_tags"].([]any); okST && len(rawST) > 0 {
+			tags := make([]string, 0, len(rawST))
+			for _, st := range rawST {
+				if sv := strings.TrimSpace(fmt.Sprintf("%v", st)); sv != "" && sv != "<nil>" {
+					tags = append(tags, sv)
+				}
+			}
+			it.SeasonTags = tags
+		}
+	}
 }
 
 func derivePosePoolFallback(it *model.JdVisualAssetItem, meta map[string]any) string {
@@ -729,19 +891,21 @@ func (s *Store) UpsertJdVisualAssetsBatchSkippingTombstones(items []model.JdVisu
 		ID       int64
 		Enabled  bool
 		MetaJSON string
+		FilePath string
+		FileURL  string
 	}
 	existing := make(map[string]existingVisualRow)
-	rows, qErr := tx.Query(`SELECT asset_uid, id, enabled, meta_json FROM jd_visual_assets`)
+	rows, qErr := tx.Query(`SELECT asset_uid, id, enabled, meta_json, file_path, file_url FROM jd_visual_assets`)
 	if qErr != nil {
 		err = qErr
 		return 0, 0, err
 	}
 	for rows.Next() {
-		var uid, mJSON string
+		var uid, mJSON, fPath, fURL string
 		var id int64
 		var en int
-		if sErr := rows.Scan(&uid, &id, &en, &mJSON); sErr == nil {
-			existing[uid] = existingVisualRow{ID: id, Enabled: en == 1, MetaJSON: mJSON}
+		if sErr := rows.Scan(&uid, &id, &en, &mJSON, &fPath, &fURL); sErr == nil {
+			existing[uid] = existingVisualRow{ID: id, Enabled: en == 1, MetaJSON: mJSON, FilePath: fPath, FileURL: fURL}
 		}
 	}
 	_ = rows.Close()
@@ -754,7 +918,7 @@ func (s *Store) UpsertJdVisualAssetsBatchSkippingTombstones(items []model.JdVisu
 		}
 		if skipTombstones {
 			if _, exists := existing[it.AssetUID]; !exists {
-				bareUID := strings.TrimPrefix(strings.TrimPrefix(it.AssetUID, "pose:"), "env:")
+				bareUID := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(it.AssetUID, "pose:"), "env:"), "recipe:")
 				if tombUIDs[it.AssetUID] || (bareUID != "" && tombUIDs[bareUID]) {
 					continue
 				}
@@ -784,6 +948,25 @@ func (s *Store) UpsertJdVisualAssetsBatchSkippingTombstones(items []model.JdVisu
 						}
 					}
 				}
+				// 摄影剧本增量导入时，保留线上已累计的 QA 飞轮统计与人工反馈，避免重推归零
+				if oldQA, okQA := oldMeta["qa_stats"].(map[string]any); okQA && len(oldQA) > 0 {
+					newQA, _ := newMeta["qa_stats"].(map[string]any)
+					if newQA == nil {
+						newQA = make(map[string]any)
+					}
+					for _, qk := range []string{
+						"qa_pass_count", "qa_warn_count", "qa_fail_count",
+						"human_approved", "human_excellent", "human_rejected",
+						"qa_pass_rate", "effective_weight", "consecutive_qa_fail",
+					} {
+						if oldVal, hasOld := oldQA[qk]; hasOld {
+							if _, hasNew := newQA[qk]; !hasNew || jsonMapFloat(newQA, qk) == 0 {
+								newQA[qk] = oldVal
+							}
+						}
+					}
+					newMeta["qa_stats"] = newQA
+				}
 				oldStatus := strings.ToLower(jsonMapString(oldMeta, "asset_status"))
 				newStatus := strings.ToLower(jsonMapString(newMeta, "asset_status"))
 				if oldStatus == "needs_adjust" && newStatus != "needs_adjust" {
@@ -794,6 +977,22 @@ func (s *Store) UpsertJdVisualAssetsBatchSkippingTombstones(items []model.JdVisu
 						}
 					}
 					mergedEnabled = false
+				}
+				// 增量重推纯文本摄影剧本时，保留已托管的实拍空镜母版与 4 单镜路径，绝不覆盖清零
+				if it.AssetKind == model.JdVisualAssetKindSceneRecipe && strings.TrimSpace(it.FilePath) == "" && strings.TrimSpace(it.FileURL) == "" {
+					if strings.TrimSpace(prev.FilePath) != "" {
+						it.FilePath = prev.FilePath
+					}
+					if strings.TrimSpace(prev.FileURL) != "" {
+						it.FileURL = prev.FileURL
+					}
+					if oldESA, okOldESA := oldMeta["empty_scene_assets"].(map[string]any); okOldESA && len(oldESA) > 0 {
+						newESA, _ := newMeta["empty_scene_assets"].(map[string]any)
+						if newESA == nil || (strings.TrimSpace(jsonMapString(newESA, "grid_file_url")) == "" && strings.TrimSpace(jsonMapString(newESA, "grid_file_path")) == "") {
+							newMeta["empty_scene_assets"] = oldESA
+							newMeta["prompt_only"] = false
+						}
+					}
 				}
 			}
 			if strings.EqualFold(jsonMapString(newMeta, "asset_status"), "needs_adjust") {
@@ -979,20 +1178,29 @@ func (s *Store) getJdVisualAssetStatsWithUsage() (model.JdVisualAssetStats, JdVi
 	}
 
 	stats := model.JdVisualAssetStats{
-		PosePools:          make(map[string]int),
-		Categories:         make([]string, 0),
-		PoseCategories:     make([]string, 0),
-		EnvCategories:      make([]string, 0),
-		ColorCategories:    make([]string, 0),
-		SceneTypes:         make([]string, 0),
-		EnvLightingTags:    make([]string, 0),
-		RuleLightingTags:   make([]string, 0),
-		ColorBuckets:       make([]string, 0),
-		CameraFocalLengths: make([]string, 0),
-		HotThreshold:       3,
+		PosePools:            make(map[string]int),
+		Categories:           make([]string, 0),
+		PoseCategories:       make([]string, 0),
+		EnvCategories:        make([]string, 0),
+		ColorCategories:      make([]string, 0),
+		SceneTypes:           make([]string, 0),
+		EnvLightingTags:      make([]string, 0),
+		RuleLightingTags:     make([]string, 0),
+		ColorBuckets:         make([]string, 0),
+		CameraFocalLengths:   make([]string, 0),
+		RecipeDomains:         make([]string, 0),
+		RecipeSceneCategories: make([]string, 0),
+		RecipeSeasonCounts:    make(map[string]int),
+		RecipeStyleClusters:   make([]string, 0),
+		RecipeSensorPresets:  make([]string, 0),
+		RecipeSilhouetteFits: make([]string, 0),
+		RecipeToneCounts:      make(map[string]int),
+		RecipePresenceCounts:  make(map[string]int),
+		PersonaGenderCounts:   make(map[string]int),
+		HotThreshold:          3,
 	}
 	usageSummary, _ := s.GetJdVisualAssetUsageSummary(0)
-	rows, err := s.db.Query(`SELECT asset_uid, asset_kind, slot, cat_l3, enabled, meta_json FROM jd_visual_assets`)
+	rows, err := s.db.Query(`SELECT asset_uid, asset_kind, slot, cat_l3, gender, enabled, file_url, meta_json FROM jd_visual_assets`)
 	if err != nil {
 		return stats, usageSummary, err
 	}
@@ -1002,11 +1210,39 @@ func (s *Store) getJdVisualAssetStatsWithUsage() (model.JdVisualAssetStats, JdVi
 	poseCatSet := make(map[string]struct{})
 	envCatSet := make(map[string]struct{})
 	colorCatSet := make(map[string]struct{})
+	catL1Set := make(map[string]struct{})
+	catL2ByL1Set := make(map[string]map[string]struct{})
+	poseCatL1Set := make(map[string]struct{})
+	poseCatL2ByL1Set := make(map[string]map[string]struct{})
+	envCatL1Set := make(map[string]struct{})
+	envCatL2ByL1Set := make(map[string]map[string]struct{})
+	aestheticTierSet := make(map[string]struct{})
+	addL1L2 := func(l1Set map[string]struct{}, l2Map map[string]map[string]struct{}, l1, l2 string) {
+		l1 = strings.TrimSpace(l1)
+		l2 = strings.TrimSpace(l2)
+		if l1 == "" {
+			return
+		}
+		l1Set[l1] = struct{}{}
+		if l2 != "" {
+			if l2Map[l1] == nil {
+				l2Map[l1] = make(map[string]struct{})
+			}
+			l2Map[l1][l2] = struct{}{}
+		}
+	}
 	sceneTypeSet := make(map[string]struct{})
 	envLightingSet := make(map[string]struct{})
 	ruleLightingSet := make(map[string]struct{})
 	colorBucketSet := make(map[string]struct{})
 	focalSet := make(map[string]struct{})
+	recipeDomainSet := make(map[string]struct{})
+	recipeSceneCategorySet := make(map[string]struct{})
+	recipeStyleSet := make(map[string]struct{})
+	recipeSensorSet := make(map[string]struct{})
+	recipeFitSet := make(map[string]struct{})
+	recipeQaSum := 0.0
+	recipeQaRatedCount := 0
 	sceneGroupSet := make(map[string]struct{})
 	activeSceneGroupSet := make(map[string]struct{})
 	rejectedSceneGroupSet := make(map[string]struct{})
@@ -1014,9 +1250,9 @@ func (s *Store) getJdVisualAssetStatsWithUsage() (model.JdVisualAssetStats, JdVi
 	usedNonZeroDenom := 0
 
 	for rows.Next() {
-		var uid, kind, slot, catL3, metaJSON string
+		var uid, kind, slot, catL3, gender, fileURL, metaJSON string
 		var enabled int
-		if sErr := rows.Scan(&uid, &kind, &slot, &catL3, &enabled, &metaJSON); sErr != nil {
+		if sErr := rows.Scan(&uid, &kind, &slot, &catL3, &gender, &enabled, &fileURL, &metaJSON); sErr != nil {
 			return stats, usageSummary, sErr
 		}
 		stats.Total++
@@ -1037,6 +1273,10 @@ func (s *Store) getJdVisualAssetStatsWithUsage() (model.JdVisualAssetStats, JdVi
 				stats.PoseRejectedCount++
 			}
 			addVisualAssetCategories(poseCatSet, catL3, meta)
+			cl1 := jsonMapString(meta, "cat_l1")
+			cl2 := jsonMapString(meta, "cat_l2")
+			addL1L2(catL1Set, catL2ByL1Set, cl1, cl2)
+			addL1L2(poseCatL1Set, poseCatL2ByL1Set, cl1, cl2)
 			tmpIt := model.JdVisualAssetItem{AssetKind: kind, Slot: slot, Title: jsonMapString(meta, "title"), BodyZone: jsonMapString(meta, "body_zone"), ShotScale: jsonMapString(meta, "shot_scale")}
 			pp := strings.ToUpper(jsonMapString(meta, "pose_pool"))
 			if pp == "" {
@@ -1059,6 +1299,13 @@ func (s *Store) getJdVisualAssetStatsWithUsage() (model.JdVisualAssetStats, JdVi
 				stats.EnvRejectedCount++
 			}
 			addVisualAssetCategories(envCatSet, catL3, meta)
+			cl1 := jsonMapString(meta, "cat_l1")
+			cl2 := jsonMapString(meta, "cat_l2")
+			addL1L2(catL1Set, catL2ByL1Set, cl1, cl2)
+			addL1L2(envCatL1Set, envCatL2ByL1Set, cl1, cl2)
+			if at := strings.ToUpper(jsonMapString(meta, "aesthetic_tier")); at == "S" || at == "A" || at == "B" {
+				aestheticTierSet[at] = struct{}{}
+			}
 			if st := jsonMapString(meta, "scene_type"); st != "" {
 				sceneTypeSet[st] = struct{}{}
 			}
@@ -1099,6 +1346,24 @@ func (s *Store) getJdVisualAssetStatsWithUsage() (model.JdVisualAssetStats, JdVi
 		case model.JdVisualAssetKindPersonaCard:
 			stats.PersonaCount++
 			stats.CardCount++
+			pm := strings.ToLower(strings.TrimSpace(jsonMapString(meta, "persona_mode")))
+			isMV := pm == "multiview_16x9" || (!jsonMapBool(meta, "prompt_only") && strings.TrimSpace(fileURL) != "")
+			if isMV {
+				stats.PersonaMultiviewCount++
+				gStr := strings.TrimSpace(gender)
+				if gStr == "" {
+					gStr = strings.TrimSpace(jsonMapString(meta, "gender"))
+				}
+				gRaw := strings.ToLower(gStr)
+				switch gRaw {
+				case "male", "男", "男生":
+					stats.PersonaGenderCounts["男"]++
+				case "female", "女", "女生":
+					stats.PersonaGenderCounts["女"]++
+				default:
+					stats.PersonaGenderCounts["通用"]++
+				}
+			}
 		case model.JdVisualAssetKindCameraCard:
 			stats.CameraCount++
 			stats.CardCount++
@@ -1120,6 +1385,99 @@ func (s *Store) getJdVisualAssetStatsWithUsage() (model.JdVisualAssetStats, JdVi
 			stats.CardCount++
 			if lt := jsonMapString(meta, "lighting_tag"); lt != "" {
 				ruleLightingSet[lt] = struct{}{}
+			}
+		case model.JdVisualAssetKindSceneRecipe:
+			stats.RecipeCount++
+			if strings.TrimSpace(fileURL) != "" {
+				stats.RecipeWithEmptySceneCount++
+			} else if esa, okESA := meta["empty_scene_assets"].(map[string]any); okESA &&
+				(strings.TrimSpace(jsonMapString(esa, "grid_file_url")) != "" || strings.TrimSpace(jsonMapString(esa, "grid_file_path")) != "") {
+				stats.RecipeWithEmptySceneCount++
+			}
+			if negCnt > 0 {
+				stats.RecipeRejectedCount++
+			}
+			rt, _ := meta["routing_tags"].(map[string]any)
+			pickMetaTag := func(key string) string {
+				if v := strings.ToLower(jsonMapString(meta, key)); v != "" {
+					return v
+				}
+				if rt != nil {
+					return strings.ToLower(jsonMapString(rt, key))
+				}
+				return ""
+			}
+			if d := pickMetaTag("category_domain"); d != "" {
+				recipeDomainSet[d] = struct{}{}
+			}
+			if scRaw := strings.TrimSpace(jsonMapString(meta, "scene_category")); scRaw != "" {
+				recipeSceneCategorySet[scRaw] = struct{}{}
+			} else if rt != nil {
+				if scRT := strings.TrimSpace(jsonMapString(rt, "scene_category")); scRT != "" {
+					recipeSceneCategorySet[scRT] = struct{}{}
+				}
+			}
+			rs := strings.ToLower(pickMetaTag("season_tag"))
+			switch rs {
+			case "冬季", "autumn_winter":
+				rs = "winter"
+			case "春秋":
+				rs = "spring_autumn"
+			case "夏季", "spring_summer":
+				rs = "summer"
+			case "", "四季通用":
+				rs = "all_season"
+			}
+			stats.RecipeSeasonCounts[rs]++
+			if sc := pickMetaTag("style_cluster"); sc != "" {
+				recipeStyleSet[sc] = struct{}{}
+			}
+			if sp := pickMetaTag("sensor_preset"); sp != "" {
+				recipeSensorSet[sp] = struct{}{}
+			}
+			if sf := pickMetaTag("silhouette_fit"); sf != "" {
+				recipeFitSet[sf] = struct{}{}
+			}
+			pm := pickMetaTag("presence_mode")
+			if pm != "with_person" && pm != "no_person" {
+				if strings.Contains(pickMetaTag("subject_mode"), "flatlay") || strings.Contains(pickMetaTag("subject_mode"), "still") {
+					pm = "no_person"
+				} else {
+					pm = "with_person"
+				}
+			}
+			stats.RecipePresenceCounts[pm]++
+			tk := pickMetaTag("tone_key")
+			if tk == "" {
+				if cd, ok := meta["color_dna"].(map[string]any); ok {
+					tk = strings.ToLower(jsonMapString(cd, "tone_key"))
+				}
+			}
+			if tk == "" {
+				tk = "soft_overcast"
+			}
+			stats.RecipeToneCounts[tk]++
+			if qaMap, ok := meta["qa_stats"].(map[string]any); ok {
+				qaTrials := int(jsonMapFloat(qaMap, "qa_pass_count")) + int(jsonMapFloat(qaMap, "qa_warn_count")) + int(jsonMapFloat(qaMap, "qa_fail_count"))
+				if qaTrials > 0 {
+					rate := jsonMapFloat(qaMap, "qa_pass_rate")
+					if rate > 0 {
+						recipeQaSum += rate
+						recipeQaRatedCount++
+					}
+				}
+			}
+			if isActiveEnabled {
+				stats.RecipeActiveCount++
+				cnt := usageSummary.RecipeCounts[uid]
+				if cnt == 0 {
+					cnt = usageSummary.AssetCounts[uid]
+				}
+				if cnt > 0 {
+					stats.RecipeUsedCount++
+				} else {
+					stats.RecipeUnusedCount++
+				}
 			}
 		}
 		addVisualAssetCategories(catSet, catL3, meta)
@@ -1145,10 +1503,39 @@ func (s *Store) getJdVisualAssetStatsWithUsage() (model.JdVisualAssetStats, JdVi
 	stats.PoseCategories = sortedSetKeys(poseCatSet)
 	stats.EnvCategories = sortedSetKeys(envCatSet)
 	stats.ColorCategories = sortedVisualColorCategories(colorCatSet)
+	stats.CatL1Options = sortedSetKeys(catL1Set)
+	stats.PoseCatL1Options = sortedSetKeys(poseCatL1Set)
+	stats.EnvCatL1Options = sortedSetKeys(envCatL1Set)
+	toSortedL2Map := func(src map[string]map[string]struct{}) map[string][]string {
+		if len(src) == 0 {
+			return nil
+		}
+		out := make(map[string][]string, len(src))
+		for k, sMap := range src {
+			out[k] = sortedSetKeys(sMap)
+		}
+		return out
+	}
+	stats.CatL2ByL1 = toSortedL2Map(catL2ByL1Set)
+	stats.PoseCatL2ByL1 = toSortedL2Map(poseCatL2ByL1Set)
+	stats.EnvCatL2ByL1 = toSortedL2Map(envCatL2ByL1Set)
+	for _, tier := range []string{"S", "A", "B"} {
+		if _, ok := aestheticTierSet[tier]; ok {
+			stats.AestheticTiers = append(stats.AestheticTiers, tier)
+		}
+	}
 	stats.SceneTypes = sortedSetKeys(sceneTypeSet)
 	stats.EnvLightingTags = sortedSetKeys(envLightingSet)
 	stats.RuleLightingTags = sortedSetKeys(ruleLightingSet)
 	stats.ColorBuckets = sortedSetKeys(colorBucketSet)
+	stats.RecipeDomains = sortedSetKeys(recipeDomainSet)
+	stats.RecipeSceneCategories = sortedSetKeys(recipeSceneCategorySet)
+	stats.RecipeStyleClusters = sortedSetKeys(recipeStyleSet)
+	stats.RecipeSensorPresets = sortedSetKeys(recipeSensorSet)
+	stats.RecipeSilhouetteFits = sortedSetKeys(recipeFitSet)
+	if recipeQaRatedCount > 0 {
+		stats.RecipeAvgQaPassRate = recipeQaSum / float64(recipeQaRatedCount)
+	}
 	stats.CameraFocalLengths = sortedSetKeys(focalSet)
 	sort.Slice(stats.CameraFocalLengths, func(i, j int) bool {
 		ni, _ := strconv.Atoi(strings.TrimSuffix(stats.CameraFocalLengths[i], "mm"))
@@ -1229,6 +1616,8 @@ func (s *Store) ListJdVisualAssetsPaged(filter model.JdVisualAssetFilter) ([]mod
 	}
 	defer rows.Close()
 
+	catL1Filter := strings.TrimSpace(filter.CatL1)
+	catL2Filter := strings.TrimSpace(filter.CatL2)
 	catL3Filter := strings.TrimSpace(filter.CatL3)
 	bodyZoneFilter := strings.TrimSpace(filter.BodyZone)
 	shotScaleFilter := strings.TrimSpace(filter.ShotScale)
@@ -1245,7 +1634,17 @@ func (s *Store) ListJdVisualAssetsPaged(filter model.JdVisualAssetFilter) ([]mod
 	carrierTypeFilter := strings.ToLower(strings.TrimSpace(filter.CarrierType))
 	spaceEnvFilter := strings.ToLower(strings.TrimSpace(filter.SpaceEnv))
 	seasonTagFilter := strings.ToLower(strings.TrimSpace(filter.SeasonTag))
+	aestheticTierFilter := strings.ToUpper(strings.TrimSpace(filter.AestheticTier))
 	assetStatusFilter := strings.ToLower(strings.TrimSpace(filter.AssetStatus))
+	categoryDomainFilter := strings.ToLower(strings.TrimSpace(filter.CategoryDomain))
+	presenceModeFilter := strings.ToLower(strings.TrimSpace(filter.PresenceMode))
+	subjectModeFilter := strings.ToLower(strings.TrimSpace(filter.SubjectMode))
+	silhouetteFitFilter := strings.ToLower(strings.TrimSpace(filter.SilhouetteFit))
+	collarHoodFilter := strings.ToLower(strings.TrimSpace(filter.CollarHoodRequired))
+	sceneCategoryFilter := strings.TrimSpace(filter.SceneCategory)
+	styleClusterFilter := strings.ToLower(strings.TrimSpace(filter.StyleCluster))
+	sensorPresetFilter := strings.ToLower(strings.TrimSpace(filter.SensorPreset))
+	toneKeyFilter := strings.ToLower(strings.TrimSpace(filter.ToneKey))
 	usageFilter := strings.ToLower(strings.TrimSpace(filter.UsageFilter))
 	sortBy := strings.ToLower(strings.TrimSpace(filter.SortBy))
 	type scannedVisualItem struct {
@@ -1284,6 +1683,15 @@ func (s *Store) ListJdVisualAssetsPaged(filter model.JdVisualAssetFilter) ([]mod
 				groupSingleDelSum[sg] += it.SingleDeleteCount
 			}
 		}
+		if catL1Filter != "" && !strings.EqualFold(catL1Filter, "ALL") && !strings.EqualFold(strings.TrimSpace(it.CatL1), catL1Filter) {
+			continue
+		}
+		if catL2Filter != "" && !strings.EqualFold(catL2Filter, "ALL") && !strings.EqualFold(strings.TrimSpace(it.CatL2), catL2Filter) {
+			continue
+		}
+		if aestheticTierFilter != "" && aestheticTierFilter != "ALL" && !strings.EqualFold(strings.TrimSpace(it.AestheticTier), aestheticTierFilter) {
+			continue
+		}
 		if posePoolFilter != "" && posePoolFilter != "ALL" && !strings.EqualFold(it.PosePool, posePoolFilter) {
 			continue
 		}
@@ -1299,10 +1707,61 @@ func (s *Store) ListJdVisualAssetsPaged(filter model.JdVisualAssetFilter) ([]mod
 		if spaceEnvFilter != "" && spaceEnvFilter != "all" && !strings.EqualFold(it.SpaceEnv, spaceEnvFilter) {
 			continue
 		}
-		if seasonTagFilter != "" && seasonTagFilter != "all" && !strings.EqualFold(it.SeasonTag, seasonTagFilter) {
-			continue
+		if seasonTagFilter != "" && seasonTagFilter != "all" {
+			wantSeason := seasonTagFilter
+			switch wantSeason {
+			case "autumn_winter", "冬季":
+				wantSeason = "winter"
+			case "春秋":
+				wantSeason = "spring_autumn"
+			case "spring_summer", "夏季":
+				wantSeason = "summer"
+			case "四季通用":
+				wantSeason = "all_season"
+			}
+			itSeason := strings.ToLower(strings.TrimSpace(it.SeasonTag))
+			switch itSeason {
+			case "autumn_winter", "冬季":
+				itSeason = "winter"
+			case "春秋":
+				itSeason = "spring_autumn"
+			case "spring_summer", "夏季":
+				itSeason = "summer"
+			case "四季通用":
+				itSeason = "all_season"
+			}
+			if itSeason != wantSeason {
+				continue
+			}
 		}
 		if assetStatusFilter != "" && assetStatusFilter != "all" && !strings.EqualFold(it.AssetStatus, assetStatusFilter) {
+			continue
+		}
+		if categoryDomainFilter != "" && categoryDomainFilter != "all" && !strings.EqualFold(it.CategoryDomain, categoryDomainFilter) {
+			continue
+		}
+		if presenceModeFilter != "" && presenceModeFilter != "all" && !strings.EqualFold(it.PresenceMode, presenceModeFilter) {
+			continue
+		}
+		if subjectModeFilter != "" && subjectModeFilter != "all" && !strings.EqualFold(it.SubjectMode, subjectModeFilter) {
+			continue
+		}
+		if silhouetteFitFilter != "" && silhouetteFitFilter != "all" && !strings.EqualFold(it.SilhouetteFit, silhouetteFitFilter) {
+			continue
+		}
+		if collarHoodFilter != "" && collarHoodFilter != "all" && !strings.EqualFold(it.CollarHoodRequired, collarHoodFilter) {
+			continue
+		}
+		if sceneCategoryFilter != "" && !strings.EqualFold(sceneCategoryFilter, "all") && !strings.EqualFold(strings.TrimSpace(it.SceneCategory), sceneCategoryFilter) {
+			continue
+		}
+		if styleClusterFilter != "" && styleClusterFilter != "all" && !strings.EqualFold(it.StyleCluster, styleClusterFilter) {
+			continue
+		}
+		if sensorPresetFilter != "" && sensorPresetFilter != "all" && !strings.EqualFold(it.SensorPreset, sensorPresetFilter) {
+			continue
+		}
+		if toneKeyFilter != "" && toneKeyFilter != "all" && !strings.EqualFold(it.ToneKey, toneKeyFilter) {
 			continue
 		}
 		if catL3Filter != "" && !jdVisualAssetMatchesCatL3(it, catL3Filter) {
@@ -1374,7 +1833,7 @@ func (s *Store) ListJdVisualAssetsPaged(filter model.JdVisualAssetFilter) ([]mod
 		filtered = append(filtered, entry)
 	}
 
-	if sortBy == "reject_desc" || sortBy == "usage_desc" || sortBy == "usage_asc" {
+	if sortBy == "reject_desc" || sortBy == "usage_desc" || sortBy == "usage_asc" || sortBy == "qa_pass_rate_desc" || sortBy == "qa_pass_rate_asc" {
 		sort.SliceStable(filtered, func(i, j int) bool {
 			a, b := filtered[i], filtered[j]
 			ra, rb := effectiveRejectFor(a), effectiveRejectFor(b)
@@ -1401,6 +1860,20 @@ func (s *Store) ListJdVisualAssetsPaged(filter model.JdVisualAssetFilter) ([]mod
 				if ra != rb {
 					return ra > rb
 				}
+			case "qa_pass_rate_desc":
+				if a.item.QAPassRate != b.item.QAPassRate {
+					return a.item.QAPassRate > b.item.QAPassRate
+				}
+				if a.item.AestheticScore != b.item.AestheticScore {
+					return a.item.AestheticScore > b.item.AestheticScore
+				}
+			case "qa_pass_rate_asc":
+				if a.item.QAPassRate != b.item.QAPassRate {
+					return a.item.QAPassRate < b.item.QAPassRate
+				}
+				if ra != rb {
+					return ra > rb
+				}
 			}
 			if a.sceneGroup != "" && a.sceneGroup == b.sceneGroup {
 				if a.item.ViewIndex != b.item.ViewIndex {
@@ -1416,7 +1889,7 @@ func (s *Store) ListJdVisualAssetsPaged(filter model.JdVisualAssetFilter) ([]mod
 	for _, entry := range filtered {
 		items = append(items, entry.item)
 	}
-	if sortBy != "reject_desc" && sortBy != "usage_desc" && sortBy != "usage_asc" {
+	if sortBy != "reject_desc" && sortBy != "usage_desc" && sortBy != "usage_asc" && sortBy != "qa_pass_rate_desc" && sortBy != "qa_pass_rate_asc" {
 		// 实景空镜按「场景组编号升序 -> 组内视角编号升序」聚合排列；
 		// 穿搭色卡按「具体业务类目优先（通用基础置后）-> 类目名升序 -> asset_uid 升序」稳定排列。
 		sort.SliceStable(items, func(i, j int) bool {
@@ -1998,6 +2471,7 @@ func (s *Store) PurgeAllJdVisualAssets() (int64, error) {
 		model.JdVisualAssetKindPersonaCard,
 		model.JdVisualAssetKindCameraCard,
 		model.JdVisualAssetKindLightingRule,
+		model.JdVisualAssetKindSceneRecipe,
 	} {
 		subDir := filepath.Clean(filepath.Join(baseRoot, kind))
 		if strings.HasPrefix(subDir, baseRoot+string(filepath.Separator)) {
@@ -2027,8 +2501,10 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 		CameraRules:         make([]map[string]any, 0),
 		LightingRules:       make([]map[string]any, 0),
 		CameraLightingCards: make([]map[string]any, 0),
+		SceneRecipes:        make([]model.JdVisualAssetSnapshotRecipe, 0),
 	}
 
+	snapUsageSummary, _ := s.GetJdVisualAssetUsageSummary(0)
 	rows, err := s.db.Query(`SELECT ` + jdVisualAssetCols + ` FROM jd_visual_assets WHERE enabled = 1 ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
@@ -2051,6 +2527,16 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 			if actionPrompt == "" {
 				actionPrompt = jsonMapString(meta, "action_prompt_cn")
 			}
+			poseSceneGroupID := strings.TrimSpace(it.SceneGroupID)
+			if poseSceneGroupID == "" {
+				poseSceneGroupID = jsonMapString(meta, "scene_group_id")
+			}
+			if poseSceneGroupID == "" {
+				poseSceneGroupID = jsonMapString(meta, "paired_scene_group_id")
+			}
+			if poseSceneGroupID == "" {
+				poseSceneGroupID = jsonMapString(meta, "group_id")
+			}
 			snap.Poses = append(snap.Poses, model.JdVisualAssetSnapshotPose{
 				AssetUID:           it.AssetUID,
 				Title:              jsonMapString(meta, "title"),
@@ -2059,6 +2545,8 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 				BodyZone:           jsonMapString(meta, "body_zone"),
 				ShotScale:          jsonMapString(meta, "shot_scale"),
 				CameraPitch:        jsonMapString(meta, "camera_pitch"),
+				CatL1:              jsonMapString(meta, "cat_l1"),
+				CatL2:              jsonMapString(meta, "cat_l2"),
 				CatL3:              it.CatL3,
 				SuitableCategories: meta["suitable_categories"],
 				SuitableTags:       meta["suitable_tags"],
@@ -2094,6 +2582,7 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 				SubjectHeightRatio: jsonMapFloat(meta, "subject_height_ratio"),
 				HeadroomRatio:      jsonMapFloat(meta, "headroom_ratio"),
 				CompositionCN:      jsonMapString(meta, "composition_cn"),
+				SceneGroupID:       poseSceneGroupID,
 				SceneTags:          meta["scene_tags"],
 				ActionPromptCN:     actionPrompt,
 				PassCount:          it.PassCount,
@@ -2141,12 +2630,26 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 				HasGreenFoliageStat: jsonMapBool(meta, "has_green_foliage_stat") || (meta != nil && meta["green_foliage_ratio"] != nil),
 				IsIndoor:           jsonMapBoolPtr(meta, "is_indoor"),
 				HasSeating:         jsonMapBoolPtr(meta, "has_seating"),
+				HasBench:           jsonMapBoolPtr(meta, "has_bench"),
+				SeatingType:        jsonMapString(meta, "seating_type"),
+				HasWallOrRail:      jsonMapBoolPtr(meta, "has_wall_or_rail"),
+				HasSteps:           jsonMapBoolPtr(meta, "has_steps"),
+				OpenWalkway:        jsonMapBoolPtr(meta, "open_walkway"),
+				IsToneOutlier:      jsonMapBoolPtr(meta, "is_tone_outlier"),
+				CarrierTagV2:       jsonMapBool(meta, "carrier_tag_v2"),
+				AestheticTier:      jsonMapString(meta, "aesthetic_tier"),
+				SceneStyle:         jsonMapString(meta, "scene_style"),
+				HasInpaintArtifact: jsonMapBoolPtr(meta, "has_inpaint_artifact"),
+				ViewUsable:         jsonMapBoolPtr(meta, "view_usable"),
+				AestheticAuditV1:   jsonMapBool(meta, "aesthetic_audit_v1"),
 				SceneTags:          meta["scene_tags"],
 				BodyZone:           jsonMapString(meta, "body_zone"),
 				SuitableZones:      meta["suitable_zones"],
 				SuitableCategories: meta["suitable_categories"],
 				SuitableTags:       meta["suitable_tags"],
 				SceneType:          jsonMapString(meta, "scene_type"),
+				CatL1:              jsonMapString(meta, "cat_l1"),
+				CatL2:              jsonMapString(meta, "cat_l2"),
 				CatL3:              it.CatL3,
 				ProductMode:        it.ProductMode,
 				Palettes:           palettes,
@@ -2239,6 +2742,17 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 						if it.FileURL != "" {
 							single["file_url"] = it.FileURL
 						}
+						if jsonMapString(single, "persona_mode") == "" {
+							single["persona_mode"] = "multiview_16x9"
+						}
+						single["prompt_only"] = false
+						if strings.TrimSpace(it.Gender) != "" && jsonMapString(single, "gender") == "" {
+							single["gender"] = it.Gender
+						}
+						if it.Title != "" && jsonMapString(single, "title") == "" {
+							single["title"] = it.Title
+						}
+						single["usage_count"] = snapUsageSummary.AssetCounts[it.AssetUID]
 					}
 					if jsonMapString(single, "prompt_anchor") == "" {
 						paParts := make([]string, 0, 4)
@@ -2324,6 +2838,94 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 					snap.LightingRules = append(snap.LightingRules, arr...)
 				}
 			}
+		case model.JdVisualAssetKindSceneRecipe:
+			var meta map[string]any
+			_ = json.Unmarshal([]byte(it.MetaJSON), &meta)
+			if meta == nil {
+				meta = map[string]any{}
+			}
+			recipeID := jsonMapString(meta, "recipe_id")
+			if recipeID == "" {
+				recipeID = strings.TrimPrefix(strings.TrimSpace(it.AssetUID), "recipe:")
+			}
+			recipeObj, _ := meta["recipe"].(map[string]any)
+			microObj, _ := meta["micro_variants"].(map[string]any)
+			colorDNAObj, _ := meta["color_dna"].(map[string]any)
+			toneKey := jsonMapString(meta, "tone_key")
+			if toneKey == "" && colorDNAObj != nil {
+				toneKey = jsonMapString(colorDNAObj, "tone_key")
+			}
+			var emptyGridPath, emptyGridURL, emptyGridSha string
+			var emptyPanelPaths, emptyPanelURLs []string
+			if esa, okESA := meta["empty_scene_assets"].(map[string]any); okESA {
+				emptyGridPath = strings.TrimSpace(jsonMapString(esa, "grid_file_path"))
+				emptyGridURL = strings.TrimSpace(jsonMapString(esa, "grid_file_url"))
+				emptyGridSha = strings.TrimSpace(jsonMapString(esa, "grid_sha256"))
+				if rawPP, okPP := esa["panel_file_paths"].([]any); okPP {
+					for _, rp := range rawPP {
+						if s := strings.TrimSpace(fmt.Sprintf("%v", rp)); s != "" && s != "<nil>" {
+							emptyPanelPaths = append(emptyPanelPaths, s)
+						}
+					}
+				}
+				if rawPU, okPU := esa["panel_file_urls"].([]any); okPU {
+					for _, rp := range rawPU {
+						if s := strings.TrimSpace(fmt.Sprintf("%v", rp)); s != "" && s != "<nil>" {
+							emptyPanelURLs = append(emptyPanelURLs, s)
+						}
+					}
+				}
+			}
+			if emptyGridPath == "" {
+				emptyGridPath = strings.TrimSpace(it.FilePath)
+			}
+			if emptyGridURL == "" {
+				emptyGridURL = strings.TrimSpace(it.FileURL)
+			}
+			hasEmpty := emptyGridPath != "" || emptyGridURL != ""
+			snap.SceneRecipes = append(snap.SceneRecipes, model.JdVisualAssetSnapshotRecipe{
+				AssetUID:           it.AssetUID,
+				RecipeID:           recipeID,
+				Title:              it.Title,
+				SourceFolder:       jsonMapString(meta, "source_folder"),
+				CatL1:              it.CatL1,
+				CatL2:              it.CatL2,
+				SceneCategory:      it.SceneCategory,
+				ProductMode:        it.ProductMode,
+				CategoryDomain:     it.CategoryDomain,
+				PresenceMode:       it.PresenceMode,
+				AgeGroup:           it.AgeGroup,
+				SubjectMode:        it.SubjectMode,
+				Gender:             it.Gender,
+				PoseGenderAffinity: jsonMapString(meta, "pose_gender_affinity"),
+				SilhouetteFit:      it.SilhouetteFit,
+				CollarHoodRequired: it.CollarHoodRequired,
+				HasBackPose:        it.HasBackPose,
+				StyleCluster:       it.StyleCluster,
+				SensorPreset:       it.SensorPreset,
+				ToneKey:            toneKey,
+				ColorDNA:           colorDNAObj,
+				IsIndoor:           jsonMapBool(meta, "is_indoor"),
+				SeasonTag:          it.SeasonTag,
+				AestheticScore:     it.AestheticScore,
+				AssetStatus:        it.AssetStatus,
+				QAPassCount:        it.QAPassCount,
+				QAWarnCount:        it.QAWarnCount,
+				QAFailCount:        it.QAFailCount,
+				PassCount:          it.PassCount,
+				ExcellentCount:     it.ExcellentCount,
+				RejectCount:        it.RejectCount,
+				QAPassRate:         it.QAPassRate,
+				EffectiveWeight:    it.EffectiveWeight,
+				HasEmptyScene:      hasEmpty,
+				EmptyGridPath:      emptyGridPath,
+				EmptyGridURL:       emptyGridURL,
+				EmptyPanelPaths:    emptyPanelPaths,
+				EmptyPanelURLs:     emptyPanelURLs,
+				EmptyGridSha256:    emptyGridSha,
+				Recipe:             recipeObj,
+				MicroVariants:      microObj,
+			})
 		}
 	}
 
@@ -2355,7 +2957,9 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 			}
 		}
 	}
-	if isV7Snap {
+	if len(snap.SceneRecipes) > 0 {
+		snap.SchemaVersion = "8.0.0"
+	} else if isV7Snap {
 		snap.SchemaVersion = "7.2.0"
 	}
 	payload, err := json.MarshalIndent(snap, "", "  ")
@@ -2371,7 +2975,37 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 		_ = os.Remove(tmp)
 		return nil, err
 	}
+	// 同步原子输出轻量级快照 scene_recipes_snapshot.json，包含摄影剧本（含实拍空镜路径）与 16:9 人物多视图资产池
+	mvPersonas := make([]map[string]any, 0, len(snap.PersonaCards))
+	for _, pc := range snap.PersonaCards {
+		if strings.EqualFold(jsonMapString(pc, "persona_mode"), "multiview_16x9") ||
+			(!jsonMapBool(pc, "prompt_only") && (jsonMapString(pc, "file_path") != "" || jsonMapString(pc, "file_url") != "")) {
+			mvPersonas = append(mvPersonas, pc)
+		}
+	}
+	liteSnap := model.JdVisualAssetSnapshot{
+		UpdatedAt:     snap.UpdatedAt,
+		SchemaVersion: "9.0.0",
+		Poses:         []model.JdVisualAssetSnapshotPose{},
+		EnvSheets:     []model.JdVisualAssetSnapshotEnv{},
+		SceneRecipes:  snap.SceneRecipes,
+		PersonaCards:  mvPersonas,
+	}
+	if litePayload, lErr := json.Marshal(liteSnap); lErr == nil {
+		liteTarget := s.JdSceneRecipesSnapshotPath()
+		liteTmp := fmt.Sprintf("%s.tmp.%d.%d", liteTarget, os.Getpid(), time.Now().UnixNano())
+		if os.WriteFile(liteTmp, litePayload, 0o644) == nil {
+			if os.Rename(liteTmp, liteTarget) != nil {
+				_ = os.Remove(liteTmp)
+			}
+		}
+	}
 	return snap, nil
+}
+
+// JdSceneRecipesSnapshotPath 返回仅供 recipe_grid 极速读取的轻量级纯摄影剧本快照路径。
+func (s *Store) JdSceneRecipesSnapshotPath() string {
+	return filepath.Join(s.JdVisualAssetsDir(), "scene_recipes_snapshot.json")
 }
 
 func jsonMapBool(m map[string]any, key string) bool {

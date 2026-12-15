@@ -77,11 +77,13 @@ export function useVisualAssetImportActions({
     setPurgingAll(true);
     try {
       const res = await jdApi.purgeAllJdVisualAssets();
-      message.success(`已彻底清空视觉资产库（共删除 ${res.purged} 项）`);
+      message.success(
+        `已彻底清空摄影剧本与视觉资产库（共删除 ${res.purged} 项）`,
+      );
       onImportSuccess?.();
       await invalidateAssets();
     } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '清空视觉资产库失败');
+      message.error(e instanceof Error ? e.message : '清空摄影剧本库失败');
     } finally {
       setPurgingAll(false);
     }
@@ -89,10 +91,10 @@ export function useVisualAssetImportActions({
 
   const confirmPurgeAll = () => {
     modal.confirm({
-      title: '确认彻底清空视觉资产库？',
+      title: '确认彻底清空摄影剧本库？',
       icon: <ExclamationCircleOutlined style={{ color: '#ff4d4f' }} />,
       content:
-        '将永久删除当前库内全部动作线稿、空镜、色卡、人设与规则及托管图片（不影响任务池与成片），清空后可重新同步提交。',
+        '将删除当前库内全部摄影剧本及历史视觉资产记录（绝不影响商品池、16:9多视图与已产成片），清空后可随时重新从本机剧本库同步导入。',
       okText: '确认清空',
       cancelText: '取消',
       okButtonProps: { danger: true, loading: purgingAll },
@@ -103,15 +105,41 @@ export function useVisualAssetImportActions({
   const handleUploadZip = async (file: File) => {
     setImportingZip(true);
     try {
-      const res = await jdApi.importJdVisualAssetsZip(file);
-      message.success(
-        `资产包导入完成：新增 ${res.imported} · 更新 ${res.updated} · 共 ${res.total} 条`,
-      );
+      if (file.name.toLowerCase().endsWith('.json')) {
+        const rawText = await file.text();
+        const parsed: unknown = JSON.parse(rawText);
+        const recipes = Array.isArray(parsed)
+          ? parsed
+          : parsed &&
+              typeof parsed === 'object' &&
+              Array.isArray((parsed as { recipes?: unknown[] }).recipes)
+            ? (parsed as { recipes: unknown[] }).recipes
+            : parsed && typeof parsed === 'object'
+              ? [parsed]
+              : [];
+        if (recipes.length === 0) {
+          message.warning('JSON 文件中未发现合法的摄影剧本条目');
+          setImportingZip(false);
+          return false;
+        }
+        const res = await jdApi.importJdSceneRecipes({
+          sourceBatch: file.name.replace(/\.json$/i, ''),
+          recipes: recipes as Record<string, unknown>[],
+        });
+        message.success(
+          `摄影剧本导入完成：新增 ${res.imported} 套 · 更新 ${res.updated} 套（已保留线上 QA 飞轮数据）`,
+        );
+      } else {
+        const res = await jdApi.importJdVisualAssetsZip(file);
+        message.success(
+          `资产包导入完成：新增 ${res.imported} · 更新 ${res.updated} · 共 ${res.total} 条`,
+        );
+      }
       setImportModalOpen(false);
       onImportSuccess?.();
       await invalidateAssets();
     } catch (e: unknown) {
-      message.error(e instanceof Error ? e.message : '资产包导入失败');
+      message.error(e instanceof Error ? e.message : '导入摄影剧本失败');
     } finally {
       setImportingZip(false);
     }
@@ -156,7 +184,7 @@ export function useVisualAssetImportActions({
             key: 'purge',
             icon: <DeleteOutlined />,
             danger: true,
-            label: '清空资产库',
+            label: '清空剧本库',
             disabled: purgingAll,
             onClick: confirmPurgeAll,
           },
@@ -173,7 +201,7 @@ export function useVisualAssetImportActions({
           style={{ height: 34, borderRadius: 8 }}
           onClick={() => setImportModalOpen(true)}
         >
-          导入资产
+          导入剧本
         </Button>
       )}
       <Tooltip title="刷新">
@@ -206,7 +234,7 @@ export function useVisualAssetImportActions({
         centered
         width={500}
         open={importModalOpen}
-        title="导入视觉资产"
+        title="同步与导入摄影剧本库（0 原图纯文本）"
         onCancel={() => {
           if (!importingLocal && !importingZip) setImportModalOpen(false);
         }}
@@ -224,7 +252,7 @@ export function useVisualAssetImportActions({
                 loading={importingLocal}
                 onClick={() => void handleImportLocalDir()}
               >
-                立即同步
+                立即同步剧本库
               </Button>
             </Space>
           ) : null
@@ -236,8 +264,8 @@ export function useVisualAssetImportActions({
             value={importTab}
             onChange={(v) => setImportTab(v as 'local' | 'zip')}
             options={[
-              { label: '从本机目录同步', value: 'local' },
-              { label: '上传 .zip 资产包', value: 'zip' },
+              { label: '从本机剧本主库同步', value: 'local' },
+              { label: '上传剧本 JSON / .zip 包', value: 'zip' },
             ]}
           />
 
@@ -245,7 +273,8 @@ export function useVisualAssetImportActions({
             <Flex vertical gap={12}>
               <div>
                 <Text strong style={{ display: 'block', marginBottom: 6 }}>
-                  本机资产库目录路径
+                  本机摄影剧本主库目录（自动扫描 {'摄影剧本/**/*.json'} · 0
+                  原图入库）
                 </Text>
                 <Input
                   value={localDirInput}
@@ -258,12 +287,12 @@ export function useVisualAssetImportActions({
                 checked={replaceAllOnSync}
                 onChange={(e) => setReplaceAllOnSync(e.target.checked)}
               >
-                同步前清空旧版视觉资产（切换全量新资产包时建议勾选）
+                同步前清空现有剧本与历史旧资产（全量重构剧本库时勾选）
               </Checkbox>
             </Flex>
           ) : (
             <Upload.Dragger
-              accept=".zip"
+              accept=".json,.zip,application/json"
               showUploadList={false}
               disabled={importingZip}
               beforeUpload={(file) => void handleUploadZip(file)}
@@ -273,11 +302,12 @@ export function useVisualAssetImportActions({
               </p>
               <p className="ant-upload-text">
                 {importingZip
-                  ? '正在上传并导入资产包...'
-                  : '点击或拖拽 .zip 资产包到此区域'}
+                  ? '正在解析并导入摄影剧本...'
+                  : '点击或拖拽 摄影剧本汇总包.json 或 .zip 到此区域'}
               </p>
               <p className="ant-upload-hint">
-                支持动作线稿、空镜组、色卡、人设与机位光影资产包
+                支持反商业化自然语言摄影剧本 JSON（保留线上 QA 飞轮数据）及兼容
+                .zip 归档包
               </p>
             </Upload.Dragger>
           )}

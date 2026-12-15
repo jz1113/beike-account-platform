@@ -13,15 +13,25 @@ import (
 
 // JdVisualAssetTagPatch 描述单个资产或整组空镜的标签与状态更新请求。
 type JdVisualAssetTagPatch struct {
-	PosePool     string `json:"posePool"`
-	PoseCategory string `json:"poseCategory"`
-	SceneUsage   string `json:"sceneUsage"`
-	CarrierType  string `json:"carrierType"`
-	SpaceEnv     string `json:"spaceEnv"`
-	SeasonTag    string `json:"seasonTag"`
-	AssetStatus  string `json:"assetStatus"`
-	AdjustNote   string `json:"adjustNote"`
-	HasNote      bool   `json:"hasNote"`
+	PosePool           string `json:"posePool"`
+	PoseCategory       string `json:"poseCategory"`
+	SceneUsage         string `json:"sceneUsage"`
+	CarrierType        string `json:"carrierType"`
+	SpaceEnv           string `json:"spaceEnv"`
+	SeasonTag          string `json:"seasonTag"`
+	AssetStatus        string `json:"assetStatus"`
+	AdjustNote         string `json:"adjustNote"`
+	HasNote            bool   `json:"hasNote"`
+	Title              string `json:"title"`
+	CategoryDomain     string `json:"categoryDomain"`
+	AgeGroup           string `json:"ageGroup"`
+	SubjectMode        string `json:"subjectMode"`
+	Gender             string `json:"gender"`
+	SilhouetteFit      string `json:"silhouetteFit"`
+	CollarHoodRequired string `json:"collarHoodRequired"`
+	StyleCluster       string `json:"styleCluster"`
+	SensorPreset       string `json:"sensorPreset"`
+	PromptText         string `json:"promptText"`
 }
 
 func scanJdAuditFeedback(scanner interface{ Scan(dest ...any) error }) (model.JdAuditFeedback, error) {
@@ -476,6 +486,31 @@ func applyVisualMetaTagPatch(meta map[string]any, patch JdVisualAssetTagPatch) (
 	if patch.HasNote || strings.TrimSpace(patch.AdjustNote) != "" {
 		meta["adjust_note"] = strings.TrimSpace(patch.AdjustNote)
 	}
+	if t := strings.TrimSpace(patch.Title); t != "" {
+		meta["title"] = t
+	}
+	rt, _ := meta["routing_tags"].(map[string]any)
+	syncRoutingTag := func(key, val string) {
+		val = strings.ToLower(strings.TrimSpace(val))
+		if val == "" {
+			return
+		}
+		meta[key] = val
+		if rt != nil {
+			rt[key] = val
+		}
+	}
+	syncRoutingTag("category_domain", patch.CategoryDomain)
+	syncRoutingTag("age_group", patch.AgeGroup)
+	syncRoutingTag("subject_mode", patch.SubjectMode)
+	syncRoutingTag("gender", patch.Gender)
+	syncRoutingTag("silhouette_fit", patch.SilhouetteFit)
+	syncRoutingTag("collar_hood_required", patch.CollarHoodRequired)
+	syncRoutingTag("style_cluster", patch.StyleCluster)
+	syncRoutingTag("sensor_preset", patch.SensorPreset)
+	if rt != nil {
+		meta["routing_tags"] = rt
+	}
 	return needEnableToggle, targetEnabled
 }
 
@@ -615,10 +650,18 @@ func (s *Store) UpdateJdVisualAssetMetaTags(id int64, patch JdVisualAssetTagPatc
 	if err != nil {
 		return nil, err
 	}
+	newGender := cur.Gender
+	if g := strings.ToLower(strings.TrimSpace(patch.Gender)); g != "" {
+		newGender = g
+	}
+	newPromptText := cur.PromptText
+	if pt := strings.TrimSpace(patch.PromptText); pt != "" {
+		newPromptText = pt
+	}
 	now := time.Now().Unix()
 	if _, err := s.db.Exec(
-		`UPDATE jd_visual_assets SET slot = ?, product_mode = ?, meta_json = ?, enabled = ?, updated_at = ? WHERE id = ?`,
-		newSlot, newProdMode, metaStr, enInt, now, id,
+		`UPDATE jd_visual_assets SET slot = ?, product_mode = ?, gender = ?, prompt_text = ?, meta_json = ?, enabled = ?, updated_at = ? WHERE id = ?`,
+		newSlot, newProdMode, newGender, newPromptText, metaStr, enInt, now, id,
 	); err != nil {
 		return nil, err
 	}
@@ -716,9 +759,11 @@ func (s *Store) RecordJdVisualAssetAuditOutcome(
 		it, gErr := s.GetJdVisualAssetByUID(uid)
 		if gErr == nil && it != nil {
 			targets = append(targets, *it)
-		} else if !strings.HasPrefix(uid, "pose:") {
+		} else if !strings.HasPrefix(uid, "pose:") && !strings.HasPrefix(uid, "recipe:") {
 			if it2, gErr2 := s.GetJdVisualAssetByUID("pose:" + uid); gErr2 == nil && it2 != nil {
 				targets = append(targets, *it2)
+			} else if it3, gErr3 := s.GetJdVisualAssetByUID("recipe:" + uid); gErr3 == nil && it3 != nil {
+				targets = append(targets, *it3)
 			}
 		}
 	}
@@ -774,6 +819,17 @@ func (s *Store) RecordJdVisualAssetAuditOutcome(
 		meta["excellent_count"] = excCnt
 		meta["reject_count"] = rejCnt
 		meta["single_delete_count"] = delCnt
+		if it.AssetKind == model.JdVisualAssetKindSceneRecipe {
+			qaMap, _ := meta["qa_stats"].(map[string]any)
+			if qaMap == nil {
+				qaMap = make(map[string]any)
+			}
+			qaMap["human_approved"] = passCnt
+			qaMap["human_excellent"] = excCnt
+			qaMap["human_rejected"] = rejCnt + delCnt
+			recomputeSceneRecipeQAStats(qaMap)
+			meta["qa_stats"] = qaMap
+		}
 		snapshotDirty = true
 
 		newEnabled := it.Enabled
@@ -817,4 +873,118 @@ func (s *Store) RecordJdVisualAssetAuditOutcome(
 		_, _ = s.RefreshJdVisualAssetsSnapshot()
 	}
 	return autoPausedUIDs, nil
+}
+
+// recomputeSceneRecipeQAStats 按贝叶斯平滑计算摄影剧本过审率与有效路由权重。
+func recomputeSceneRecipeQAStats(qaMap map[string]any) (passRate float64, totalObs int) {
+	qaPass := int(jsonMapFloat(qaMap, "qa_pass_count"))
+	qaWarn := int(jsonMapFloat(qaMap, "qa_warn_count"))
+	qaFail := int(jsonMapFloat(qaMap, "qa_fail_count"))
+	humanApp := int(jsonMapFloat(qaMap, "human_approved"))
+	humanExc := int(jsonMapFloat(qaMap, "human_excellent"))
+	humanRej := int(jsonMapFloat(qaMap, "human_rejected"))
+
+	totalObs = qaPass + qaWarn + qaFail + humanApp + humanRej
+	num := float64(qaPass) + float64(qaWarn)*0.55 + float64(humanApp)*1.5 + float64(humanExc)*0.5 + 2.0
+	den := float64(qaPass+qaWarn+qaFail) + float64(humanApp+humanRej)*1.5 + 2.5
+	passRate = num / den
+	if passRate < 0.05 {
+		passRate = 0.05
+	}
+	if passRate > 0.99 {
+		passRate = 0.99
+	}
+	passRate = math.Round(passRate*1000) / 1000
+	weight := math.Round((0.4+passRate*1.2)*1000) / 1000
+	qaMap["qa_pass_rate"] = passRate
+	qaMap["effective_weight"] = weight
+	return passRate, totalObs
+}
+
+// RecordJdSceneRecipeQAOutcome 回写 glm-5.3-flash 甲方 7 项终检结果到指定摄影剧本；
+// 当累计观测 >= 5 且平滑过审率 < 0.40，或连续 QA 失败 >= 3 次时自动熔断停用并刷新快照。
+func (s *Store) RecordJdSceneRecipeQAOutcome(recipeUID, verdict string, issues []string) (autoPaused bool, err error) {
+	if s == nil || s.db == nil {
+		return false, nil
+	}
+	uid := strings.TrimSpace(recipeUID)
+	if uid == "" {
+		return false, nil
+	}
+	it, gErr := s.GetJdVisualAssetByUID(uid)
+	if gErr != nil {
+		return false, gErr
+	}
+	if it == nil && !strings.HasPrefix(uid, "recipe:") {
+		it, gErr = s.GetJdVisualAssetByUID("recipe:" + uid)
+		if gErr != nil {
+			return false, gErr
+		}
+	}
+	if it == nil {
+		return false, nil
+	}
+	meta := unmarshalVisualMeta(it.MetaJSON)
+	if meta == nil {
+		meta = make(map[string]any)
+	}
+	qaMap, _ := meta["qa_stats"].(map[string]any)
+	if qaMap == nil {
+		qaMap = make(map[string]any)
+	}
+	qaPass := int(jsonMapFloat(qaMap, "qa_pass_count"))
+	qaWarn := int(jsonMapFloat(qaMap, "qa_warn_count"))
+	qaFail := int(jsonMapFloat(qaMap, "qa_fail_count"))
+	consecFail := int(jsonMapFloat(qaMap, "consecutive_qa_fail"))
+
+	switch strings.ToUpper(strings.TrimSpace(verdict)) {
+	case "PASS":
+		qaPass++
+		consecFail = 0
+	case "WARN":
+		qaWarn++
+		consecFail = 0
+	case "FAIL":
+		qaFail++
+		consecFail++
+	default:
+		return false, nil
+	}
+	qaMap["qa_pass_count"] = qaPass
+	qaMap["qa_warn_count"] = qaWarn
+	qaMap["qa_fail_count"] = qaFail
+	qaMap["consecutive_qa_fail"] = consecFail
+	passRate, totalObs := recomputeSceneRecipeQAStats(qaMap)
+	meta["qa_stats"] = qaMap
+
+	newEnabled := it.Enabled
+	if strings.EqualFold(verdict, "FAIL") && !strings.EqualFold(jsonMapString(meta, "asset_status"), "needs_adjust") {
+		if consecFail >= 3 || (totalObs >= 5 && passRate < 0.40) {
+			meta["asset_status"] = "needs_adjust"
+			reason := strings.Join(issues, "；")
+			if reason == "" {
+				reason = "自动 QA 过审率偏低"
+			}
+			meta["adjust_note"] = "自动熔断（甲方终检不达标）：" + reason
+			newEnabled = false
+			autoPaused = true
+		}
+	}
+	enInt := 0
+	if newEnabled {
+		enInt = 1
+	}
+	mb, mErr := json.Marshal(meta)
+	if mErr != nil {
+		return autoPaused, mErr
+	}
+	if _, err = s.db.Exec(
+		`UPDATE jd_visual_assets SET meta_json = ?, enabled = ?, updated_at = ? WHERE id = ?`,
+		string(mb), enInt, time.Now().Unix(), it.ID,
+	); err != nil {
+		return autoPaused, err
+	}
+	s.InvalidateJdVisualAssetStatsCache()
+	_, _ = s.RefreshJdVisualAssetsSnapshot()
+	return autoPaused, nil
 }

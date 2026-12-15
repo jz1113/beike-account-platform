@@ -496,7 +496,12 @@ export function deriveJdGridImageUrls(rawUrl?: string): {
 } {
   const trimmed = (rawUrl || '').trim();
   if (!trimmed) {
-    return { thumbSrc: '', fullSrc: '', proxyFullSrc: '', directFallbackSrc: '' };
+    return {
+      thumbSrc: '',
+      fullSrc: '',
+      proxyFullSrc: '',
+      directFallbackSrc: '',
+    };
   }
   const fullSrc = buildJdImageUrl(trimmed);
   // 仅当后端确实能生成更轻量的 s360x360 / 480px 缩略图时才区分 thumbSrc，
@@ -968,11 +973,7 @@ export const JdPreviewStageImage: React.FC<JdPreviewStageImageProps> = ({
     const advanceOrFail = () => {
       if (settled) return;
       settled = true;
-      if (
-        candidateIdx === 0 &&
-        resolvedProxyFullSrc &&
-        activeSrc === fullSrc
-      ) {
+      if (candidateIdx === 0 && resolvedProxyFullSrc && activeSrc === fullSrc) {
         markJdDirectPreviewFailed(fullSrc);
       }
       if (candidateIdx + 1 < candidates.length) {
@@ -1129,7 +1130,9 @@ export const JdPreviewStageImage: React.FC<JdPreviewStageImageProps> = ({
         >
           <LoadingOutlined spin />
           <span>
-            {isUsingProxyFallback ? '正在通过服务代理加载高清图...' : '图片加载中...'}
+            {isUsingProxyFallback
+              ? '正在通过服务代理加载高清图...'
+              : '图片加载中...'}
           </span>
         </div>
       )}
@@ -1220,10 +1223,7 @@ export const JdImagePreviewGroup: React.FC<JdImagePreviewGroupProps> = ({
     () => validDerivedList.map((item) => item.fullSrc),
     [validDerivedList],
   );
-  const safeCurrentIdx = Math.min(
-    currentIdx,
-    Math.max(fullUrls.length - 1, 0),
-  );
+  const safeCurrentIdx = Math.min(currentIdx, Math.max(fullUrls.length - 1, 0));
 
   const openPreview = useCallback(
     (targetFullSrc: string) => {

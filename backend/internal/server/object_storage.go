@@ -476,6 +476,8 @@ func resolveJdVisualAssetCloudFolder(assetKind string) string {
 		return "素人骨相卡"
 	case model.JdVisualAssetKindCameraCard, model.JdVisualAssetKindLightingRule:
 		return "机位与光影规则"
+	case model.JdVisualAssetKindSceneRecipe:
+		return "实拍空镜剧本"
 	default:
 		if k := strings.TrimSpace(assetKind); k != "" {
 			return k

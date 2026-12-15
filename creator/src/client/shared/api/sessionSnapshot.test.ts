@@ -28,5 +28,11 @@ describe('创作与管理共用的首帧提示', () => {
     saveCreatorSessionSnapshot({ authenticated: true, user, quota: null });
     saveCreatorSessionSnapshot({ authenticated: false, user, quota: null });
     expect(stored.has(key)).toBe(false);
+    saveCreatorSessionSnapshot({ authenticated: true, user: { ...user, yuntuEnabled: false }, quota: null });
+    expect(stored.has(key)).toBe(false);
+    saveCreatorSessionSnapshot({ authenticated: true, user, yuntuEnabled: true, quota: null });
+    expect(stored.has(key)).toBe(true);
+    saveCreatorSessionSnapshot({ authenticated: true, user, yuntuDisabled: true, quota: null });
+    expect(stored.has(key)).toBe(false);
   });
 });

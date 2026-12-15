@@ -64,7 +64,7 @@ func BuiltinCoreModels() []model.AiModelCatalogItem {
 		{
 			ModelID: "gemini-nano-banana-3", DisplayName: "Nano Banana 3", Modality: "image", Vendor: "google", ScopeType: "global", PEEnabled: true,
 			Aliases: []string{"nano-banana-3"},
-			Spec:    map[string]any{"resolutions": []string{"1K", "2K", "4K"}, "defaultResolution": "2K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high"}, "peMode": "system_pe"},
+			Spec:    map[string]any{"resolutions": []string{"1K", "2K", "4K", "8K"}, "defaultResolution": "2K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high"}, "peMode": "system_pe"},
 			Enabled: true, SortOrder: 182,
 		},
 		{
@@ -77,6 +77,12 @@ func BuiltinCoreModels() []model.AiModelCatalogItem {
 			ModelID: "gemini-nano-banana-3-4k", DisplayName: "Nano Banana 3 4K", Modality: "image", Vendor: "google", ScopeType: "global", PEEnabled: true,
 			Aliases: []string{"nano-banana-3-4k"},
 			Spec:    map[string]any{"resolutions": []string{"4K"}, "defaultResolution": "4K", "aspectRatios": imgRatios, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 184,
+		},
+		{
+			ModelID: "gemini-nano-banana-3-8k", DisplayName: "Nano Banana 3 8K", Modality: "image", Vendor: "google", ScopeType: "global", RegionNote: "旗舰 8K 四宫格 · 单格原生 4K", PEEnabled: true,
+			Aliases: []string{"nano-banana-3-8k"},
+			Spec:    map[string]any{"resolutions": []string{"8K"}, "defaultResolution": "8K", "aspectRatios": imgRatios, "peMode": "system_pe"},
 			Enabled: true, SortOrder: 184,
 		},
 		{
@@ -322,6 +328,7 @@ func CanonicalizeModelInput(raw string, catalog []model.AiModelCatalogItem) (can
 		"nano-banana-3":                    "gemini-nano-banana-3",
 		"nano-banana-3-2k":                 "gemini-nano-banana-3-2k",
 		"nano-banana-3-4k":                 "gemini-nano-banana-3-4k",
+		"nano-banana-3-8k":                 "gemini-nano-banana-3-8k",
 		"nano-banana-2.1":                  "gemini-nano-banana-2.1",
 		"nano-banana-2.1-2k":               "gemini-nano-banana-2.1-2k",
 		"nano-banana-2.1-4k":               "gemini-nano-banana-2.1-4k",
@@ -457,7 +464,62 @@ func ResolveSeedreamSize(aspectRatio, resolution string, isArkOfficial bool) str
 		}
 		return "1024x1024"
 	}
+	if tier == "4K" {
+		// 4K 档位：均为 16 倍数且总像素 <= 8,294,400（满足 Seedream 5.5 4K 及 Comfly/火山方舟规范）
+		table4K := map[string]string{
+			"1:1":  "2880x2880",
+			"16:9": "3840x2160",
+			"9:16": "2160x3840",
+			"4:3":  "3264x2448",
+			"3:4":  "2448x3264",
+			"3:2":  "3456x2304",
+			"2:3":  "2304x3456",
+			"21:9": "3840x1648",
+		}
+		if sz, ok := table4K[ar]; ok {
+			return sz
+		}
+		return "2880x2880"
+	}
 	return ResolveSeedream2KSize(ar, isArkOfficial)
+}
+
+// ResolveJdFourGridImageSize 返回京东种草 2x2 四宫格满像素尺寸（3:4 主流四宫格专用，确保单切图分辨率最大化）
+func ResolveJdFourGridImageSize(modelID, aspectRatio string) string {
+	ar := strings.TrimSpace(aspectRatio)
+	if ar == "" {
+		ar = "3:4"
+	}
+	low := strings.ToLower(strings.TrimSpace(modelID))
+	switch {
+	case IsSeedream55Model(low):
+		// 实测 Comfly seedream-v5-flash 锁定 2K (1728x2304)；
+		// seedream-v5.5 四宫格默认锁定 ≤463万像素省钱黄金档 1856x2480（4,602,880px，单格约 924x1232，Comfly 实扣 ¥0.351 较 2448x3264 直省 42.7%）
+		if strings.Contains(low, "flash") {
+			if ar == "3:4" {
+				return "1728x2304"
+			}
+			return ResolveSeedream2KSize(ar, true)
+		}
+		if ar == "3:4" {
+			return "1856x2480"
+		}
+		return ResolveSeedreamSize(ar, "2K", true)
+	case IsGptImageModel(low):
+		if ar == "3:4" {
+			// 2480*3312 = 8,213,760 <= 8,294,400，且为 16 倍数，切 4 张每张可达 ~1240x1656
+			return "2480x3312"
+		}
+		return ResolveGptImage4KSize(ar)
+	case strings.Contains(low, "gemini") || strings.Contains(low, "nano-banana"):
+		// Gemini Nano Banana 4K/8K 由 aspect_ratio + image_size(4K/8K) 原生直出（4K=3504x4672，8K=7008x9344）
+		return ""
+	default:
+		if ar == "3:4" {
+			return "2448x3264"
+		}
+		return ResolveSeedreamSize(ar, "4K", false)
+	}
 }
 
 // ResolveSeedream2KSize 返回 Seedream 5.5 的 2K 像素尺寸

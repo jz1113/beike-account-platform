@@ -56,12 +56,12 @@ import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FilterTabs } from '@/components/FilterTabs';
 import { jdApi } from '@/services/manage/jd';
-import { toSafeHttpUrl } from '@/utils/safeUrl';
 import type {
   JdCollectJobStatus,
   JdFilterJobStatus,
   JdSkuPoolItem,
 } from '@/services/manage/types';
+import { toSafeHttpUrl } from '@/utils/safeUrl';
 import JdWorkspace from '../components/JdWorkspace';
 import { partitionCollectedImages } from '../graphic/JdGraphicSplitView';
 import {

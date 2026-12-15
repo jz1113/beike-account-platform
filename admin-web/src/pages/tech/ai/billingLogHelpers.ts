@@ -203,7 +203,9 @@ export function summarizeBillingError(
   }
 
   if (
-    /context deadline exceeded|client\.timeout exceeded|i\/o timeout/i.test(body)
+    /context deadline exceeded|client\.timeout exceeded|i\/o timeout/i.test(
+      body,
+    )
   ) {
     if (/拉取(?:并持久化)?自建图片失败/.test(body)) {
       return { summary: '拉取自建图片超时', fullText };

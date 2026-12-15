@@ -415,6 +415,14 @@ func TestComflyMultipartEditPlanAndMultipleImageFields(t *testing.T) {
 	if nb32kPayload["model"] != "gemini-nano-banana-3-2k" || nb32kPayload["image_size"] != "2K" {
 		t.Fatalf("Comfly Nano Banana 3 2K 型号应锁定 2K 分辨率: %+v", nb32kPayload)
 	}
+	nb38kPayload, _, _, _ := buildImageRequestPlan(comflySite, "openai_relay", "gemini-nano-banana-3-8k", "gemini-nano-banana-3-8k", "实景抓拍", "3:4", "8K", "", "high", nbRefs[:1], false)
+	if nb38kPayload["model"] != "gemini-nano-banana-3-8k" || nb38kPayload["image_size"] != "8K" {
+		t.Fatalf("Comfly Nano Banana 3 8K 型号应锁定 8K 分辨率: %+v", nb38kPayload)
+	}
+	nb3Base8k, _, _, _ := buildImageRequestPlan(comflySite, "openai_relay", "gemini-nano-banana-3", "gemini-nano-banana-3", "实景抓拍", "3:4", "8K", "", "high", nbRefs[:1], false)
+	if nb3Base8k["model"] != "gemini-nano-banana-3-8k" || nb3Base8k["image_size"] != "8K" {
+		t.Fatalf("Comfly Nano Banana 3 请求 8K 应自动映射至 gemini-nano-banana-3-8k: %+v", nb3Base8k)
+	}
 
 	var imgBuf bytes.Buffer
 	cv := image.NewRGBA(image.Rect(0, 0, 16, 16))

@@ -1013,7 +1013,9 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
             icon={<DeleteOutlined />}
             loading={deletingSalvageSku}
             disabled={
-              generatingMultiview || acceptingMultiview || Boolean(transitioning)
+              generatingMultiview ||
+              acceptingMultiview ||
+              Boolean(transitioning)
             }
             onClick={handleAbandonSalvageSku}
             style={{
@@ -1033,7 +1035,9 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
             icon={<CheckOutlined />}
             loading={acceptingMultiview}
             disabled={
-              deletingSalvageSku || generatingMultiview || Boolean(transitioning)
+              deletingSalvageSku ||
+              generatingMultiview ||
+              Boolean(transitioning)
             }
             onClick={() => void handleAcceptMultiview()}
             style={{

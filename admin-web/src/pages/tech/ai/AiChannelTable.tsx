@@ -349,7 +349,10 @@ export function AiChannelTable(props: Props) {
       setProbingRelayAll(false);
     }
   };
-  const safePage = Math.min(page, Math.max(1, Math.ceil(visible.length / pageSize)));
+  const safePage = Math.min(
+    page,
+    Math.max(1, Math.ceil(visible.length / pageSize)),
+  );
   return (
     <Flex vertical gap={14} style={{ minWidth: 0 }}>
       {(props.sitesError || relay.isError) && (

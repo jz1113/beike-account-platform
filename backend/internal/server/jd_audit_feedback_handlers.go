@@ -35,6 +35,21 @@ func (s *Server) extractJdContentRecipeAssets(contentID int64) (sceneGroupID str
 				sceneGroupID = sg
 			}
 		}
+		if ruid := strings.TrimSpace(fmt.Sprintf("%v", sel["recipe_uid"])); ruid != "" && ruid != "<nil>" {
+			poseUIDs = append(poseUIDs, ruid)
+		}
+	}
+	if ruidTop := strings.TrimSpace(fmt.Sprintf("%v", rm["recipe_uid"])); ruidTop != "" && ruidTop != "<nil>" {
+		found := false
+		for _, existing := range poseUIDs {
+			if existing == ruidTop {
+				found = true
+				break
+			}
+		}
+		if !found {
+			poseUIDs = append(poseUIDs, ruidTop)
+		}
 	}
 	if rawShots, ok := rm["shots_plan"].([]any); ok {
 		for _, item := range rawShots {
@@ -315,15 +330,25 @@ func (s *Server) handleUpdateJdVisualAssetTags(w http.ResponseWriter, r *http.Re
 	}
 	_, hasNote := rawMap["adjustNote"]
 	patch := store.JdVisualAssetTagPatch{
-		PosePool:     strField("posePool"),
-		PoseCategory: strField("poseCategory"),
-		SceneUsage:   strField("sceneUsage"),
-		CarrierType:  strField("carrierType"),
-		SpaceEnv:     strField("spaceEnv"),
-		SeasonTag:    strField("seasonTag"),
-		AssetStatus:  strField("assetStatus"),
-		AdjustNote:   strField("adjustNote"),
-		HasNote:      hasNote,
+		PosePool:           strField("posePool"),
+		PoseCategory:       strField("poseCategory"),
+		SceneUsage:         strField("sceneUsage"),
+		CarrierType:        strField("carrierType"),
+		SpaceEnv:           strField("spaceEnv"),
+		SeasonTag:          strField("seasonTag"),
+		AssetStatus:        strField("assetStatus"),
+		AdjustNote:         strField("adjustNote"),
+		HasNote:            hasNote,
+		Title:              strField("title"),
+		CategoryDomain:     strField("categoryDomain"),
+		AgeGroup:           strField("ageGroup"),
+		SubjectMode:        strField("subjectMode"),
+		Gender:             strField("gender"),
+		SilhouetteFit:      strField("silhouetteFit"),
+		CollarHoodRequired: strField("collarHoodRequired"),
+		StyleCluster:       strField("styleCluster"),
+		SensorPreset:       strField("sensorPreset"),
+		PromptText:         strField("promptText"),
 	}
 
 	item, err := s.store.UpdateJdVisualAssetMetaTags(id, patch)

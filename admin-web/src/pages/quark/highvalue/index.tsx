@@ -7,6 +7,7 @@ import {
   App,
   Button,
   Card,
+  Checkbox,
   Drawer,
   Empty,
   Flex,
@@ -206,6 +207,25 @@ const QuarkHighValuePage: React.FC = () => {
     );
   }, [scopedItems, access.isSupplier, statusFilter]);
 
+  const allFilteredIds = useMemo(
+    () => filteredItems.map((item) => item.id),
+    [filteredItems],
+  );
+  const allFilteredIdSet = useMemo(
+    () => new Set<number>(allFilteredIds),
+    [allFilteredIds],
+  );
+  const activeSelectedIds = useMemo(
+    () => selectedRowKeys.map(Number).filter((id) => allFilteredIdSet.has(id)),
+    [selectedRowKeys, allFilteredIdSet],
+  );
+  const isAllFilteredSelected =
+    allFilteredIds.length > 0 &&
+    activeSelectedIds.length === allFilteredIds.length;
+  const isIndeterminate =
+    activeSelectedIds.length > 0 &&
+    activeSelectedIds.length < allFilteredIds.length;
+
   const refreshAll = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['quark-high-value'] }),
@@ -305,7 +325,10 @@ const QuarkHighValuePage: React.FC = () => {
                 },
                 { key: 'assigned', label: '已派单', count: counts.assigned },
               ]}
-              onChange={setStatusFilter}
+              onChange={(nextStatus) => {
+                setStatusFilter(nextStatus);
+                setSelectedRowKeys([]);
+              }}
             />
           ) : (
             <Tag
@@ -399,12 +422,18 @@ const QuarkHighValuePage: React.FC = () => {
                 <SearchOutlined style={{ color: token.colorTextSecondary }} />
               }
               value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
+              onChange={(e) => {
+                setKeyword(e.target.value);
+                setSelectedRowKeys([]);
+              }}
             />
             <Select
               style={{ width: 125, height: 36 }}
               value={platform}
-              onChange={setPlatform}
+              onChange={(v) => {
+                setPlatform(v);
+                setSelectedRowKeys([]);
+              }}
               options={[
                 { label: '全部平台', value: '' },
                 { label: '抖音', value: '抖音' },
@@ -415,7 +444,10 @@ const QuarkHighValuePage: React.FC = () => {
             <Select
               style={{ width: 125, height: 36 }}
               value={levelFilter}
-              onChange={setLevelFilter}
+              onChange={(v) => {
+                setLevelFilter(v);
+                setSelectedRowKeys([]);
+              }}
               options={[
                 { label: '全部等级', value: '' },
                 ...levelOptions.map((lvl) => ({ label: lvl, value: lvl })),
@@ -425,7 +457,10 @@ const QuarkHighValuePage: React.FC = () => {
               <Select
                 style={{ width: 165, height: 36 }}
                 value={orgFilter}
-                onChange={setOrgFilter}
+                onChange={(v) => {
+                  setOrgFilter(v);
+                  setSelectedRowKeys([]);
+                }}
                 options={[
                   { label: '全部派单机构', value: 0 },
                   ...supplierOrgs.map((o) => ({ label: o.name, value: o.id })),
@@ -445,6 +480,7 @@ const QuarkHighValuePage: React.FC = () => {
                   setLevelFilter('');
                   setOrgFilter(0);
                   setStatusFilter('all');
+                  setSelectedRowKeys([]);
                 }}
               >
                 重置
@@ -457,7 +493,7 @@ const QuarkHighValuePage: React.FC = () => {
         </Flex>
 
         {/* 对标原版勾选内联批量派单条 */}
-        {access.canQuarkInternalAudit && selectedRowKeys.length > 0 && (
+        {access.canQuarkInternalAudit && activeSelectedIds.length > 0 && (
           <Flex
             justify="space-between"
             align="center"
@@ -473,10 +509,11 @@ const QuarkHighValuePage: React.FC = () => {
           >
             <Space wrap size={10}>
               <Text strong style={{ color: token.blue8 }}>
-                已选中 {selectedRowKeys.length} 个高价值账号
+                已选中 {activeSelectedIds.length.toLocaleString()} 个高价值账号
               </Text>
               <Select
                 style={{ width: 190 }}
+                aria-label="选择目标合作供应商"
                 placeholder="选择目标合作供应商"
                 value={inlineAssignOrgId}
                 onChange={setInlineAssignOrgId}
@@ -489,9 +526,9 @@ const QuarkHighValuePage: React.FC = () => {
                 type="primary"
                 loading={inlineBusy}
                 onClick={async () => {
-                  const targetId = inlineAssignOrgId || supplierOrgs[0]?.id;
+                  const targetId = inlineAssignOrgId;
                   if (!targetId) {
-                    message.warning('请先选择目标供应商机构');
+                    message.warning('请先选择目标合作供应商');
                     return;
                   }
                   setInlineBusy(true);
@@ -500,12 +537,12 @@ const QuarkHighValuePage: React.FC = () => {
                       (o) => o.id === targetId,
                     );
                     await quarkApi.assignQuarkHighValue({
-                      ids: selectedRowKeys.map(Number),
+                      ids: activeSelectedIds,
                       orgId: targetId,
                       supplierName: targetOrg?.name,
                     });
                     message.success(
-                      `已下发 ${selectedRowKeys.length} 个账号至「${targetOrg?.name || ''}」`,
+                      `已下发 ${activeSelectedIds.length.toLocaleString()} 个账号至「${targetOrg?.name || ''}」`,
                     );
                     setSelectedRowKeys([]);
                     await refreshAll();
@@ -517,12 +554,12 @@ const QuarkHighValuePage: React.FC = () => {
                 下发 / 改派到供应商
               </Button>
               <Popconfirm
-                title={`确认收回选中的 ${selectedRowKeys.length} 个账号至待派单池？`}
+                title={`确认收回选中的 ${activeSelectedIds.length.toLocaleString()} 个账号至待派单池？`}
                 onConfirm={async () => {
                   setInlineBusy(true);
                   try {
                     await quarkApi.assignQuarkHighValue({
-                      ids: selectedRowKeys.map(Number),
+                      ids: activeSelectedIds,
                       orgId: 0,
                       note: '批量收回待重新分配',
                     });
@@ -570,8 +607,21 @@ const QuarkHighValuePage: React.FC = () => {
               access.canQuarkInternalAudit
                 ? {
                     columnWidth: 44,
-                    selectedRowKeys,
+                    selectedRowKeys: activeSelectedIds,
                     onChange: setSelectedRowKeys,
+                    columnTitle: (
+                      <Checkbox
+                        aria-label="全选全部高价值账号"
+                        checked={isAllFilteredSelected}
+                        indeterminate={isIndeterminate}
+                        disabled={allFilteredIds.length === 0}
+                        onChange={() => {
+                          setSelectedRowKeys(
+                            isAllFilteredSelected ? [] : allFilteredIds,
+                          );
+                        }}
+                      />
+                    ),
                   }
                 : undefined
             }

@@ -39,8 +39,16 @@ type resolvedJdGraphicAiConfig struct {
 	CopywritingSiteID  int64
 	PromptGenSiteID    int64
 	MultiviewSiteID    int64
-	ImageSiteID        int64
-	VideoSiteID        int64
+	ImageSiteID          int64
+	VideoSiteID          int64
+	GraphicPipelineMode     string
+	CostRoutingMode         string
+	CandidateImageModels    []string
+	EnableSensorSoften      bool
+	EnableClientQA          bool
+	QARetryLimit            int
+	EnableSinglePanelRepair bool
+	MaxPanelRepairsPerPost  int
 }
 
 func (s *Server) resolveJdGraphicAiConfig() resolvedJdGraphicAiConfig {
@@ -54,20 +62,25 @@ func (s *Server) resolveJdProjectAiConfig(projectKey string) resolvedJdGraphicAi
 	}
 	cfg, _ := s.store.GetProjectAiConfig(pk)
 	defaultImageModel := "gpt-image-2"
-	if pk == "jd_graphic" {
-		defaultImageModel = "gemini-nano-banana-2.1-4k"
-	}
 	out := resolvedJdGraphicAiConfig{
-		ProjectKey:       pk,
-		ImageFilterModel: defaultJdImageFilterModel,
-		CopywritingModel: "glm-5.3-flash",
-		PromptGenModel:   "glm-5.3-flash",
-		MultiviewModel:   defaultJdMultiviewModel,
-		ImageModel:       defaultImageModel,
-		ImageRatio:       "3:4",
-		ImageResolution:  "4K",
-		ImageQuality:     "high",
-		VideoModel:       "magi-2",
+		ProjectKey:           pk,
+		ImageFilterModel:     defaultJdImageFilterModel,
+		CopywritingModel:     "glm-5.3-flash",
+		PromptGenModel:       "glm-5.3-flash",
+		MultiviewModel:       defaultJdMultiviewModel,
+		ImageModel:           defaultImageModel,
+		ImageRatio:           "3:4",
+		ImageResolution:      "4K",
+		ImageQuality:         "high",
+		VideoModel:           "magi-2",
+		GraphicPipelineMode:     "hybrid_scene_grid",
+		CostRoutingMode:         "primary_failover",
+		CandidateImageModels:    append([]string{}, aigateway.DefaultJdGraphicCandidateImageModels...),
+		EnableSensorSoften:      true,
+		EnableClientQA:          true,
+		QARetryLimit:            1,
+		EnableSinglePanelRepair: true,
+		MaxPanelRepairsPerPost:  1,
 	}
 	if cfg == nil {
 		return out
@@ -120,6 +133,46 @@ func (s *Server) resolveJdProjectAiConfig(projectKey string) resolvedJdGraphicAi
 	out.ImageCustomSize = strings.TrimSpace(cfg.AiConfig.ImageCustomSize)
 	if v := strings.TrimSpace(cfg.AiConfig.VideoModel); v != "" {
 		out.VideoModel = v
+	}
+	if v := strings.ToLower(strings.TrimSpace(cfg.AiConfig.GraphicPipelineMode)); v != "" {
+		out.GraphicPipelineMode = v
+	}
+	if v := strings.ToLower(strings.TrimSpace(cfg.AiConfig.CostRoutingMode)); v != "" {
+		out.CostRoutingMode = v
+	}
+	if len(cfg.AiConfig.CandidateImageModels) > 0 {
+		cleanCands := make([]string, 0, len(cfg.AiConfig.CandidateImageModels))
+		for _, m := range cfg.AiConfig.CandidateImageModels {
+			if tm := strings.TrimSpace(m); tm != "" {
+				cleanCands = append(cleanCands, tm)
+			}
+		}
+		if len(cleanCands) > 0 {
+			out.CandidateImageModels = cleanCands
+		}
+	}
+	if cfg.AiConfig.EnableSensorSoften != nil {
+		out.EnableSensorSoften = *cfg.AiConfig.EnableSensorSoften
+	}
+	if cfg.AiConfig.EnableClientQA != nil {
+		out.EnableClientQA = *cfg.AiConfig.EnableClientQA
+	}
+	if cfg.AiConfig.QARetryLimit > 0 {
+		limit := cfg.AiConfig.QARetryLimit
+		if limit > 2 {
+			limit = 2
+		}
+		out.QARetryLimit = limit
+	}
+	if cfg.AiConfig.EnableSinglePanelRepair != nil {
+		out.EnableSinglePanelRepair = *cfg.AiConfig.EnableSinglePanelRepair
+	}
+	if cfg.AiConfig.MaxPanelRepairsPerPost > 0 {
+		maxRep := cfg.AiConfig.MaxPanelRepairsPerPost
+		if maxRep > 2 {
+			maxRep = 2
+		}
+		out.MaxPanelRepairsPerPost = maxRep
 	}
 	return out
 }
@@ -278,13 +331,25 @@ func (s *Server) handleGetJdGraphicAiStatus(w http.ResponseWriter, r *http.Reque
 		"imageReady":         imageBinding.Ready,
 		"imageRatio":         resolved.ImageRatio,
 		"imageResolution":    resolved.ImageResolution,
-		"imageQuality":       resolved.ImageQuality,
-		"imageCustomSize":    resolved.ImageCustomSize,
-		"routeBindings":      routeBindings,
+		"imageQuality":         resolved.ImageQuality,
+		"imageCustomSize":      resolved.ImageCustomSize,
+		"graphicPipelineMode":  resolved.GraphicPipelineMode,
+		"costRoutingMode":      resolved.CostRoutingMode,
+		"candidateImageModels": resolved.CandidateImageModels,
+		"enableSensorSoften":      resolved.EnableSensorSoften,
+		"enableClientQa":          resolved.EnableClientQA,
+		"qaRetryLimit":            resolved.QARetryLimit,
+		"enableSinglePanelRepair": resolved.EnableSinglePanelRepair,
+		"maxPanelRepairsPerPost":  resolved.MaxPanelRepairsPerPost,
+		"routeBindings":        routeBindings,
 		"groupMixWarnings":   groupMixWarnings,
 		"engineMode":         engineMode,
 		"engineLabel":        engineLabel,
 		"skills":             jdSkills,
+	}
+	if bestOpt, allOpts, ok := aigateway.SelectCostAwareImageRoute(sites, catalog, resolved.CandidateImageModels, rctx); ok {
+		resp["activeCostRoute"] = bestOpt
+		resp["costRouteOptions"] = allOpts
 	}
 	if videoBinding != nil {
 		resp["videoModel"] = resolved.VideoModel

@@ -20,6 +20,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"meituan-novel-backend/internal/model"
 )
@@ -547,11 +548,22 @@ func SaveBinaryImageToOutputsContext(ctx context.Context, dataDir string, raw []
 }
 
 func truncateString(s string, maxLen int) string {
-	s = strings.TrimSpace(s)
+	s = strings.ToValidUTF8(strings.ReplaceAll(strings.TrimSpace(s), "\x00", ""), "")
+	if maxLen <= 0 {
+		return ""
+	}
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "...(已截断)"
+	// 按 UTF-8 字符边界安全回退截断，防止截断多字节中文导致 PostgreSQL SQLSTATE 22021 报错
+	cut := maxLen
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	if cut == 0 {
+		return "...(已截断)"
+	}
+	return s[:cut] + "...(已截断)"
 }
 
 func buildSiteSummaryMap(sites []model.AiProviderSite) map[int64]model.AiProviderSite {

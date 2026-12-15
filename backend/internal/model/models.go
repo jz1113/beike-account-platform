@@ -1366,9 +1366,10 @@ type AiProviderSite struct {
 	HasAPIKey       bool              `json:"hasApiKey"`
 	ProtocolMode    string            `json:"protocolMode"` // auto | openai_relay | volc_ark | dashscope | sandai_cn | minimax_cn | anthropic | gemini
 	Region          string            `json:"region"`       // cn | global | relay
-	SupportedModels []string          `json:"supportedModels"`
-	ModelMapping    map[string]string `json:"modelMapping"`
-	AllowAnyModel   bool              `json:"allowAnyModel"`
+	SupportedModels []string           `json:"supportedModels"`
+	ModelMapping    map[string]string  `json:"modelMapping"`
+	ModelPrices     map[string]float64 `json:"modelPrices,omitempty"` // 按模型 ID 记录真实渠道单次成本价（RMB/次）
+	AllowAnyModel   bool               `json:"allowAnyModel"`
 	Priority        int               `json:"priority"`
 	Enabled         bool              `json:"enabled"`
 	Source          string            `json:"source"`      // manual | beike_yuntu
@@ -1439,8 +1440,9 @@ type AiTask struct {
 	ResultText     string   `json:"resultText"`
 	RawResponse    string   `json:"rawResponse"`
 	ErrorMsg       string   `json:"errorMsg"`
-	DurationMs     int64    `json:"durationMs"`
-	PollCount      int      `json:"pollCount"`
+	DurationMs       int64    `json:"durationMs"`
+	EstimatedCostRMB float64  `json:"estimatedCostRmb,omitempty"`
+	PollCount        int      `json:"pollCount"`
 	LastPolledAt   int64    `json:"lastPolledAt"`
 	CreatedBy      string   `json:"createdBy"`
 	CreatedAt      int64    `json:"createdAt"`
@@ -1568,8 +1570,16 @@ type ProjectAiMediaConfig struct {
 	CopywritingSiteID     int64  `json:"copywritingSiteId,omitempty"`
 	PromptGenSiteID       int64  `json:"promptGenSiteId,omitempty"`
 	MultiviewSiteID       int64  `json:"multiviewSiteId,omitempty"`
-	ImageSiteID           int64  `json:"imageSiteId,omitempty"`
-	VideoSiteID           int64  `json:"videoSiteId,omitempty"`
+	ImageSiteID           int64    `json:"imageSiteId,omitempty"`
+	VideoSiteID           int64    `json:"videoSiteId,omitempty"`
+	GraphicPipelineMode     string   `json:"graphicPipelineMode,omitempty"`     // "" / "hybrid_scene_grid" (默认实拍空镜四宫格+人物池，无空镜自动回退recipe_grid) | "hybrid_single" | "recipe_grid" | "legacy_asset_grid" | "legacy_single"
+	CostRoutingMode         string   `json:"costRoutingMode,omitempty"`         // "" / "fixed_model" | "cheapest_ready" (按渠道真实单价动态选最优模型)
+	CandidateImageModels    []string `json:"candidateImageModels,omitempty"`    // 按单价路由的候选四宫格模型白名单
+	EnableSensorSoften      *bool    `json:"enableSensorSoften,omitempty"`      // 是否启用本地 0 元手机传感器微柔化/肤色保护微胶片（nil 默认开启）
+	EnableClientQA          *bool    `json:"enableClientQa,omitempty"`          // 是否启用 glm-5.3-flash 甲方 7 项自动终检（nil 默认开启）
+	QARetryLimit            int      `json:"qaRetryLimit,omitempty"`            // 甲方终检 FAIL 自动换剧本重抽次数上限（默认 1，上限 2）
+	EnableSinglePanelRepair *bool    `json:"enableSinglePanelRepair,omitempty"` // 实拍空镜四宫格 QA 仅 1~2 格局部微瑕时是否启用单格精准补绘（nil 默认开启）
+	MaxPanelRepairsPerPost  int      `json:"maxPanelRepairsPerPost,omitempty"`  // 单篇允许 QA 单格精准补绘上限（默认 1，最高 2）
 }
 
 // IsCreativeStudioOpen 返回该项目是否向业务成员开放创作工具（未显式配置时默认 true）。
@@ -1990,6 +2000,7 @@ const (
 	JdVisualAssetKindPersonaCard  = "persona_card"
 	JdVisualAssetKindCameraCard   = "camera_card"
 	JdVisualAssetKindLightingRule = "lighting_rule"
+	JdVisualAssetKindSceneRecipe  = "scene_recipe"
 )
 
 // JdVisualAssetItem 描述系统托管的京东图文实拍视觉资产（单人动作线稿、纯净空镜、配色矩阵、人设卡、机位与光影规则）。
@@ -2007,6 +2018,8 @@ type JdVisualAssetItem struct {
 	LightingTag  string `json:"lightingTag,omitempty"`  // 光影标签（env_sheet / lighting_rule）
 	EnvVariant   string `json:"envVariant,omitempty"`   // single | multi_angle（env_sheet）
 	PromptOnly   bool   `json:"promptOnly,omitempty"`   // true 表示仅作前端展示/纯文本注入，不传生图参考图
+	CatL1              string `json:"catL1,omitempty"`        // 一级标准类目（如 运动户外）
+	CatL2              string `json:"catL2,omitempty"`        // 二级分类（如 服饰类 / 鞋靴类 / 装备配件）
 	CatL3              string `json:"catL3"`                  // 三级类目名称
 	ProductMode        string `json:"productMode"`            // wearable | object
 	Gender             string `json:"gender"`                 // 男 | 女 | 通用
@@ -2016,7 +2029,24 @@ type JdVisualAssetItem struct {
 	CarrierType        string `json:"carrierType,omitempty"`  // human_space | tabletop | handheld_bg | floor_surface
 	SpaceEnv           string `json:"spaceEnv,omitempty"`     // outdoor | indoor
 	SeasonTag          string `json:"seasonTag,omitempty"`    // all_season | autumn_winter | spring_summer
-	AssetStatus        string `json:"assetStatus,omitempty"`  // active | needs_adjust
+	AestheticTier      string `json:"aestheticTier,omitempty"` // S | A | B
+	SceneStyle         string  `json:"sceneStyle,omitempty"`         // urban_clean | park_neat | wild_outdoor | indoor_clean
+	CategoryDomain     string  `json:"categoryDomain,omitempty"`     // scene_recipe: apparel_outerwear | apparel_tops | footwear | electronics_3c 等
+	PresenceMode       string  `json:"presenceMode,omitempty"`       // scene_recipe: with_person(有人) | no_person(无人)
+	SubjectMode        string  `json:"subjectMode,omitempty"`        // scene_recipe: solo | headless | flatlay | handheld_object
+	SilhouetteFit      string  `json:"silhouetteFit,omitempty"`      // scene_recipe: short_fitted | short_loose | mid_long | heavy_winter | tabletop | handheld | general
+	CollarHoodRequired string  `json:"collarHoodRequired,omitempty"` // scene_recipe: any | hooded_preferred | collarless_no_hood
+	SceneCategory      string  `json:"sceneCategory,omitempty"`      // scene_recipe: 12大标准场景分类（纯色背景/街道/咖啡馆等）
+	StyleCluster       string  `json:"styleCluster,omitempty"`       // scene_recipe: 风格簇名称
+	SensorPreset       string  `json:"sensorPreset,omitempty"`       // scene_recipe: iphone_overcast | sunset_portra | clean_fuji | cool_ccd
+	ToneKey            string  `json:"toneKey,omitempty"`            // scene_recipe: ColorDNA 五档影调标识 (high_key_bright/warm_earthy/cool_crisp/punchy_flash/neutral_daily)
+	AestheticScore     int     `json:"aestheticScore,omitempty"`     // scene_recipe: Pass-1 美学评分 8..10
+	QAPassCount        int     `json:"qaPassCount,omitempty"`        // scene_recipe: 甲方 7 项终检 PASS 次数
+	QAWarnCount        int     `json:"qaWarnCount,omitempty"`        // scene_recipe: 甲方 7 项终检 WARN 次数
+	QAFailCount        int     `json:"qaFailCount,omitempty"`        // scene_recipe: 甲方 7 项终检 FAIL 次数
+	QAPassRate         float64 `json:"qaPassRate,omitempty"`         // scene_recipe: 综合过审率 (0.0~1.0)
+	EffectiveWeight    float64 `json:"effectiveWeight,omitempty"`    // scene_recipe: 飞轮动态权重
+	AssetStatus        string  `json:"assetStatus,omitempty"`        // active | needs_adjust
 	AdjustNote         string `json:"adjustNote,omitempty"`   // 待调整备注
 	PassCount          int    `json:"passCount"`              // 累计审核通过次数
 	ExcellentCount     int    `json:"excellentCount"`         // 累计优质通过次数
@@ -2026,8 +2056,13 @@ type JdVisualAssetItem struct {
 	Recent7dUsageCount int    `json:"recent7dUsageCount"`     // 近 7 天实际生图使用次数
 	GroupUsageCount    int    `json:"groupUsageCount,omitempty"` // 所属场景组累计被整帖选用次数（仅 env_sheet）
 	LastUsedAt         int64  `json:"lastUsedAt,omitempty"`   // 最近一次使用 Unix 秒时间戳
-	HasBackPose        bool   `json:"hasBackPose"`            // 是否含背面/背影视角
-	PromptText   string `json:"promptText"`             // action_prompt_cn 或 env_prompt_cn 等
+	HasBackPose        bool     `json:"hasBackPose"`              // 是否含背面/背影视角
+	HasEmptyScene      bool     `json:"hasEmptyScene,omitempty"`  // scene_recipe: 是否已绑定实拍去人空镜母版与4单镜
+	EmptyPanelURLs     []string `json:"emptyPanelUrls,omitempty"` // scene_recipe: 4张实拍去人空镜单图受鉴权URL
+	PersonaMode        string   `json:"personaMode,omitempty"`    // persona_card: multiview_16x9 | prompt_only
+	BaseOutfitCN       string   `json:"baseOutfitCn,omitempty"`   // persona_card: 纯素打底穿搭描述
+	SeasonTags         []string `json:"seasonTags,omitempty"`     // persona_card: 适配季节标签列表
+	PromptText         string   `json:"promptText"`               // action_prompt_cn 或 env_prompt_cn 等
 	MetaJSON     string `json:"metaJson"`               // 完整结构化元数据 JSON
 	FilePath     string `json:"filePath,omitempty"`     // 系统托管磁盘路径（内部使用）
 	FileURL      string `json:"fileUrl"`                // 受鉴权保护的静态资源 URL
@@ -2039,33 +2074,45 @@ type JdVisualAssetItem struct {
 
 // JdVisualAssetFilter 定义视觉资产列表筛选参数。
 type JdVisualAssetFilter struct {
-	Kind        string
-	CatL3       string
-	Slot        string
-	ShotScale   string
-	BodyZone    string
-	Gender      string
-	AgeGroup    string
-	EnvVariant  string
-	SceneType   string
-	ColorBucket string
-	LightingTag string
-	FocalLength string
-	HasBackPose *bool
-	ProductMode  string
-	Enabled      *bool
-	PosePool     string
-	PoseCategory string
-	SceneUsage   string
-	CarrierType  string
-	SpaceEnv     string
-	SeasonTag    string
-	AssetStatus  string
-	UsageFilter  string // all | unused | used | hot | rejected
-	SortBy       string // default | reject_desc | usage_desc | usage_asc
-	Keyword      string
-	Page         int // >0 且 PageSize>0 时开启服务端分页
-	PageSize     int
+	Kind          string
+	CatL1         string
+	CatL2         string
+	CatL3         string
+	Slot          string
+	ShotScale     string
+	BodyZone      string
+	Gender        string
+	AgeGroup      string
+	EnvVariant    string
+	SceneType     string
+	ColorBucket   string
+	LightingTag   string
+	FocalLength   string
+	HasBackPose   *bool
+	ProductMode   string
+	Enabled       *bool
+	PosePool      string
+	PoseCategory  string
+	SceneUsage    string
+	CarrierType   string
+	SpaceEnv      string
+	SeasonTag          string
+	AestheticTier      string
+	CategoryDomain     string
+	PresenceMode       string
+	SubjectMode        string
+	SilhouetteFit      string
+	CollarHoodRequired string
+	SceneCategory      string
+	StyleCluster       string
+	SensorPreset       string
+	ToneKey            string
+	AssetStatus        string
+	UsageFilter   string // all | unused | used | hot | rejected
+	SortBy        string // default | reject_desc | usage_desc | usage_asc
+	Keyword       string
+	Page          int // >0 且 PageSize>0 时开启服务端分页
+	PageSize      int
 }
 
 // JdVisualAssetStats 定义视觉资产库聚合统计摘要。
@@ -2088,15 +2135,39 @@ type JdVisualAssetStats struct {
 	SceneGroupRejectedCount int            `json:"sceneGroupRejectedCount"`
 	HotThreshold            int            `json:"hotThreshold"`
 	CardCount               int            `json:"cardCount"`
-	ColorCount              int            `json:"colorCount"`
-	PersonaCount            int            `json:"personaCount"`
-	CameraCount             int            `json:"cameraCount"`
-	LightingCount           int            `json:"lightingCount"`
-	Categories              []string       `json:"categories"`
-	PoseCategories          []string       `json:"poseCategories"`
-	EnvCategories           []string       `json:"envCategories"`
-	ColorCategories         []string       `json:"colorCategories"`
-	SceneTypes              []string       `json:"sceneTypes"`
+	ColorCount                int                 `json:"colorCount"`
+	PersonaCount              int                 `json:"personaCount"`
+	PersonaMultiviewCount     int                 `json:"personaMultiviewCount"`
+	PersonaGenderCounts       map[string]int      `json:"personaGenderCounts,omitempty"`
+	CameraCount               int                 `json:"cameraCount"`
+	LightingCount             int                 `json:"lightingCount"`
+	RecipeCount               int                 `json:"recipeCount"`
+	RecipeActiveCount         int                 `json:"recipeActiveCount"`
+	RecipeWithEmptySceneCount int                 `json:"recipeWithEmptySceneCount"`
+	RecipeUsedCount         int                 `json:"recipeUsedCount"`
+	RecipeUnusedCount       int                 `json:"recipeUnusedCount"`
+	RecipeRejectedCount     int                 `json:"recipeRejectedCount"`
+	RecipeDomains           []string            `json:"recipeDomains,omitempty"`
+	RecipeSceneCategories   []string            `json:"recipeSceneCategories,omitempty"`
+	RecipeSeasonCounts      map[string]int      `json:"recipeSeasonCounts,omitempty"`
+	RecipeStyleClusters     []string            `json:"recipeStyleClusters,omitempty"`
+	RecipeSensorPresets     []string            `json:"recipeSensorPresets,omitempty"`
+	RecipeSilhouetteFits    []string            `json:"recipeSilhouetteFits,omitempty"`
+	RecipeToneCounts        map[string]int      `json:"recipeToneCounts,omitempty"`
+	RecipePresenceCounts    map[string]int      `json:"recipePresenceCounts,omitempty"`
+	RecipeAvgQaPassRate     float64             `json:"recipeAvgQaPassRate,omitempty"`
+	Categories              []string            `json:"categories"`
+	PoseCategories          []string            `json:"poseCategories"`
+	EnvCategories           []string            `json:"envCategories"`
+	ColorCategories         []string            `json:"colorCategories"`
+	CatL1Options            []string            `json:"catL1Options,omitempty"`
+	CatL2ByL1               map[string][]string `json:"catL2ByL1,omitempty"`
+	PoseCatL1Options        []string            `json:"poseCatL1Options,omitempty"`
+	PoseCatL2ByL1           map[string][]string `json:"poseCatL2ByL1,omitempty"`
+	EnvCatL1Options         []string            `json:"envCatL1Options,omitempty"`
+	EnvCatL2ByL1            map[string][]string `json:"envCatL2ByL1,omitempty"`
+	AestheticTiers          []string            `json:"aestheticTiers,omitempty"`
+	SceneTypes              []string            `json:"sceneTypes"`
 	EnvLightingTags         []string       `json:"envLightingTags"`
 	RuleLightingTags        []string       `json:"ruleLightingTags"`
 	ColorBuckets            []string       `json:"colorBuckets"`
@@ -2114,6 +2185,8 @@ type JdVisualAssetSnapshotPose struct {
 	BodyZone           string `json:"body_zone,omitempty"`
 	ShotScale          string `json:"shot_scale,omitempty"`
 	CameraPitch        string `json:"camera_pitch,omitempty"`
+	CatL1              string `json:"cat_l1,omitempty"`
+	CatL2              string `json:"cat_l2,omitempty"`
 	CatL3              string `json:"cat_l3"`
 	SuitableCategories any    `json:"suitable_categories,omitempty"`
 	SuitableTags       any    `json:"suitable_tags,omitempty"`
@@ -2149,6 +2222,7 @@ type JdVisualAssetSnapshotPose struct {
 	SubjectHeightRatio float64 `json:"subject_height_ratio,omitempty"`
 	HeadroomRatio      float64 `json:"headroom_ratio,omitempty"`
 	CompositionCN      string  `json:"composition_cn,omitempty"`
+	SceneGroupID       string  `json:"scene_group_id,omitempty"`
 	SceneTags          any     `json:"scene_tags,omitempty"`
 	ActionPromptCN     string  `json:"action_prompt_cn"`
 	PassCount          int     `json:"pass_count,omitempty"`
@@ -2184,12 +2258,26 @@ type JdVisualAssetSnapshotEnv struct {
 	HasGreenFoliageStat bool   `json:"has_green_foliage_stat,omitempty"`
 	IsIndoor           *bool   `json:"is_indoor,omitempty"`
 	HasSeating         *bool   `json:"has_seating,omitempty"`
+	HasBench           *bool   `json:"has_bench,omitempty"`
+	SeatingType        string  `json:"seating_type,omitempty"`
+	HasWallOrRail      *bool   `json:"has_wall_or_rail,omitempty"`
+	HasSteps           *bool   `json:"has_steps,omitempty"`
+	OpenWalkway        *bool   `json:"open_walkway,omitempty"`
+	IsToneOutlier      *bool   `json:"is_tone_outlier,omitempty"`
+	CarrierTagV2       bool    `json:"carrier_tag_v2,omitempty"`
+	AestheticTier      string  `json:"aesthetic_tier,omitempty"`
+	SceneStyle         string  `json:"scene_style,omitempty"`
+	HasInpaintArtifact *bool   `json:"has_inpaint_artifact,omitempty"`
+	ViewUsable         *bool   `json:"view_usable,omitempty"`
+	AestheticAuditV1   bool    `json:"aesthetic_audit_v1,omitempty"`
 	SceneTags          any     `json:"scene_tags,omitempty"`
 	BodyZone           string  `json:"body_zone,omitempty"`
 	SuitableZones      any     `json:"suitable_zones,omitempty"`
 	SuitableCategories any     `json:"suitable_categories,omitempty"`
 	SuitableTags       any     `json:"suitable_tags,omitempty"`
 	SceneType          string  `json:"scene_type,omitempty"`
+	CatL1              string  `json:"cat_l1,omitempty"`
+	CatL2              string  `json:"cat_l2,omitempty"`
 	CatL3              string  `json:"cat_l3"`
 	ProductMode        string  `json:"product_mode"`
 	Palettes           any     `json:"palettes"`
@@ -2202,18 +2290,64 @@ type JdVisualAssetSnapshotEnv struct {
 	FileURL            string  `json:"file_url"`
 }
 
+// JdVisualAssetSnapshotRecipe 是 index_snapshot.json 中单条启用态摄影剧本（scene_recipe）结构。
+type JdVisualAssetSnapshotRecipe struct {
+	AssetUID           string         `json:"asset_uid"`
+	RecipeID           string         `json:"recipe_id"`
+	Title              string         `json:"title,omitempty"`
+	SourceFolder       string         `json:"source_folder,omitempty"`
+	CatL1              string         `json:"cat_l1,omitempty"`
+	CatL2              string         `json:"cat_l2,omitempty"`
+	SceneCategory      string         `json:"scene_category,omitempty"`
+	ProductMode        string         `json:"product_mode"`
+	CategoryDomain     string         `json:"category_domain"`
+	PresenceMode       string         `json:"presence_mode,omitempty"`
+	AgeGroup           string         `json:"age_group"`
+	SubjectMode        string         `json:"subject_mode"`
+	Gender             string         `json:"gender"`
+	PoseGenderAffinity string         `json:"pose_gender_affinity,omitempty"`
+	SilhouetteFit      string         `json:"silhouette_fit"`
+	CollarHoodRequired string         `json:"collar_hood_required"`
+	HasBackPose        bool           `json:"has_back_pose"`
+	StyleCluster       string         `json:"style_cluster"`
+	SensorPreset       string         `json:"sensor_preset"`
+	ToneKey            string         `json:"tone_key,omitempty"`
+	ColorDNA           map[string]any `json:"color_dna,omitempty"`
+	IsIndoor           bool           `json:"is_indoor"`
+	SeasonTag          string         `json:"season_tag,omitempty"`
+	AestheticScore     int            `json:"aesthetic_score"`
+	AssetStatus        string         `json:"asset_status,omitempty"`
+	QAPassCount        int            `json:"qa_pass_count,omitempty"`
+	QAWarnCount        int            `json:"qa_warn_count,omitempty"`
+	QAFailCount        int            `json:"qa_fail_count,omitempty"`
+	PassCount          int            `json:"pass_count,omitempty"`
+	ExcellentCount     int            `json:"excellent_count,omitempty"`
+	RejectCount        int            `json:"reject_count,omitempty"`
+	QAPassRate         float64        `json:"qa_pass_rate,omitempty"`
+	EffectiveWeight    float64        `json:"effective_weight,omitempty"`
+	HasEmptyScene      bool           `json:"has_empty_scene,omitempty"`
+	EmptyGridPath      string         `json:"empty_grid_path,omitempty"`
+	EmptyGridURL       string         `json:"empty_grid_url,omitempty"`
+	EmptyPanelPaths    []string       `json:"empty_panel_paths,omitempty"`
+	EmptyPanelURLs     []string       `json:"empty_panel_urls,omitempty"`
+	EmptyGridSha256    string         `json:"empty_grid_sha256,omitempty"`
+	Recipe             map[string]any `json:"recipe"`
+	MicroVariants      map[string]any `json:"micro_variants,omitempty"`
+}
+
 // JdVisualAssetSnapshot 为供 prompt_orchestrator.py 与后端共同读取的系统实时快照文件结构。
 type JdVisualAssetSnapshot struct {
-	UpdatedAt           int64                       `json:"updated_at"`
-	SchemaVersion       string                      `json:"schema_version,omitempty"`
-	Poses               []JdVisualAssetSnapshotPose `json:"poses"`
-	EnvSheets           []JdVisualAssetSnapshotEnv  `json:"env_sheets"`
-	ColorHarmonyMatrix  map[string]any              `json:"color_harmony_matrix"`
-	PersonaCards        []map[string]any            `json:"persona_cards"`
-	CameraRules         []map[string]any            `json:"camera_rules"`
-	LightingRules       []map[string]any            `json:"lighting_rules"`
-	CameraLightingCards []map[string]any            `json:"camera_lighting_cards"`
-	CategoryShotRecipes map[string]any              `json:"category_shot_recipes,omitempty"`
+	UpdatedAt           int64                         `json:"updated_at"`
+	SchemaVersion       string                        `json:"schema_version,omitempty"`
+	Poses               []JdVisualAssetSnapshotPose   `json:"poses"`
+	EnvSheets           []JdVisualAssetSnapshotEnv    `json:"env_sheets"`
+	SceneRecipes        []JdVisualAssetSnapshotRecipe `json:"scene_recipes,omitempty"`
+	ColorHarmonyMatrix  map[string]any                `json:"color_harmony_matrix"`
+	PersonaCards        []map[string]any              `json:"persona_cards"`
+	CameraRules         []map[string]any              `json:"camera_rules"`
+	LightingRules       []map[string]any              `json:"lighting_rules"`
+	CameraLightingCards []map[string]any              `json:"camera_lighting_cards"`
+	CategoryShotRecipes map[string]any                `json:"category_shot_recipes,omitempty"`
 }
 
 // JdVideoVoiceoverSegment 记录 15 秒种草口播单段文案与时间区间。

@@ -3867,9 +3867,9 @@ func TestJdPoseWireframeDirectionAndActionStrictLock(t *testing.T) {
 	}
 	resReorch := srv.orchestrateJdPostWithSkillOpts(
 		context.Background(), *it, *it.Multiview, mvRaw, "data:image/png;base64,MV",
-		2, true, 0, "single", "multi_angle", false, false,
+		3, true, 0, "single", "multi_angle", false, false,
 	)
-	releaseSkuRecipeSlot(it.ID, 2)
+	releaseSkuRecipeSlot(it.ID, 3)
 	if resReorch.Skipped || len(resReorch.ShotsPlan) != 4 {
 		t.Fatalf("deterministic reorchestrate failed: skipped=%v reason=%q shots=%d", resReorch.Skipped, resReorch.SkipReason, len(resReorch.ShotsPlan))
 	}
@@ -4536,5 +4536,249 @@ func TestRecomposedPosePreservesJointGapAndAntiAliasing(t *testing.T) {
 	}
 	if !foundHollowCenter {
 		t.Fatalf("expected hollow wrist joint ring to keep white core without morphological filling")
+	}
+}
+
+func TestJdFiveSlotHeterogeneousStrategyMatrix(t *testing.T) {
+	base := t.TempDir()
+	st, err := store.NewWithConfig(store.Config{DBPath: filepath.Join(base, "app.db"), DataDir: base})
+	if err != nil {
+		t.Fatalf("store init failed: %v", err)
+	}
+	defer st.Close()
+
+	realSkillRoot := filepath.Clean(filepath.Join("builtin_skills", SkillCodeJdGraphicPromptOrchestrator))
+	testSkillRoot := filepath.Join(st.DataDir(), "skills", SkillCodeJdGraphicPromptOrchestrator)
+	copyFileForTest(t, filepath.Join(realSkillRoot, "scripts", "prompt_orchestrator.py"), filepath.Join(testSkillRoot, "scripts", "prompt_orchestrator.py"))
+	copyFileForTest(t, filepath.Join(realSkillRoot, "resources", "default_assets.json"), filepath.Join(testSkillRoot, "resources", "default_assets.json"))
+	copyFileForTest(t, filepath.Join(realSkillRoot, "SKILL.md"), filepath.Join(testSkillRoot, "SKILL.md"))
+
+	srv := New(st, "test-jwt-secret-5slot", "")
+	srv.EnsureBuiltinCenterSkills()
+
+	packRoot := buildTestVisualAssetsPackDir(t, true)
+	packDir := filepath.Join(packRoot, "system_assets_pack")
+
+	// 准备 3 组穿戴空镜（ENV-NAT-A 带同源动作、ENV-NAT-B / ENV-NAT-C 异源）+ 1 组静物桌面空镜（给 Slot 5 选用）
+	envList := make([]map[string]any, 0, 16)
+	wearGroups := []struct {
+		gid   string
+		space string
+		title string
+	}{
+		{"ENV-NAT-A", "urban_street", "街角灰砖原帖场景A"},
+		{"ENV-NAT-B", "park_trail", "公园步道异源场景B"},
+		{"ENV-NAT-C", "waterfront", "水岸木栈道场景C"},
+	}
+	for gi, wg := range wearGroups {
+		for vi := 1; vi <= 4; vi++ {
+			fname := fmt.Sprintf("%s_V%d.png", wg.gid, vi)
+			createTestPNGFile(t, filepath.Join(packDir, "env_sheets", fname), 400, 500, color.RGBA{R: uint8(70 + gi*40 + vi*6), G: 115, B: 135, A: 255})
+			envList = append(envList, map[string]any{
+				"asset_uid":           fmt.Sprintf("env:%s_V%d", wg.gid, vi),
+				"title":               wg.title,
+				"scene_group_id":      wg.gid,
+				"view_index":          vi,
+				"lighting_tag":        "overcast_soft",
+				"env_variant":         "multi_angle",
+				"space_type":          wg.space,
+				"scene_usage":         "human",
+				"suitable_categories": []string{"冲锋衣裤"},
+				"product_mode":        "wearable",
+				"file_path":           "env_sheets/" + fname,
+				"env_prompt_cn":       wg.title + "自然日常实景",
+				"env_visual_facts":    wg.title + "，地面清晰平整，自然光线。",
+			})
+		}
+	}
+	for vi := 1; vi <= 4; vi++ {
+		fname := fmt.Sprintf("ENV-STILL-TABLE_V%d.png", vi)
+		createTestPNGFile(t, filepath.Join(packDir, "env_sheets", fname), 400, 500, color.RGBA{R: uint8(190 + vi*5), G: 175, B: 150, A: 255})
+		envList = append(envList, map[string]any{
+			"asset_uid":        fmt.Sprintf("env:ENV-STILL-TABLE_V%d", vi),
+			"title":            "原木窗边开箱平铺桌面",
+			"scene_group_id":   "ENV-STILL-TABLE",
+			"view_index":       vi,
+			"lighting_tag":     "indoor_window",
+			"env_variant":      "multi_angle",
+			"space_type":       "indoor_home",
+			"scene_usage":      "still",
+			"carrier_type":     "tabletop",
+			"is_indoor":        true,
+			"product_mode":     "object",
+			"file_path":        "env_sheets/" + fname,
+			"env_prompt_cn":    "窗边浅橡木实木桌面与米白亚麻布",
+			"env_visual_facts": "室内自然窗光浅木桌面。",
+		})
+	}
+	eb, _ := json.MarshalIndent(envList, "", "  ")
+	_ = os.WriteFile(filepath.Join(packDir, "env_sheets", "env_index.json"), eb, 0o644)
+
+	// 准备 4 个 ENV-NAT-A 同源动作 + 4 个跨帖动作（归属 ENV-NAT-B / 无同源键）
+	poseList := make([]map[string]any, 0, 8)
+	scales := []string{"FULL_BODY", "THREE_QUARTER", "CHEST_HALF", "MACRO_DETAIL"}
+	slots := []string{"FULL_BODY", "FULL_BODY", "HALF_BODY", "DETAIL_POV"}
+	families := []string{"stand_casual", "walk_stride", "pocket_casual", "touch_garment"}
+	for pi := 0; pi < 4; pi++ {
+		fname := fmt.Sprintf("pose_nat_a_%02d.png", pi+1)
+		createTestPNGFile(t, filepath.Join(packDir, "pose_singles", fname), 300, 400, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+		poseList = append(poseList, map[string]any{
+			"asset_uid":        fmt.Sprintf("pose:nat-a-%02d", pi+1),
+			"title":            fmt.Sprintf("同源动作A%02d", pi+1),
+			"scene_group_id":   "ENV-NAT-A",
+			"slot":             slots[pi],
+			"shot_scale":       scales[pi],
+			"body_zone":        "upper_body",
+			"product_mode":     "wearable",
+			"gender":           "女",
+			"age_group":        "young_adult",
+			"pose_family":      families[pi],
+			"action_prompt_cn": "同源街角松弛抓拍动作",
+			"file_path":        "pose_singles/" + fname,
+		})
+	}
+	for pi := 0; pi < 4; pi++ {
+		fname := fmt.Sprintf("pose_cross_%02d.png", pi+1)
+		createTestPNGFile(t, filepath.Join(packDir, "pose_singles", fname), 300, 400, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+		poseList = append(poseList, map[string]any{
+			"asset_uid":        fmt.Sprintf("pose:cross-%02d", pi+1),
+			"title":            fmt.Sprintf("跨帖动作%02d", pi+1),
+			"scene_group_id":   "ENV-OTHER-EXT",
+			"slot":             slots[pi],
+			"shot_scale":       scales[pi],
+			"body_zone":        "upper_body",
+			"product_mode":     "wearable",
+			"gender":           "女",
+			"age_group":        "young_adult",
+			"pose_family":      families[(pi+1)%len(families)],
+			"action_prompt_cn": "跨帖公园自然步态动作",
+			"file_path":        "pose_singles/" + fname,
+		})
+	}
+	pb, _ := json.MarshalIndent(poseList, "", "  ")
+	_ = os.WriteFile(filepath.Join(packDir, "pose_singles", "pose_index.json"), pb, 0o644)
+
+	if _, _, _, _, iErr := srv.ImportJdVisualAssetsFromLocalDir(packRoot, "five-slot-batch"); iErr != nil {
+		t.Fatalf("import 5-slot pack failed: %v", iErr)
+	}
+
+	mvImg := filepath.Join(base, "mv_5slot.png")
+	createTestPNGFile(t, mvImg, 640, 360, color.RGBA{R: 35, G: 48, B: 62, A: 255})
+	mvRaw, _ := os.ReadFile(mvImg)
+	hasLogo := false
+	skuID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		SkuID:   "SKU-5SLOT-01",
+		SkuName: "户外防风硬壳冲锋衣女款五槽位测试",
+		CatL1:   "运动户外",
+		CatL2:   "户外服饰",
+		CatL3:   "冲锋衣裤",
+		Multiview: &model.JdSkuMultiview{
+			Status:         "ready",
+			Summary:        "女款户外防风硬壳冲锋衣，纯素面连帽无背标设计",
+			VerifiedViews:  []string{"FRONT", "SIDE45"},
+			HasBack:        false,
+			HasSide:        true,
+			HasVisibleLogo: &hasLogo,
+		},
+	})
+	if err != nil {
+		t.Fatalf("save 5-slot sku failed: %v", err)
+	}
+	skuItem, _ := st.GetJdSkuPoolItem(skuID)
+
+	// Slot 1: native_paired（优先命中带同源动作的 ENV-NAT-A，并成对绑定 nat-a 动作）
+	res1 := srv.orchestrateJdPostWithSkillOpts(context.Background(), *skuItem, *skuItem.Multiview, mvRaw, "data:image/png;base64,MV", 1, true, 0, "single", "multi_angle", true, true)
+	if res1.Skipped || res1.SlotStrategy != "native_paired" || len(res1.ShotsPlan) != 4 {
+		t.Fatalf("slot 1 unexpected result: skipped=%v strategy=%q shots=%d reason=%q", res1.Skipped, res1.SlotStrategy, len(res1.ShotsPlan), res1.SkipReason)
+	}
+	if res1.ShotsPlan[0].SceneGroupID != "ENV-NAT-A" {
+		t.Fatalf("slot 1 native_paired expected paired scene_group_id=ENV-NAT-A, got %q", res1.ShotsPlan[0].SceneGroupID)
+	}
+	matchedNativePoses := 0
+	for _, sp := range res1.ShotsPlan {
+		if strings.HasPrefix(sp.PoseUID, "pose:nat-a-") {
+			matchedNativePoses++
+		}
+	}
+	if matchedNativePoses < 3 {
+		t.Fatalf("slot 1 native_paired expected >=3 same-group poses from ENV-NAT-A, got %d (shots=%+v)", matchedNativePoses, res1.ShotsPlan)
+	}
+
+	// Slot 2: model_freeform（零空镜、零线稿，single 与 grid 均直出且保留人像锁脸）
+	res2Single := srv.orchestrateJdPostWithSkillOpts(context.Background(), *skuItem, *skuItem.Multiview, mvRaw, "data:image/png;base64,MV", 2, true, 0, "single", "multi_angle", true, true)
+	if res2Single.Skipped || res2Single.SlotStrategy != "model_freeform" || res2Single.PosePlanMode != "freeform_0ref" {
+		t.Fatalf("slot 2 single unexpected: skipped=%v strategy=%q posePlan=%q", res2Single.Skipped, res2Single.SlotStrategy, res2Single.PosePlanMode)
+	}
+	for _, sp := range res2Single.ShotsPlan {
+		if sp.UsePoseRef == nil || *sp.UsePoseRef || sp.PosePath != "" {
+			t.Fatalf("slot 2 single must disable pose ref, got %+v", sp)
+		}
+		if sp.UseEnvRef == nil || *sp.UseEnvRef || sp.EnvPath != "" {
+			t.Fatalf("slot 2 single must disable env ref, got %+v", sp)
+		}
+	}
+	if electStageAAnchorShotIndex(res2Single.ShotsPlan) < 0 {
+		t.Fatalf("slot 2 model_freeform should still elect a Stage-A anchor shot for face lock")
+	}
+	res2Grid := srv.orchestrateJdPostWithSkillOpts(context.Background(), *skuItem, *skuItem.Multiview, mvRaw, "data:image/png;base64,MV", 2, true, 0, "grid", "multi_angle", true, true)
+	if res2Grid.Skipped || res2Grid.SlotStrategy != "model_freeform" || res2Grid.RefsCount != 1 || res2Grid.Input.RouteMode != "wearable-1ref" {
+		t.Fatalf("slot 2 grid unexpected: skipped=%v strategy=%q refs=%d route=%q", res2Grid.Skipped, res2Grid.SlotStrategy, res2Grid.RefsCount, res2Grid.Input.RouteMode)
+	}
+
+	// Slot 3: cross_paired（若显式落库 Slot 1 的 ENV-NAT-A 历史，则切换异场景 + 跨帖动作）
+	_ = st.RecordJdVisualAssetUsageForContent(9101, skuItem.ID, skuItem.SkuID, 1, "ENV-NAT-A", []string{"env:ENV-NAT-A_V1"}, []string{"pose:nat-a-01", "pose:nat-a-02", "pose:nat-a-03", "pose:nat-a-04"}, 1700009001)
+	res3 := srv.orchestrateJdPostWithSkillOpts(context.Background(), *skuItem, *skuItem.Multiview, mvRaw, "data:image/png;base64,MV", 3, true, 0, "single", "multi_angle", true, true)
+	if res3.Skipped || res3.SlotStrategy != "cross_paired" || res3.ShotsPlan[0].SceneGroupID == "ENV-NAT-A" {
+		t.Fatalf("slot 3 cross_paired unexpected: skipped=%v strategy=%q gid=%q", res3.Skipped, res3.SlotStrategy, res3.ShotsPlan[0].SceneGroupID)
+	}
+	if res3.PoseCount == 0 {
+		t.Fatalf("slot 3 cross_paired expected active cross-post poses, got 0")
+	}
+
+	// Slot 4: hybrid_env_free_pose（有实景空镜、零动作线稿）
+	res4Grid := srv.orchestrateJdPostWithSkillOpts(context.Background(), *skuItem, *skuItem.Multiview, mvRaw, "data:image/png;base64,MV", 4, true, 0, "grid", "multi_angle", true, true)
+	if res4Grid.Skipped || res4Grid.SlotStrategy != "hybrid_env_free_pose" || res4Grid.PosePlanMode != "hybrid_env_0pose" {
+		t.Fatalf("slot 4 grid unexpected: skipped=%v strategy=%q posePlan=%q", res4Grid.Skipped, res4Grid.SlotStrategy, res4Grid.PosePlanMode)
+	}
+	if res4Grid.PoseCount != 0 || res4Grid.RefsCount != 5 || res4Grid.Input.RouteMode != "wearable-5ref" {
+		t.Fatalf("slot 4 hybrid grid expected 0 poses + 4 env + 1 mv = 5ref (wearable-5ref), got poses=%d refs=%d route=%q", res4Grid.PoseCount, res4Grid.RefsCount, res4Grid.Input.RouteMode)
+	}
+	for _, sp := range res4Grid.ShotsPlan {
+		if sp.UsePoseRef == nil || *sp.UsePoseRef || sp.PosePath != "" {
+			t.Fatalf("slot 4 hybrid must disable pose ref, got %+v", sp)
+		}
+		if sp.UseEnvRef == nil || !*sp.UseEnvRef || sp.EnvPath == "" {
+			t.Fatalf("slot 4 hybrid must keep env ref, got %+v", sp)
+		}
+	}
+
+	// Slot 5: faceless_detail_showcase（方案 A：全 4 镜去脸实测/细节微距/平铺陈列/POV，跳过 Stage-A 锁脸直接并发）
+	res5Single := srv.orchestrateJdPostWithSkillOpts(context.Background(), *skuItem, *skuItem.Multiview, mvRaw, "data:image/png;base64,MV", 5, true, 0, "single", "multi_angle", true, true)
+	if res5Single.Skipped || res5Single.SlotStrategy != "faceless_detail_showcase" || res5Single.PosePlanMode != "faceless_detail_0pose" {
+		t.Fatalf("slot 5 single unexpected: skipped=%v strategy=%q posePlan=%q", res5Single.Skipped, res5Single.SlotStrategy, res5Single.PosePlanMode)
+	}
+	if electStageAAnchorShotIndex(res5Single.ShotsPlan) != -1 {
+		t.Fatalf("slot 5 faceless_detail_showcase must skip Stage-A anchor election (expected -1)")
+	}
+	wantScales := map[string]bool{"HEADLESS_FIT": false, "MACRO_DETAIL": false, "FLATLAY_STILL": false, "HAND_DETAIL": false}
+	for _, sp := range res5Single.ShotsPlan {
+		if sp.IncludePersonaRef {
+			t.Fatalf("slot 5 shot %d must have IncludePersonaRef=false, got true", sp.ShotIndex)
+		}
+		if sp.UsePoseRef == nil || *sp.UsePoseRef || sp.PosePath != "" {
+			t.Fatalf("slot 5 shot %d must disable pose ref, got %+v", sp.ShotIndex, sp)
+		}
+		if _, ok := wantScales[sp.ShotScale]; ok {
+			wantScales[sp.ShotScale] = true
+		}
+	}
+	for sc, hit := range wantScales {
+		if !hit {
+			t.Fatalf("slot 5 missing expected faceless detail scale %q in shots=%+v", sc, res5Single.ShotsPlan)
+		}
+	}
+	res5Grid := srv.orchestrateJdPostWithSkillOpts(context.Background(), *skuItem, *skuItem.Multiview, mvRaw, "data:image/png;base64,MV", 5, true, 0, "grid", "multi_angle", true, true)
+	if res5Grid.Skipped || res5Grid.SlotStrategy != "faceless_detail_showcase" || !strings.Contains(res5Grid.Input.Prompt, "去脸实测与细节陈列") {
+		t.Fatalf("slot 5 grid expected faceless detail showcase prompt, got skipped=%v strategy=%q prompt=%q", res5Grid.Skipped, res5Grid.SlotStrategy, res5Grid.Input.Prompt)
 	}
 }

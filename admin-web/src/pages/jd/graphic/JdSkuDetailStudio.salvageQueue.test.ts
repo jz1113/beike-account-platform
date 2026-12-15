@@ -126,9 +126,9 @@ describe('人工回捞来源过滤与快速按钮目标解析', () => {
     bothItem.multiview = { status: 'failed', hasSide: false, hasBack: false };
     const list = [filterItem, mvFailedItem, bothItem];
 
-    expect(filterJdSalvageItemsBySource(list, 'all').map((it) => it.id)).toEqual(
-      [1, 2, 3],
-    );
+    expect(
+      filterJdSalvageItemsBySource(list, 'all').map((it) => it.id),
+    ).toEqual([1, 2, 3]);
     expect(
       filterJdSalvageItemsBySource(list, 'multiview_failed').map((it) => it.id),
     ).toEqual([2]);

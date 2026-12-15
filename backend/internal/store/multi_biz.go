@@ -1109,6 +1109,22 @@ func (s *Store) UpsertQuarkHighValueBatch(entries []HighValueBatchInput) (create
 }
 
 func (s *Store) AssignQuarkHighValueToOrg(ids []int64, orgID int64, supplierName, note, actorName string) error {
+	seen := make(map[int64]struct{}, len(ids))
+	cleanIDs := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleanIDs = append(cleanIDs, id)
+	}
+	if len(cleanIDs) == 0 {
+		return nil
+	}
+
 	now := time.Now().UnixMilli()
 	if orgID > 0 {
 		if orgID == 1 {
@@ -1122,27 +1138,88 @@ func (s *Store) AssignQuarkHighValueToOrg(ids []int64, orgID int64, supplierName
 			supplierName = orgObj.Name
 		}
 	}
+
+	assignedAt := now
+	action := "定向下发"
+	if orgID == 0 && supplierName == "" {
+		assignedAt = 0
+		action = "收回公海"
+	}
+
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for _, id := range ids {
-		var prevSupplier string
-		_ = tx.QueryRow(`SELECT assigned_supplier FROM quark_high_value WHERE id = ?`, id).Scan(&prevSupplier)
-		assignedAt := now
-		action := "定向下发"
-		if orgID == 0 && supplierName == "" {
-			assignedAt = 0
-			action = "收回公海"
+
+	const chunkSize = 500
+	const eventBatchSize = 100
+	for start := 0; start < len(cleanIDs); start += chunkSize {
+		end := start + chunkSize
+		if end > len(cleanIDs) {
+			end = len(cleanIDs)
 		}
-		if _, err := tx.Exec(`UPDATE quark_high_value SET assigned_org_id = ?, assigned_supplier = ?, assigned_at = ?, updated_at = ? WHERE id = ?`, orgID, supplierName, assignedAt, now, id); err != nil {
+		chunk := cleanIDs[start:end]
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		queryArgs := make([]any, 0, len(chunk))
+		for _, id := range chunk {
+			queryArgs = append(queryArgs, id)
+		}
+
+		prevByID := make(map[int64]string, len(chunk))
+		rows, err := tx.Query(`SELECT id, assigned_supplier FROM quark_high_value WHERE id IN (`+placeholders+`)`, queryArgs...)
+		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO quark_hv_events (account_id, actor_name, action, from_org, to_org, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			id, actorName, action, prevSupplier, supplierName, note, now,
-		); err != nil {
+		for rows.Next() {
+			var id int64
+			var prev string
+			if scanErr := rows.Scan(&id, &prev); scanErr != nil {
+				rows.Close()
+				return scanErr
+			}
+			prevByID[id] = prev
+		}
+		if rowErr := rows.Err(); rowErr != nil {
+			rows.Close()
+			return rowErr
+		}
+		rows.Close()
+
+		matchedIDs := make([]int64, 0, len(prevByID))
+		for _, id := range chunk {
+			if _, ok := prevByID[id]; ok {
+				matchedIDs = append(matchedIDs, id)
+			}
+		}
+		if len(matchedIDs) == 0 {
+			continue
+		}
+
+		updPlaceholders := strings.TrimSuffix(strings.Repeat("?,", len(matchedIDs)), ",")
+		updArgs := make([]any, 0, 4+len(matchedIDs))
+		updArgs = append(updArgs, orgID, supplierName, assignedAt, now)
+		for _, id := range matchedIDs {
+			updArgs = append(updArgs, id)
+		}
+		if _, err := tx.Exec(`UPDATE quark_high_value SET assigned_org_id = ?, assigned_supplier = ?, assigned_at = ?, updated_at = ? WHERE id IN (`+updPlaceholders+`)`, updArgs...); err != nil {
 			return err
+		}
+
+		for evStart := 0; evStart < len(matchedIDs); evStart += eventBatchSize {
+			evEnd := evStart + eventBatchSize
+			if evEnd > len(matchedIDs) {
+				evEnd = len(matchedIDs)
+			}
+			evSlice := matchedIDs[evStart:evEnd]
+			valTuples := strings.TrimSuffix(strings.Repeat("(?, ?, ?, ?, ?, ?, ?),", len(evSlice)), ",")
+			evArgs := make([]any, 0, len(evSlice)*7)
+			for _, id := range evSlice {
+				evArgs = append(evArgs, id, actorName, action, prevByID[id], supplierName, note, now)
+			}
+			if _, err := tx.Exec(`INSERT INTO quark_hv_events (account_id, actor_name, action, from_org, to_org, note, created_at) VALUES `+valTuples, evArgs...); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()

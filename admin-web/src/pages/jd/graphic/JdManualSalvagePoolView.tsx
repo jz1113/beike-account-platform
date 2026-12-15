@@ -9,7 +9,11 @@ import {
   SearchOutlined,
   ToolOutlined,
 } from '@ant-design/icons';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { history, useAccess, useSearchParams } from '@umijs/max';
 import {
   App,
@@ -32,8 +36,8 @@ import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FilterTabs } from '@/components/FilterTabs';
 import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
-import { toSafeHttpUrl } from '@/utils/safeUrl';
 import type { JdSkuPoolItem } from '@/services/manage/types';
+import { toSafeHttpUrl } from '@/utils/safeUrl';
 import { partitionCollectedImages } from './JdGraphicSplitView';
 import {
   buildJdThumbImageUrl,
@@ -41,7 +45,6 @@ import {
   JdThumb,
   preloadJdSkuImages,
 } from './JdSafeImage';
-import { buildCleanJdSpecRows } from './jdSkuSpecCleaner';
 import {
   filterJdSalvageItemsBySource,
   isJdImageFilterSalvage,
@@ -50,6 +53,7 @@ import {
   normalizeJdSalvageSourceFilter,
   resolveJdSalvageQuickTargets,
 } from './jdSalvageHelpers';
+import { buildCleanJdSpecRows } from './jdSkuSpecCleaner';
 
 const { Text } = Typography;
 const { RangePicker } = DatePicker;
@@ -362,7 +366,9 @@ export const JdManualSalvagePoolView: React.FC<
       }
       await Promise.all([
         refetch(),
-        queryClient.invalidateQueries({ queryKey: ['jd-graphic-salvage-skus'] }),
+        queryClient.invalidateQueries({
+          queryKey: ['jd-graphic-salvage-skus'],
+        }),
         queryClient.invalidateQueries({
           queryKey: ['jd-graphic-salvage-queue'],
         }),
@@ -866,7 +872,11 @@ export const JdManualSalvagePoolView: React.FC<
                 if (isJdMultiviewFailedSalvage(r)) {
                   const hasPreview = Boolean((r.multiview?.url || '').trim());
                   return (
-                    <Space size={8} wrap={false} style={{ whiteSpace: 'nowrap' }}>
+                    <Space
+                      size={8}
+                      wrap={false}
+                      style={{ whiteSpace: 'nowrap' }}
+                    >
                       <Tooltip
                         title={
                           hasPreview

@@ -219,10 +219,7 @@ export const JdSkuDetailStudio: React.FC = () => {
 
   const salvageItems = useMemo(
     () =>
-      filterJdSalvageItemsBySource(
-        salvageQueueData?.items || [],
-        scopeSource,
-      ),
+      filterJdSalvageItemsBySource(salvageQueueData?.items || [], scopeSource),
     [salvageQueueData?.items, scopeSource],
   );
   const parsedRawId = Number(rawId);

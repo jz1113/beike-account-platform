@@ -9,7 +9,11 @@ import {
   SearchOutlined,
   ToolOutlined,
 } from '@ant-design/icons';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { history, useAccess, useSearchParams } from '@umijs/max';
 import {
   App,
@@ -32,15 +36,14 @@ import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FilterTabs } from '@/components/FilterTabs';
 import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
-import { toSafeHttpUrl } from '@/utils/safeUrl';
 import type { JdSkuPoolItem } from '@/services/manage/types';
+import { toSafeHttpUrl } from '@/utils/safeUrl';
 import { partitionCollectedImages } from '../graphic/JdGraphicSplitView';
 import {
   buildJdThumbImageUrl,
   JD_IMAGE_FALLBACK_DATA_URI,
   JdThumb,
 } from '../graphic/JdSafeImage';
-import { buildCleanJdSpecRows } from '../graphic/jdSkuSpecCleaner';
 import {
   filterJdSalvageItemsBySource,
   isJdImageFilterSalvage,
@@ -49,6 +52,7 @@ import {
   normalizeJdSalvageSourceFilter,
   resolveJdSalvageQuickTargets,
 } from '../graphic/jdSalvageHelpers';
+import { buildCleanJdSpecRows } from '../graphic/jdSkuSpecCleaner';
 
 const { Text } = Typography;
 const { RangePicker } = DatePicker;
@@ -306,7 +310,9 @@ export const JdVideoSalvagePoolView: React.FC<JdVideoSalvagePoolViewProps> = ({
           `已将 ${res.enqueued} 个多视图失败视频商品排入后台重跑队列（gpt-image-2）`,
         );
       } else if (res.alreadyRunning > 0) {
-        message.info(`所选视频商品中有 ${res.alreadyRunning} 个已在后台生成多视图`);
+        message.info(
+          `所选视频商品中有 ${res.alreadyRunning} 个已在后台生成多视图`,
+        );
       } else {
         message.info('当前选定视频商品无需重跑多视图');
       }

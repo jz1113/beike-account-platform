@@ -409,7 +409,7 @@ func TestEnsureBuiltinCenterSkillsV2UpgradeAndDoubleUploadsFix(t *testing.T) {
 	}
 
 	upgraded, _ := st.GetCenterSkill(legacyID)
-	if upgraded.Version != "2.3.1" {
+	if upgraded.Version != "2.3.2" {
 		t.Fatalf("期望升级到 2.3.0，实际=%s", upgraded.Version)
 	}
 	if hasDoubleUploadsPath(upgraded.StorageDir) {
@@ -1315,13 +1315,11 @@ func TestJdSeedCopySiblingDedupAndSixSkillsEmbed(t *testing.T) {
 		t.Fatalf("ListCenterSkills failed: %v", err)
 	}
 	wantCodes := map[string]string{
-		SkillCodeJdSmartImageFilter:          "2.3.1",
-		SkillCodeJdProductMultiview:          "2.5.1",
+		SkillCodeJdSmartImageFilter:          "2.3.2",
+		SkillCodeJdProductMultiview:          "2.5.2",
 		SkillCodeJdSeedCopywriting:           "2.8.1",
-		SkillCodeJdGraphicPromptOrchestrator: "4.2.1",
+		SkillCodeJdGraphicPromptOrchestrator: "5.0.0",
 		SkillCodeJdVideoPromptOrchestrator:   "1.1.1",
-		SkillCodeJdSeedAssetDistiller:        "8.0.0",
-		SkillCodePhotographerComposition:     "2.2.1",
 	}
 	gotCodes := map[string]string{}
 	for _, sk := range skills {
@@ -1330,7 +1328,7 @@ func TestJdSeedCopySiblingDedupAndSixSkillsEmbed(t *testing.T) {
 		}
 	}
 	if len(gotCodes) != len(wantCodes) {
-		t.Fatalf("期望内置 7 大系统技能均已挂载，实际=%v", gotCodes)
+		t.Fatalf("期望内置 5 大现役核心系统技能均已挂载，实际=%v", gotCodes)
 	}
 	for code, wantVer := range wantCodes {
 		if gotCodes[code] != wantVer {
@@ -1739,7 +1737,7 @@ func TestJdMultiviewV24AuditFixes(t *testing.T) {
 		}
 
 		fm := parseSkillMarkdown(jdProductMultiviewSkillMarkdown)
-		if fm.Version != "2.5.1" || fm.Name != "商品多视图生成" || len(fm.PipPackages) != 1 || fm.PipPackages[0] != "pillow" {
+		if fm.Version != "2.5.2" || fm.Name != "商品多视图生成" || len(fm.PipPackages) != 1 || fm.PipPackages[0] != "pillow" {
 			t.Fatalf("wupin-duoshitu SKILL.md 元数据解析异常: %+v", fm)
 		}
 

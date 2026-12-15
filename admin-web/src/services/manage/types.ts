@@ -876,7 +876,8 @@ export type JdVisualAssetKind =
   | 'color_harmony'
   | 'persona_card'
   | 'camera_card'
-  | 'lighting_rule';
+  | 'lighting_rule'
+  | 'scene_recipe';
 
 export interface JdVisualAssetItem {
   id: number;
@@ -884,6 +885,8 @@ export interface JdVisualAssetItem {
   assetKind: JdVisualAssetKind | string;
   title?: string;
   slot: string;
+  catL1?: string;
+  catL2?: string;
   catL3: string;
   bodyZone?: string;
   body_zone?: string;
@@ -906,6 +909,11 @@ export interface JdVisualAssetItem {
   promptOnly?: boolean;
   prompt_only?: boolean;
   hasBackPose: boolean;
+  hasEmptyScene?: boolean;
+  emptyPanelUrls?: string[];
+  personaMode?: 'multiview_16x9' | 'prompt_only' | string;
+  baseOutfitCn?: string;
+  seasonTags?: string[];
   promptText: string;
   metaJson?: string;
   filePath?: string;
@@ -918,12 +926,30 @@ export interface JdVisualAssetItem {
   carrierType?: string;
   spaceEnv?: string;
   seasonTag?: string;
+  aestheticTier?: string;
+  sceneStyle?: string;
   assetStatus?: string;
   adjustNote?: string;
   passCount?: number;
   excellentCount?: number;
   rejectCount?: number;
   singleDeleteCount?: number;
+  categoryDomain?: string;
+  presenceMode?: 'with_person' | 'no_person' | string;
+  subjectMode?: string;
+  silhouetteFit?: string;
+  collarHoodRequired?: string;
+  sceneCategory?: string;
+  styleCluster?: string;
+  sensorPreset?: string;
+  toneKey?: string;
+  colorDna?: Record<string, unknown>;
+  aestheticScore?: number;
+  qaPassCount?: number;
+  qaWarnCount?: number;
+  qaFailCount?: number;
+  qaPassRate?: number;
+  effectiveWeight?: number;
   usageCount?: number;
   recent7dUsageCount?: number;
   groupUsageCount?: number;
@@ -953,12 +979,36 @@ export interface JdVisualAssetStats {
   cardCount: number;
   colorCount?: number;
   personaCount?: number;
+  personaMultiviewCount?: number;
+  personaGenderCounts?: Record<string, number>;
   cameraCount?: number;
   lightingCount?: number;
+  recipeCount?: number;
+  recipeActiveCount?: number;
+  recipeWithEmptySceneCount?: number;
+  recipeUsedCount?: number;
+  recipeUnusedCount?: number;
+  recipeRejectedCount?: number;
+  recipeDomains?: string[];
+  recipeSceneCategories?: string[];
+  recipeSeasonCounts?: Record<string, number>;
+  recipeStyleClusters?: string[];
+  recipeSensorPresets?: string[];
+  recipeSilhouetteFits?: string[];
+  recipeToneCounts?: Record<string, number>;
+  recipePresenceCounts?: Record<string, number>;
+  recipeAvgQaPassRate?: number;
   categories: string[];
   poseCategories?: string[];
   envCategories?: string[];
   colorCategories?: string[];
+  catL1Options?: string[];
+  catL2ByL1?: Record<string, string[]>;
+  poseCatL1Options?: string[];
+  poseCatL2ByL1?: Record<string, string[]>;
+  envCatL1Options?: string[];
+  envCatL2ByL1?: Record<string, string[]>;
+  aestheticTiers?: string[];
   sceneTypes?: string[];
   envLightingTags?: string[];
   ruleLightingTags?: string[];
@@ -1067,8 +1117,21 @@ export interface JdVisualAssetTagPatch {
   carrierType?: string;
   spaceEnv?: string;
   seasonTag?: string;
+  aestheticTier?: string;
+  sceneStyle?: string;
   assetStatus?: string;
   adjustNote?: string;
+  title?: string;
+  categoryDomain?: string;
+  ageGroup?: string;
+  subjectMode?: string;
+  gender?: string;
+  silhouetteFit?: string;
+  collarHoodRequired?: string;
+  sceneCategory?: string;
+  styleCluster?: string;
+  sensorPreset?: string;
+  promptText?: string;
 }
 
 export interface JdVisualAssetListResponse {
@@ -1477,6 +1540,25 @@ export interface JdPreviewPromptResponse {
   copywritingModel?: string;
   pose_count?: number;
   refs_count?: number;
+  recipe_uid?: string;
+  recipeUid?: string;
+  recipe_title?: string;
+  recipeTitle?: string;
+  style_cluster?: string;
+  styleCluster?: string;
+  tone_key?: string;
+  toneKey?: string;
+  sensor_preset?: string;
+  sensorPreset?: string;
+  color_dna?: Record<string, unknown>;
+  colorDna?: Record<string, unknown>;
+  failover_from_model?: string;
+  failoverFromModel?: string;
+  actual_image_model?: string;
+  qa_report?: Record<string, unknown>;
+  qaReport?: Record<string, unknown>;
+  cost_breakdown?: Record<string, unknown>;
+  costBreakdown?: Record<string, unknown>;
   snapshotUpdatedAt?: number;
   snapshot_updated_at?: number;
   createdAt?: number;
@@ -1795,6 +1877,19 @@ export interface ProjectAiMediaConfig {
   multiviewSiteId?: number;
   imageSiteId?: number;
   videoSiteId?: number;
+  graphicPipelineMode?:
+    | 'hybrid_scene_grid'
+    | 'hybrid_single'
+    | 'recipe_grid'
+    | 'legacy'
+    | string;
+  costRoutingMode?: 'primary_failover' | 'cheapest_ready' | 'fixed_model' | string;
+  candidateImageModels?: string[];
+  enableSensorSoften?: boolean;
+  enableClientQa?: boolean;
+  qaRetryLimit?: number;
+  enableSinglePanelRepair?: boolean;
+  maxPanelRepairsPerPost?: number;
 }
 
 export interface BizProjectRegistryItem {
@@ -2028,6 +2123,7 @@ export interface AiProviderSite {
   region: string;
   supportedModels: string[];
   modelMapping: Record<string, string>;
+  modelPrices?: Record<string, number>;
   allowAnyModel: boolean;
   priority: number;
   enabled: boolean;

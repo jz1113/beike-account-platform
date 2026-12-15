@@ -22,6 +22,9 @@ func main() {
 	cleanBackups := flag.Bool("clean-backups", false, "压缩保留最新 1 份 SQLite 备份为 .db.gz 并清理其余历史未压缩 .db 备份")
 	syncCloud := flag.Bool("sync-cloud", false, "若已配置并开启对象存储，将存量资产与多视图补传上云")
 	enforceQuota := flag.Bool("enforce-quota", true, "迁移后执行本地热缓存 3GB LRU 配额巡检")
+	importDir := flag.String("import-dir", "", "可选：先从指定本机资产库目录执行视觉资产导入（例如 /Volumes/H/种草图文资产库）")
+	sourceBatch := flag.String("source-batch", "", "导入批次名（留空默认取 import-dir 目录名）")
+	replaceAll := flag.Bool("replace-all", false, "配合 -import-dir 使用：清空旧视觉资产后原子全量替换导入")
 	flag.Parse()
 
 	cfg := store.RuntimeConfig(strings.TrimSpace(*dbPath), strings.TrimSpace(*databaseURL))
@@ -40,6 +43,15 @@ func main() {
 	defer st.Close()
 
 	srv := server.New(st, "slim-jd-storage-cli", "")
+	if trimmedImport := strings.TrimSpace(*importDir); trimmedImport != "" {
+		impRes, code, impErr := srv.ImportVisualAssetsFromDir(trimmedImport, strings.TrimSpace(*sourceBatch), *replaceAll)
+		if impErr != nil {
+			log.Fatalf("导入视觉资产失败 (code=%d): %v", code, impErr)
+		}
+		impOut, _ := json.MarshalIndent(impRes, "", "  ")
+		fmt.Println("=== IMPORT_RESULT ===")
+		fmt.Println(string(impOut))
+	}
 	result, err := srv.SlimAndSyncJdStorage(context.Background(), server.SlimAndSyncJdStorageOptions{
 		DryRun:       *dryRun,
 		CleanBackups: *cleanBackups,

@@ -115,6 +115,7 @@ type SiteFormValues = {
   enabled: boolean;
   supportedModelsText?: string;
   modelMappingJson?: string;
+  modelPricesJson?: string;
   remark?: string;
 };
 
@@ -1372,6 +1373,11 @@ function SiteEditorModal({
                 Object.keys(editingSite.modelMapping).length > 0
                   ? JSON.stringify(editingSite.modelMapping, null, 2)
                   : '',
+              modelPricesJson:
+                editingSite.modelPrices &&
+                Object.keys(editingSite.modelPrices).length > 0
+                  ? JSON.stringify(editingSite.modelPrices, null, 2)
+                  : '',
               remark: editingSite.remark,
             }
           : presetDraft
@@ -1400,7 +1406,11 @@ function SiteEditorModal({
         if (values.modelMappingJson?.trim()) {
           try {
             const parsed: unknown = JSON.parse(values.modelMappingJson.trim());
-            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            if (
+              !parsed ||
+              typeof parsed !== 'object' ||
+              Array.isArray(parsed)
+            ) {
               message.error(
                 '模型别名映射必须是 JSON 对象（如 {"别名": "目标模型"}）',
               );
@@ -1417,6 +1427,35 @@ function SiteEditorModal({
             parsedMapping = normalized;
           } catch {
             message.error('模型别名映射 JSON 格式无效');
+            return false;
+          }
+        }
+        let parsedPrices: Record<string, number> = {};
+        if (values.modelPricesJson?.trim()) {
+          try {
+            const parsed: unknown = JSON.parse(values.modelPricesJson.trim());
+            if (
+              !parsed ||
+              typeof parsed !== 'object' ||
+              Array.isArray(parsed)
+            ) {
+              message.error(
+                '模型单价配置必须是 JSON 对象（如 {"seedream-v5.5": 0.22, "gpt-image-2": 0.38}）',
+              );
+              return false;
+            }
+            const normalized: Record<string, number> = {};
+            for (const [k, v] of Object.entries(parsed)) {
+              const num = Number(v);
+              if (!k.trim() || !Number.isFinite(num) || num <= 0) {
+                message.error('模型单价必须为大于 0 的数字（单位：元/次）');
+                return false;
+              }
+              normalized[k.trim()] = num;
+            }
+            parsedPrices = normalized;
+          } catch {
+            message.error('模型单价配置 JSON 格式无效');
             return false;
           }
         }
@@ -1444,6 +1483,7 @@ function SiteEditorModal({
           enabled: values.clearApiKey && !isSelfHostH3 ? false : values.enabled,
           supportedModels,
           modelMapping: parsedMapping,
+          modelPrices: parsedPrices,
           source: editingSite?.source || 'manual',
           remark: values.remark || '',
         });
@@ -1578,6 +1618,11 @@ function SiteEditorModal({
         name="modelMappingJson"
         label="模型别名映射 JSON（可选）"
         placeholder='例如：{"wan3": "wan3.0-video", "seedance-2.5": "doubao-seedance-2.5"}'
+      />
+      <ProFormText
+        name="modelPricesJson"
+        label="模型真实单价配置 JSON（元/次，按单价智能路由优先读取）"
+        placeholder='例如：{"seedream-v5.5": 0.22, "gpt-image-2": 0.38, "gemini-nano-banana-3-4k": 0.42}'
       />
       <ProFormText
         name="remark"

@@ -29,10 +29,7 @@ import {
 import React from 'react';
 import type { JdContentItem, JdSkuPoolItem } from '@/services/manage/types';
 import { toSafeHttpUrl } from '@/utils/safeUrl';
-import {
-  JdGridPreviewImage,
-  JdImagePreviewGroup,
-} from './JdSafeImage';
+import { JdGridPreviewImage, JdImagePreviewGroup } from './JdSafeImage';
 import { JdSkuVisualRecipeCard } from './JdSkuVisualRecipeCard';
 import type { JdPartitionedImages } from './jdGraphicSplitHelpers';
 import type { CleanJdSpecItem } from './jdSkuSpecCleaner';

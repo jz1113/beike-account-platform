@@ -43,7 +43,6 @@ import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FilterTabs } from '@/components/FilterTabs';
 import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
-import { toSafeHttpUrl } from '@/utils/safeUrl';
 import type {
   JdContentItem,
   JdCycleNodeSummary,
@@ -53,6 +52,7 @@ import type {
   JdVideoJobItem,
   JdVideoVoicePersona,
 } from '@/services/manage/types';
+import { toSafeHttpUrl } from '@/utils/safeUrl';
 import { partitionCollectedImages } from '../graphic/JdGraphicSplitView';
 import {
   buildJdThumbImageUrl,

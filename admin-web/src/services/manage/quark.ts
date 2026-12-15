@@ -374,6 +374,19 @@ export const quarkApi = {
         `/api/quark/accounts/${accountId}/customer-rating/history`,
       ),
     ),
+  updateQuarkAccountOrg: (
+    accountId: number,
+    payload: { orgId: number; groupId?: number },
+  ) =>
+    unwrap(
+      request<ApiRes<{ id: number; orgId: number; orgName: string }>>(
+        `/api/quark/accounts/${accountId}/org`,
+        {
+          method: 'PUT',
+          data: payload,
+        },
+      ),
+    ),
 
   // 2.4 夸克授权、官方授权库与高价值账号池
   getQuarkSummary: (

@@ -956,7 +956,9 @@ describe('jdVisualRecipeHelpers', () => {
         { shot_index: 4, shot_scale: 'MACRO_DETAIL', shot_label: '细节微距' },
       ],
       selected_assets: {
-        pose_urls: ['/api/jd/graphic/visual-assets/files/pose_single/only1.png'],
+        pose_urls: [
+          '/api/jd/graphic/visual-assets/files/pose_single/only1.png',
+        ],
         poses: [
           {
             assetUid: 'pose:ONLY_ONE',
