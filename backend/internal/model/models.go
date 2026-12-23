@@ -956,6 +956,90 @@ type QuarkHighValueEvent struct {
 	CreatedAt int64  `json:"createdAt"`
 }
 
+type QuarkHighValueLinkMatch struct {
+	Input         string `json:"input"`
+	Matched       bool   `json:"matched"`
+	NormalizedURL string `json:"normalizedUrl,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+}
+
+type QuarkHighValueNoteOption struct {
+	Note  string `json:"note"`
+	Count int    `json:"count"`
+}
+
+// QuarkPublicPoolItem 公共账号池账号记录，字段顺序对应公共账号池 16 列导入模板。
+type QuarkPublicPoolItem struct {
+	ID                  int64  `json:"id"`
+	SerialNo            string `json:"serialNo"`
+	Platform            string `json:"platform"`
+	InvalidData         string `json:"invalidData"`
+	Nickname            string `json:"nickname"`
+	Homepage            string `json:"homepage"`
+	URLKey              string `json:"urlKey"`
+	CrossPlatformDup    string `json:"crossPlatformDup"`
+	ExternalID          string `json:"externalId"`
+	AccountLevel        string `json:"accountLevel"`
+	FollowersTotal      string `json:"followersTotal"`
+	WorksTotal          string `json:"worksTotal"`
+	AuditStatus         string `json:"auditStatus"`
+	DuplicateStatus     string `json:"duplicateStatus"`
+	SubmitTime          string `json:"submitTime"`
+	UploadStatus        string `json:"uploadStatus"`
+	MachineRejectReason string `json:"machineRejectReason"`
+	Note                string `json:"note"`
+	DistributionStatus  string `json:"distributionStatus"` // AVAILABLE | ALLOCATED | OFFLINE
+	AssignedOrgID       int64  `json:"assignedOrgId,omitempty"`
+	AssignedSupplier    string `json:"assignedSupplier,omitempty"`
+	AssignedAt          int64  `json:"assignedAt,omitempty"`
+	LastReviewNote      string `json:"lastReviewNote,omitempty"`
+	OffshelfNote        string `json:"offshelfNote,omitempty"`
+	OffshelfAt          int64  `json:"offshelfAt,omitempty"`
+	SourceBatchID       int64  `json:"sourceBatchId,omitempty"`
+	UpdatedAt           int64  `json:"updatedAt"`
+	AssignedToMe        bool   `json:"assignedToMe,omitempty"`
+	MyRequestID         int64  `json:"myRequestId,omitempty"`
+	MyRequestStatus     string `json:"myRequestStatus,omitempty"`
+	MyRequestReviewNote string `json:"myRequestReviewNote,omitempty"`
+	PendingRequestCount int    `json:"pendingRequestCount,omitempty"`
+}
+
+type QuarkPublicPoolRequest struct {
+	ID               int64  `json:"id"`
+	ItemID           int64  `json:"itemId"`
+	ApplicantOrgID   int64  `json:"applicantOrgId"`
+	ApplicantOrgName string `json:"applicantOrgName"`
+	ApplicantUserID  int64  `json:"applicantUserId"`
+	ApplicantUser    string `json:"applicantUserName"`
+	RequestNote      string `json:"requestNote"`
+	Status           string `json:"status"`
+	ReviewNote       string `json:"reviewNote"`
+	ReviewerID       int64  `json:"reviewerId,omitempty"`
+	ReviewerName     string `json:"reviewerName,omitempty"`
+	ReviewedAt       int64  `json:"reviewedAt,omitempty"`
+	CreatedAt        int64  `json:"createdAt"`
+	UpdatedAt        int64  `json:"updatedAt"`
+	Platform         string `json:"platform"`
+	Nickname         string `json:"nickname"`
+	ExternalID       string `json:"externalId"`
+	Homepage         string `json:"homepage"`
+	AccountLevel     string `json:"accountLevel"`
+	Note             string `json:"note"`
+}
+
+type QuarkPublicPoolStats struct {
+	Available       int `json:"available"`
+	Allocated       int `json:"allocated"`
+	Offline         int `json:"offline"`
+	PendingRequests int `json:"pendingRequests"`
+}
+
+type QuarkPublicPoolListResult struct {
+	Items []QuarkPublicPoolItem `json:"items"`
+	Total int                   `json:"total"`
+	Stats QuarkPublicPoolStats  `json:"stats"`
+}
+
 // ==================== 2B. 京东-图文业务 & 京东-视频业务（真实图片/视频文件存储与质检流转） ====================
 
 type JdMediaFile struct {

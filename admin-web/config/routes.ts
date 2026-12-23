@@ -68,6 +68,12 @@ export default [
         path: '/quark/highvalue',
         component: './quark/highvalue',
       },
+      {
+        name: '公共账号池',
+        icon: 'inbox',
+        path: '/quark/public-pool',
+        component: './quark/public-pool',
+      },
     ],
   },
   {

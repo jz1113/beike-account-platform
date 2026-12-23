@@ -457,6 +457,76 @@ CREATE TABLE IF NOT EXISTS quark_batches (
 	created_at BIGINT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS quark_public_pool (
+	id BIGSERIAL PRIMARY KEY,
+	serial_no TEXT NOT NULL DEFAULT '',
+	platform TEXT NOT NULL,
+	invalid_data TEXT NOT NULL DEFAULT '',
+	nickname TEXT NOT NULL DEFAULT '',
+	homepage TEXT NOT NULL DEFAULT '',
+	url_key TEXT NOT NULL DEFAULT '',
+	cross_platform_dup TEXT NOT NULL DEFAULT '',
+	external_id TEXT NOT NULL DEFAULT '',
+	account_level TEXT NOT NULL DEFAULT '',
+	followers_total TEXT NOT NULL DEFAULT '',
+	works_total TEXT NOT NULL DEFAULT '',
+	audit_status TEXT NOT NULL DEFAULT '',
+	duplicate_status TEXT NOT NULL DEFAULT '',
+	submit_time TEXT NOT NULL DEFAULT '',
+	upload_status TEXT NOT NULL DEFAULT '',
+	machine_reject_reason TEXT NOT NULL DEFAULT '',
+	note TEXT NOT NULL DEFAULT '',
+	raw_json TEXT NOT NULL DEFAULT '{}',
+	distribution_status TEXT NOT NULL DEFAULT 'AVAILABLE',
+	assigned_org_id BIGINT NOT NULL DEFAULT 0,
+	assigned_supplier TEXT NOT NULL DEFAULT '',
+	assigned_at BIGINT NOT NULL DEFAULT 0,
+	last_review_note TEXT NOT NULL DEFAULT '',
+	offshelf_note TEXT NOT NULL DEFAULT '',
+	offshelf_by TEXT NOT NULL DEFAULT '',
+	offshelf_at BIGINT NOT NULL DEFAULT 0,
+	source_batch_id BIGINT NOT NULL DEFAULT 0,
+	source_filename TEXT NOT NULL DEFAULT '',
+	created_by TEXT NOT NULL DEFAULT '',
+	created_at BIGINT NOT NULL,
+	updated_at BIGINT NOT NULL,
+	UNIQUE(platform, url_key)
+);
+CREATE INDEX IF NOT EXISTS idx_qpp_status ON quark_public_pool(distribution_status, id DESC);
+CREATE INDEX IF NOT EXISTS idx_qpp_org ON quark_public_pool(assigned_org_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_qpp_ext ON quark_public_pool(platform, external_id);
+
+CREATE TABLE IF NOT EXISTS quark_public_pool_requests (
+	id BIGSERIAL PRIMARY KEY,
+	item_id BIGINT NOT NULL,
+	applicant_org_id BIGINT NOT NULL,
+	applicant_org_name TEXT NOT NULL DEFAULT '',
+	applicant_user_id BIGINT NOT NULL DEFAULT 0,
+	applicant_user_name TEXT NOT NULL DEFAULT '',
+	request_note TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'PENDING',
+	review_note TEXT NOT NULL DEFAULT '',
+	reviewer_id BIGINT NOT NULL DEFAULT 0,
+	reviewer_name TEXT NOT NULL DEFAULT '',
+	reviewed_at BIGINT NOT NULL DEFAULT 0,
+	created_at BIGINT NOT NULL,
+	updated_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_qppr_status ON quark_public_pool_requests(status, id DESC);
+CREATE INDEX IF NOT EXISTS idx_qppr_org ON quark_public_pool_requests(applicant_org_id, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_qppr_pending_unique ON quark_public_pool_requests(item_id, applicant_org_id) WHERE status = 'PENDING';
+
+CREATE TABLE IF NOT EXISTS quark_public_pool_events (
+	id BIGSERIAL PRIMARY KEY,
+	item_id BIGINT NOT NULL,
+	actor_id BIGINT NOT NULL DEFAULT 0,
+	actor_name TEXT NOT NULL DEFAULT '',
+	action TEXT NOT NULL,
+	detail TEXT NOT NULL DEFAULT '',
+	created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_qppe_item ON quark_public_pool_events(item_id, id DESC);
+
 CREATE TABLE IF NOT EXISTS center_skills (
 	id BIGSERIAL PRIMARY KEY,
 	skill_code TEXT NOT NULL UNIQUE,
@@ -1119,7 +1189,8 @@ func (s *Store) syncPostgresSerials() {
 		"quark_source_rows", "quark_accounts", "quark_account_reviews", "quark_exports",
 		"quark_distribution_batches", "quark_customer_edits", "quark_authorizations",
 		"quark_auth_library", "quark_auth_events", "quark_high_value", "quark_hv_events",
-		"quark_batches", "center_skills", "center_materials", "tech_api_keys",
+		"quark_batches", "quark_public_pool", "quark_public_pool_requests", "quark_public_pool_events",
+		"center_skills", "center_materials", "tech_api_keys",
 		"jd_contents", "jd_sku_pool", "jd_video_jobs", "jd_audit_feedback", "biz_operation_logs", "biz_databank_batches", "biz_databank_items",
 		"ai_provider_sites", "ai_model_catalog", "daily_report_sends", "biz_work_orders", "jd_visual_assets", "jd_visual_asset_usage_events", "cloud_gpu_logs", "quota_approval_requests",
 	}

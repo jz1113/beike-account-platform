@@ -794,6 +794,11 @@ func (s *Server) handleDedupCheckXlsx(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, code, errMsg)
 		return
 	}
+	dedupScopes, scopeErr := store.ParseQuarkDedupScopes(r.FormValue("scopes"))
+	if scopeErr != nil {
+		writeErr(w, http.StatusBadRequest, scopeErr.Error())
+		return
+	}
 
 	type rawSheet struct {
 		name string
@@ -937,7 +942,7 @@ func (s *Server) handleDedupCheckXlsx(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 
-		dbResults := s.store.LookupDedupHitsBatch(queries)
+		dbResults := s.store.LookupDedupHitsBatchScoped(queries, dedupScopes)
 		seenInFile := map[string]int{}
 		writes := make([]quarkDedupCellWrite, 0, len(parsedRows))
 

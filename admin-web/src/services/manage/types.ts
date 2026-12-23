@@ -580,7 +580,12 @@ export interface QuarkBatchException {
 export interface QuarkBatchItem {
   id: number;
   orgId: number;
-  kind: 'SUPPLIER' | 'CUSTOMER' | 'HIGH_VALUE';
+  kind:
+    | 'SUPPLIER'
+    | 'CUSTOMER'
+    | 'HIGH_VALUE'
+    | 'PUBLIC_POOL'
+    | 'HISTORY';
   filename: string;
   supplierName: string;
   operatorName: string;
@@ -637,6 +642,98 @@ export interface QuarkHighValueEvent {
   toOrg: string;
   note: string;
   createdAt: number;
+}
+
+export interface QuarkHighValueLinkMatch {
+  input: string;
+  matched: boolean;
+  normalizedUrl?: string;
+  reason?: string;
+}
+
+export interface QuarkHighValueNoteOption {
+  note: string;
+  count: number;
+}
+
+export interface QuarkPublicPoolItem {
+  id: number;
+  serialNo: string;
+  platform: string;
+  invalidData: string;
+  nickname: string;
+  homepage: string;
+  urlKey: string;
+  crossPlatformDup: string;
+  externalId: string;
+  accountLevel: string;
+  followersTotal: string;
+  worksTotal: string;
+  auditStatus: string;
+  duplicateStatus: string;
+  submitTime: string;
+  uploadStatus: string;
+  machineRejectReason: string;
+  note: string;
+  distributionStatus: 'AVAILABLE' | 'ALLOCATED' | 'OFFLINE' | string;
+  assignedOrgId?: number;
+  assignedSupplier?: string;
+  assignedAt?: number;
+  lastReviewNote?: string;
+  offshelfNote?: string;
+  offshelfAt?: number;
+  sourceBatchId?: number;
+  updatedAt: number;
+  assignedToMe?: boolean;
+  myRequestId?: number;
+  myRequestStatus?: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED' | string;
+  myRequestReviewNote?: string;
+  pendingRequestCount?: number;
+}
+
+export interface QuarkPublicPoolRequest {
+  id: number;
+  itemId: number;
+  applicantOrgId: number;
+  applicantOrgName: string;
+  applicantUserId: number;
+  applicantUserName: string;
+  requestNote: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED' | string;
+  reviewNote: string;
+  reviewerId?: number;
+  reviewerName?: string;
+  reviewedAt?: number;
+  createdAt: number;
+  updatedAt: number;
+  platform: string;
+  nickname: string;
+  externalId: string;
+  homepage: string;
+  accountLevel: string;
+  note: string;
+}
+
+export interface QuarkPublicPoolStats {
+  available: number;
+  allocated: number;
+  offline: number;
+  pendingRequests: number;
+}
+
+export interface QuarkPublicPoolListResult {
+  items: QuarkPublicPoolItem[];
+  total: number;
+  stats: QuarkPublicPoolStats;
+}
+
+export interface QuarkPublicPoolImportResult {
+  batchId: number;
+  total: number;
+  created: number;
+  updated: number;
+  rejected: number;
+  exceptions: QuarkBatchException[];
 }
 
 // ==================== 京东-图文业务 & 京东-视频业务 ====================

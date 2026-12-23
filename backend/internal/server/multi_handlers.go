@@ -944,17 +944,157 @@ func (s *Server) handleListQuarkHV(w http.ResponseWriter, r *http.Request) {
 	if !global {
 		orgScope = actorOrgID
 	}
-	list, err := s.store.ListQuarkHighValueScoped(orgScope)
+	q := r.URL.Query()
+	hasFilter := q.Get("platform") != "" || q.Get("status") != "" || q.Get("level") != "" ||
+		q.Get("keyword") != "" || q.Get("note") != "" || q.Get("noteEmpty") == "1" || q.Get("links") != ""
+	if !hasFilter {
+		list, err := s.store.ListQuarkHighValueScoped(orgScope)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "查询高价值账号池失败")
+			return
+		}
+		// 备注对供应商可见，不再清空。
+		writeOK(w, list)
+		return
+	}
+	filter := store.QuarkHighValueFilter{
+		OrgID:    orgScope,
+		Platform: q.Get("platform"),
+		Status:   strings.TrimSpace(q.Get("status")),
+		Level:    strings.TrimSpace(q.Get("level")),
+		Note:     strings.TrimSpace(q.Get("note")),
+	}
+	if q.Get("noteEmpty") == "1" {
+		filter.NoteEmpty = true
+	}
+	if keyword := q.Get("keyword"); keyword != "" {
+		filter.Keywords = splitHighValueSearchTerms(keyword)
+	}
+	if links := q.Get("links"); links != "" {
+		filter.Links = splitHighValueSearchTerms(links)
+	}
+	list, _, err := s.store.ListQuarkHighValueByFilter(filter)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "查询高价值账号池失败")
 		return
 	}
+	writeOK(w, list)
+}
+
+func splitHighValueSearchTerms(raw string) []string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == '\n' || r == '\r' || r == ',' || r == '，' || r == ';' || r == '；'
+	})
+	out := make([]string, 0, len(parts))
+	seen := map[string]bool{}
+	for _, p := range parts {
+		v := strings.TrimSpace(p)
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	return out
+}
+
+type quarkHighValueQueryRequest struct {
+	OrgID     int64    `json:"orgId"`
+	Platform  string   `json:"platform"`
+	Status    string   `json:"status"`
+	Level     string   `json:"level"`
+	Keyword   string   `json:"keyword"`
+	Keywords  []string `json:"keywords"`
+	Links     []string `json:"links"`
+	Note      string   `json:"note"`
+	NoteEmpty bool     `json:"noteEmpty"`
+}
+
+func (s *Server) buildQuarkHighValueFilter(req quarkHighValueQueryRequest, actorOrgID int64, global bool) store.QuarkHighValueFilter {
+	orgScope := int64(0)
 	if !global {
-		for i := range list {
-			list[i].Note = ""
+		orgScope = actorOrgID
+	} else if req.OrgID > 0 {
+		orgScope = req.OrgID
+	}
+	filter := store.QuarkHighValueFilter{
+		OrgID:     orgScope,
+		Platform:  req.Platform,
+		Status:    strings.TrimSpace(req.Status),
+		Level:     strings.TrimSpace(req.Level),
+		Note:      strings.TrimSpace(req.Note),
+		NoteEmpty: req.NoteEmpty,
+	}
+	if keyword := strings.TrimSpace(req.Keyword); keyword != "" {
+		filter.Keywords = append(filter.Keywords, splitHighValueSearchTerms(keyword)...)
+	}
+	for _, kw := range req.Keywords {
+		if v := strings.TrimSpace(kw); v != "" {
+			filter.Keywords = append(filter.Keywords, v)
 		}
 	}
-	writeOK(w, list)
+	for _, link := range req.Links {
+		if v := strings.TrimSpace(link); v != "" {
+			filter.Links = append(filter.Links, v)
+		}
+	}
+	return filter
+}
+
+func (s *Server) handleQueryQuarkHV(w http.ResponseWriter, r *http.Request) {
+	_, actorOrgID, _, _, global := s.currentActor(r)
+	var req quarkHighValueQueryRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "参数解析失败")
+		return
+	}
+	if len(req.Links) > 200 {
+		writeErr(w, http.StatusBadRequest, "单次最多批量查询 200 条链接，请分批查询")
+		return
+	}
+	filter := s.buildQuarkHighValueFilter(req, actorOrgID, global)
+	list, linkMatches, err := s.store.ListQuarkHighValueByFilter(filter)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "查询高价值账号池失败")
+		return
+	}
+	writeOK(w, map[string]any{
+		"items":       list,
+		"total":       len(list),
+		"linkMatches": linkMatches,
+	})
+}
+
+func (s *Server) handleListQuarkHVNotes(w http.ResponseWriter, r *http.Request) {
+	_, actorOrgID, _, _, global := s.currentActor(r)
+	orgScope := int64(0)
+	if !global {
+		orgScope = actorOrgID
+	}
+	options, err := s.store.ListQuarkHighValueNoteOptions(orgScope)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "查询备注选项失败")
+		return
+	}
+	writeOK(w, options)
+}
+
+func (s *Server) handleBatchQuarkHVNotes(w http.ResponseWriter, r *http.Request) {
+	_, _, _, actorName, _ := s.currentActor(r)
+	var req struct {
+		IDs  []int64 `json:"ids"`
+		Note string  `json:"note"`
+	}
+	if err := decodeJSON(r, &req); err != nil || len(req.IDs) == 0 {
+		writeErr(w, http.StatusBadRequest, "请选择需要修改备注的高价值账号")
+		return
+	}
+	updated, err := s.store.BatchUpdateQuarkHighValueNote(req.IDs, req.Note, actorName)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeOK(w, map[string]int{"updated": updated})
 }
 
 func (s *Server) handleHighValueTemplate(w http.ResponseWriter, _ *http.Request) {
@@ -1183,29 +1323,58 @@ func (s *Server) handleAssignQuarkHV(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "请选择需要操作的账号")
 		return
 	}
-	if err := s.store.AssignQuarkHighValueToOrg(req.IDs, req.OrgID, strings.TrimSpace(req.SupplierName), strings.TrimSpace(req.Note), actorName); err != nil {
-		writeErr(w, http.StatusInternalServerError, "下发/收回操作失败")
+	// 目标机构名称由服务端按 orgId 查询，不采信前端传入的 supplierName。
+	if err := s.store.AssignQuarkHighValueToOrg(req.IDs, req.OrgID, "", strings.TrimSpace(req.Note), actorName); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeOK(w, nil)
 }
 
 func (s *Server) handleExportQuarkHVXlsx(w http.ResponseWriter, r *http.Request) {
-	_, actorOrgID, _, _, global := s.currentActor(r)
-	q := r.URL.Query()
-	orgScope := int64(0)
-	if !global {
-		orgScope = actorOrgID
-	} else if qOrg, _ := strconv.ParseInt(q.Get("orgId"), 10, 64); qOrg > 0 {
-		orgScope = qOrg
+	s.exportQuarkHVXlsx(w, r, nil)
+}
+
+func (s *Server) handleExportQuarkHVXlsxPost(w http.ResponseWriter, r *http.Request) {
+	var req quarkHighValueQueryRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "参数解析失败")
+		return
 	}
-	list, err := s.store.ListQuarkHighValueFilteredWithLevel(
-		orgScope,
-		q.Get("platform"),
-		strings.TrimSpace(q.Get("status")),
-		strings.TrimSpace(q.Get("level")),
-		strings.TrimSpace(q.Get("keyword")),
-	)
+	s.exportQuarkHVXlsx(w, r, &req)
+}
+
+func (s *Server) exportQuarkHVXlsx(w http.ResponseWriter, r *http.Request, postReq *quarkHighValueQueryRequest) {
+	_, actorOrgID, _, _, global := s.currentActor(r)
+	var filter store.QuarkHighValueFilter
+	if postReq != nil {
+		filter = s.buildQuarkHighValueFilter(*postReq, actorOrgID, global)
+	} else {
+		q := r.URL.Query()
+		orgScope := int64(0)
+		if !global {
+			orgScope = actorOrgID
+		} else if qOrg, _ := strconv.ParseInt(q.Get("orgId"), 10, 64); qOrg > 0 {
+			orgScope = qOrg
+		}
+		filter = store.QuarkHighValueFilter{
+			OrgID:    orgScope,
+			Platform: q.Get("platform"),
+			Status:   strings.TrimSpace(q.Get("status")),
+			Level:    strings.TrimSpace(q.Get("level")),
+			Note:     strings.TrimSpace(q.Get("note")),
+		}
+		if q.Get("noteEmpty") == "1" {
+			filter.NoteEmpty = true
+		}
+		if keyword := q.Get("keyword"); keyword != "" {
+			filter.Keywords = splitHighValueSearchTerms(keyword)
+		}
+		if links := q.Get("links"); links != "" {
+			filter.Links = splitHighValueSearchTerms(links)
+		}
+	}
+	list, _, err := s.store.ListQuarkHighValueByFilter(filter)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "导出失败")
 		return
@@ -1214,12 +1383,8 @@ func (s *Server) handleExportQuarkHVXlsx(w http.ResponseWriter, r *http.Request)
 	defer wb.Close()
 	sh := "高价值账号池"
 	_ = wb.SetSheetName("Sheet1", sh)
-	headers := []string{"ID", "平台", "达人昵称", "等级", "规范主页链接", "外站ID", "定向分配供应商"}
-	widths := []float64{10, 12, 24, 12, 46, 28, 18}
-	if global {
-		headers = append(headers, "备注")
-		widths = append(widths, 24)
-	}
+	headers := []string{"ID", "平台", "达人昵称", "等级", "规范主页链接", "外站ID", "定向分配供应商", "备注"}
+	widths := []float64{10, 12, 24, 12, 46, 28, 18, 24}
 	headerStyle, _ := wb.NewStyle(&excelize.Style{
 		Font: &excelize.Font{Bold: true, Color: "1F2937"},
 		Fill: excelize.Fill{Type: "pattern", Color: []string{"E5EEF8"}, Pattern: 1},
@@ -1235,10 +1400,7 @@ func (s *Server) handleExportQuarkHVXlsx(w http.ResponseWriter, r *http.Request)
 	_ = wb.SetPanes(sh, &excelize.Panes{Freeze: true, Split: false, XSplit: 0, YSplit: 1, TopLeftCell: "A2", ActivePane: "bottomLeft"})
 	for idx, it := range list {
 		rn := strconv.Itoa(idx + 2)
-		vals := []string{strconv.FormatInt(it.ID, 10), it.Platform, it.Nickname, it.AccountLevel, it.Homepage, it.ExternalID, it.AssignedSupplier}
-		if global {
-			vals = append(vals, it.Note)
-		}
+		vals := []string{strconv.FormatInt(it.ID, 10), it.Platform, it.Nickname, it.AccountLevel, it.Homepage, it.ExternalID, it.AssignedSupplier, it.Note}
 		for i, v := range vals {
 			col, _ := excelize.ColumnNumberToName(i + 1)
 			_ = wb.SetCellStr(sh, col+rn, v)

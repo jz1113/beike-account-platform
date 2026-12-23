@@ -36,6 +36,11 @@ import {
 import dayjs, { type Dayjs } from 'dayjs';
 import React, { useEffect, useState } from 'react';
 import { PlatformLogo } from '@/components';
+import QuarkDedupScopeSelect, {
+  DEFAULT_QUARK_DEDUP_SCOPES,
+  formatQuarkDedupScopeLabel,
+  type QuarkDedupScope,
+} from '@/components/QuarkDedupScopeSelect';
 import { FilterTabs } from '@/components/FilterTabs';
 import { quarkApi } from '@/services/manage/quark';
 import {
@@ -116,6 +121,10 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
   // ---------- 3. 批量查重（不入库）状态 ----------
   const [dedupFile, setDedupFile] = useState<File | null>(null);
   const [dedupBusy, setDedupBusy] = useState(false);
+  const [dedupScopes, setDedupScopes] = useState<QuarkDedupScope[]>([
+    ...DEFAULT_QUARK_DEDUP_SCOPES,
+  ]);
+  const dedupScopeLabel = formatQuarkDedupScopeLabel(dedupScopes);
 
   type EditableTemplateColumn = ImportTemplateColumn & { _uid: string };
 
@@ -464,7 +473,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
           title="只读批量查重工具"
           extra={
             <Text type="secondary" style={{ fontSize: 12 }}>
-              全库比对 · 不入库
+              {dedupScopeLabel} · 不入库
             </Text>
           }
         >
@@ -472,7 +481,11 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
             <Alert
               type="info"
               showIcon
-              title="支持 .xlsx / .csv（含「主页链接 / 主页url」或「账号ID」列），将自动比对在途/已交付提报库、历史查重底库、夸克授权库与官方客户授权库，并在原表右侧追加「查重结果、查重说明、命中机构（供应商）、命中提报人」立即下载，全程只读不入库。"
+              title={`支持 .xlsx / .csv（含「主页链接 / 主页url」或「账号ID」列），当前将比对：${dedupScopeLabel}，并在原表右侧追加「查重结果、查重说明、命中机构（供应商）、命中提报人」立即下载，全程只读不入库。`}
+            />
+            <QuarkDedupScopeSelect
+              value={dedupScopes}
+              onChange={setDedupScopes}
             />
             <Upload.Dragger
               accept=".xlsx,.csv"
@@ -510,14 +523,24 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
               <Button
                 type="primary"
                 size="large"
-                disabled={!dedupFile}
+                disabled={!dedupFile || dedupScopes.length === 0}
                 loading={dedupBusy}
                 onClick={async () => {
                   if (!dedupFile) return;
+                  if (dedupScopes.length === 0) {
+                    message.warning('请至少选择一个比对数据库');
+                    return;
+                  }
                   setDedupBusy(true);
                   try {
                     const fd = new FormData();
                     fd.append('file', dedupFile);
+                    fd.append(
+                      'scopes',
+                      dedupScopes.length >= 4
+                        ? 'all'
+                        : dedupScopes.join(','),
+                    );
                     const outName = `${dedupFile.name.replace(/\.(xlsx|csv)$/i, '')}（查重结果）.xlsx`;
                     await downloadPostWithAuth(
                       '/api/quark/dedup-check',
@@ -1740,7 +1763,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
 
       {/* 只读批量查重工具弹窗（不入库、全库三级键比对） */}
       <Modal
-        title="只读批量查重工具（全库比对 · 不入库）"
+        title={`只读批量查重工具（${dedupScopeLabel} · 不入库）`}
         open={dedupModalOpen}
         width={640}
         centered
@@ -1764,7 +1787,12 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
           <Alert
             type="info"
             showIcon
-            title="支持 .xlsx / .csv（含「主页链接 / 主页url」或「账号ID」列），将自动比对在途/已交付提报库、历史查重底库、夸克授权库与官方客户授权库，并在原表右侧追加「查重结果、查重说明、命中机构（供应商）、命中提报人」立即下载，全程只读不入库。"
+            title={`支持 .xlsx / .csv（含「主页链接 / 主页url」或「账号ID」列），当前将比对：${dedupScopeLabel}，并在原表右侧追加「查重结果、查重说明、命中机构（供应商）、命中提报人」立即下载，全程只读不入库。`}
+          />
+
+          <QuarkDedupScopeSelect
+            value={dedupScopes}
+            onChange={setDedupScopes}
           />
 
           <Upload.Dragger
@@ -1804,14 +1832,22 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
             <Button onClick={() => setDedupModalOpen(false)}>关闭</Button>
             <Button
               type="primary"
-              disabled={!dedupFile}
+              disabled={!dedupFile || dedupScopes.length === 0}
               loading={dedupBusy}
               onClick={async () => {
                 if (!dedupFile) return;
+                if (dedupScopes.length === 0) {
+                  message.warning('请至少选择一个比对数据库');
+                  return;
+                }
                 setDedupBusy(true);
                 try {
                   const fd = new FormData();
                   fd.append('file', dedupFile);
+                  fd.append(
+                    'scopes',
+                    dedupScopes.length >= 4 ? 'all' : dedupScopes.join(','),
+                  );
                   const outName = `${dedupFile.name.replace(/\.(xlsx|csv)$/i, '')}（查重结果）.xlsx`;
                   await downloadPostWithAuth(
                     '/api/quark/dedup-check',

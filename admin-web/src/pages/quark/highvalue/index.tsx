@@ -1,4 +1,4 @@
-import { CopyOutlined, InboxOutlined, SearchOutlined } from '@ant-design/icons';
+import { CopyOutlined, FilterOutlined, InboxOutlined } from '@ant-design/icons';
 import { PageContainer } from '@ant-design/pro-components';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { history, useAccess, useModel } from '@umijs/max';
@@ -15,6 +15,7 @@ import {
   Input,
   Modal,
   Popconfirm,
+  Popover,
   Segmented,
   Select,
   Space,
@@ -31,7 +32,10 @@ import React, { useMemo, useState } from 'react';
 import { PlatformLogo } from '@/components';
 import { FilterTabs } from '@/components/FilterTabs';
 import { quarkApi } from '@/services/manage/quark';
-import { downloadWithAuth } from '@/services/manage/transport';
+import {
+  downloadPostWithAuth,
+  downloadWithAuth,
+} from '@/services/manage/transport';
 import type {
   QuarkBatchException,
   QuarkBatchItem,
@@ -40,6 +44,76 @@ import type {
 
 const { Text } = Typography;
 const { TextArea } = Input;
+
+type HighValueNoteFilter =
+  | { mode: 'all' }
+  | { mode: 'none' }
+  | { mode: 'exact'; note: string };
+
+interface ParsedHighValueSearch {
+  rawTerms: string[];
+  keywords: string[];
+  links: Array<{ input: string; canonical: string | null }>;
+}
+
+function splitHighValueTerms(raw: string): string[] {
+  return raw
+    .split(/[\r\n,，;；]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function canonicalizeHomepage(raw: string): string | null {
+  const trimmed = raw.trim().split(/[?#]/)[0];
+  if (!trimmed) return null;
+  try {
+    const u = new URL(trimmed);
+    if (
+      u.protocol !== 'https:' ||
+      u.username ||
+      u.password ||
+      u.port
+    ) {
+      return null;
+    }
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    let prefix = '';
+    let siteHost = '';
+    if (host === 'douyin.com') {
+      prefix = '/user/';
+      siteHost = 'www.douyin.com';
+    } else if (host === 'xiaohongshu.com') {
+      prefix = '/user/profile/';
+      siteHost = 'www.xiaohongshu.com';
+    } else if (host === 'space.bilibili.com') {
+      prefix = '/';
+      siteHost = 'space.bilibili.com';
+    } else {
+      return null;
+    }
+    const path = u.pathname.replace(/\/$/, '');
+    const id = path.startsWith(prefix) ? path.slice(prefix.length) : '';
+    if (!id || id.includes('/')) return null;
+    if (siteHost === 'space.bilibili.com' && !/^\d+$/.test(id)) return null;
+    return `https://${siteHost}${prefix}${id}`;
+  } catch {
+    return null;
+  }
+}
+
+function parseHighValueSearch(raw: string): ParsedHighValueSearch {
+  const rawTerms = splitHighValueTerms(raw);
+  const keywords: string[] = [];
+  const links: Array<{ input: string; canonical: string | null }> = [];
+  for (const term of rawTerms) {
+    if (/^https?:\/\//i.test(term)) {
+      links.push({ input: term, canonical: canonicalizeHomepage(term) });
+    } else {
+      keywords.push(term);
+    }
+  }
+  return { rawTerms, keywords, links };
+}
 
 type HighValueTone = 'neutral' | 'red' | 'green' | 'gold' | 'blue' | 'cyan';
 
@@ -85,6 +159,11 @@ const QuarkHighValuePage: React.FC = () => {
   const [levelFilter, setLevelFilter] = useState('');
   const [orgFilter, setOrgFilter] = useState<number>(0);
   const [keyword, setKeyword] = useState('');
+  const [noteFilter, setNoteFilter] = useState<HighValueNoteFilter>({
+    mode: 'all',
+  });
+  const [notePopoverOpen, setNotePopoverOpen] = useState(false);
+  const [noteOptionSearch, setNoteOptionSearch] = useState('');
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
   const [inlineAssignOrgId, setInlineAssignOrgId] = useState<
     number | undefined
@@ -102,9 +181,15 @@ const QuarkHighValuePage: React.FC = () => {
 
   // 派单弹窗（仅贝壳内部可见）
   const [assignIds, setAssignIds] = useState<number[]>([]);
+  const [assignMode, setAssignMode] = useState<'assign' | 'reassign'>('assign');
   const [assignOrgId, setAssignOrgId] = useState<number | undefined>(undefined);
   const [assignNote, setAssignNote] = useState('');
   const [assigning, setAssigning] = useState(false);
+
+  // 批量备注弹窗（仅贝壳内部可见）
+  const [batchNoteOpen, setBatchNoteOpen] = useState(false);
+  const [batchNoteValue, setBatchNoteValue] = useState('');
+  const [batchNoteSaving, setBatchNoteSaving] = useState(false);
 
   // 导入结果回执与批次抽屉
   const [hvReceipt, setHvReceipt] = useState<{
@@ -162,31 +247,88 @@ const QuarkHighValuePage: React.FC = () => {
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'zh-CN'));
   }, [rawItems]);
 
+  const parsedSearch = useMemo(() => parseHighValueSearch(keyword), [keyword]);
+
+  const baseScopedItems = useMemo(
+    () =>
+      rawItems.filter((item) => {
+        if (
+          !access.isSupplier &&
+          orgFilter > 0 &&
+          item.assignedOrgId !== orgFilter
+        ) {
+          return false;
+        }
+        if (platform && item.platform !== platform) return false;
+        if (levelFilter && (item.accountLevel || '').trim() !== levelFilter) {
+          return false;
+        }
+        return true;
+      }),
+    [rawItems, access.isSupplier, orgFilter, platform, levelFilter],
+  );
+
+  const noteOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of baseScopedItems) {
+      const note = (item.note || '').trim();
+      counts.set(note, (counts.get(note) || 0) + 1);
+    }
+    const emptyCount = counts.get('') || 0;
+    const options = Array.from(counts.entries())
+      .filter(([note]) => note !== '')
+      .map(([note, count]) => ({ note, count }))
+      .sort(
+        (a, b) => b.count - a.count || a.note.localeCompare(b.note, 'zh-CN'),
+      );
+    return { options, emptyCount, total: baseScopedItems.length };
+  }, [baseScopedItems]);
+
   const scopedItems = useMemo(() => {
-    const q = keyword.trim().toLowerCase();
-    return rawItems.filter((item) => {
-      if (
-        !access.isSupplier &&
-        orgFilter > 0 &&
-        item.assignedOrgId !== orgFilter
-      ) {
+    return baseScopedItems.filter((item) => {
+      const itemNote = (item.note || '').trim();
+      if (noteFilter.mode === 'none' && itemNote !== '') return false;
+      if (noteFilter.mode === 'exact' && itemNote !== noteFilter.note) {
         return false;
       }
-      if (platform && item.platform !== platform) return false;
-      if (levelFilter && (item.accountLevel || '').trim() !== levelFilter) {
-        return false;
+      if (parsedSearch.rawTerms.length === 0) return true;
+      const lowerHaystack = `${item.nickname} ${item.externalId} ${item.homepage} ${item.assignedSupplier} ${item.accountLevel || ''}`
+        .toLowerCase();
+      if (parsedSearch.keywords.some((kw) => lowerHaystack.includes(kw.toLowerCase()))) {
+        return true;
       }
-      if (
-        q &&
-        !`${item.nickname} ${item.externalId} ${item.homepage} ${item.assignedSupplier} ${item.accountLevel || ''}`
-          .toLowerCase()
-          .includes(q)
-      ) {
-        return false;
+      if (parsedSearch.links.length > 0) {
+        return parsedSearch.links.some(
+          (lk) =>
+            lk.canonical !== null &&
+            (item.urlKey === lk.canonical || item.homepage === lk.canonical),
+        );
       }
-      return true;
+      return false;
     });
-  }, [rawItems, access.isSupplier, orgFilter, platform, levelFilter, keyword]);
+  }, [baseScopedItems, noteFilter, parsedSearch]);
+
+  const linkMatchSummary = useMemo(() => {
+    if (parsedSearch.links.length === 0) return null;
+    const matchedUrls = new Set<string>();
+    for (const item of scopedItems) {
+      if (item.urlKey) matchedUrls.add(item.urlKey);
+    }
+    const matchedInputs: string[] = [];
+    const unmatchedInputs: string[] = [];
+    for (const lk of parsedSearch.links) {
+      if (lk.canonical && matchedUrls.has(lk.canonical)) {
+        matchedInputs.push(lk.input);
+      } else {
+        unmatchedInputs.push(lk.input);
+      }
+    }
+    return {
+      total: parsedSearch.links.length,
+      matched: matchedInputs.length,
+      unmatched: unmatchedInputs,
+    };
+  }, [parsedSearch.links, scopedItems]);
 
   const counts = useMemo(() => {
     let assigned = 0;
@@ -349,6 +491,35 @@ const QuarkHighValuePage: React.FC = () => {
             <Button
               style={{ height: 36, borderRadius: 9 }}
               onClick={() => {
+                const filename = `高价值账号名单_${dayjs().format('YYYYMMDD')}.xlsx`;
+                const notePayload =
+                  noteFilter.mode === 'exact'
+                    ? { note: noteFilter.note }
+                    : noteFilter.mode === 'none'
+                      ? { noteEmpty: true }
+                      : {};
+                if (parsedSearch.links.length > 0) {
+                  void downloadPostWithAuth(
+                    '/api/quark/high-value/export.xlsx',
+                    {
+                      platform: platform || undefined,
+                      status:
+                        !access.isSupplier && statusFilter !== 'all'
+                          ? statusFilter
+                          : undefined,
+                      level: levelFilter || undefined,
+                      orgId:
+                        !access.isSupplier && orgFilter > 0
+                          ? orgFilter
+                          : undefined,
+                      keywords: parsedSearch.keywords,
+                      links: parsedSearch.links.map((lk) => lk.input),
+                      ...notePayload,
+                    },
+                    filename,
+                  );
+                  return;
+                }
                 const qs = new URLSearchParams();
                 if (!access.isSupplier && statusFilter !== 'all')
                   qs.set('status', statusFilter);
@@ -356,10 +527,13 @@ const QuarkHighValuePage: React.FC = () => {
                   qs.set('orgId', String(orgFilter));
                 if (platform) qs.set('platform', platform);
                 if (levelFilter) qs.set('level', levelFilter);
-                if (keyword.trim()) qs.set('keyword', keyword.trim());
+                if (parsedSearch.keywords.length > 0)
+                  qs.set('keyword', parsedSearch.keywords.join('\n'));
+                if (noteFilter.mode === 'exact') qs.set('note', noteFilter.note);
+                if (noteFilter.mode === 'none') qs.set('noteEmpty', '1');
                 void downloadWithAuth(
                   `/api/quark/high-value.xlsx?${qs.toString()}`,
-                  `高价值账号名单_${dayjs().format('YYYYMMDD')}.xlsx`,
+                  filename,
                 );
               }}
             >
@@ -414,13 +588,11 @@ const QuarkHighValuePage: React.FC = () => {
           style={{ paddingTop: 12, borderTop: `1px solid ${token.colorSplit}` }}
         >
           <Space wrap size={8}>
-            <Input
-              style={{ width: 250, height: 36 }}
+            <TextArea
+              style={{ width: 270, borderRadius: 9 }}
+              autoSize={{ minRows: 1, maxRows: 3 }}
               allowClear
-              placeholder="搜索达人昵称 / 主页链接 / 外站 ID"
-              prefix={
-                <SearchOutlined style={{ color: token.colorTextSecondary }} />
-              }
+              placeholder="搜索昵称 / ID，或粘贴多条主页链接（换行 / 逗号分隔）"
               value={keyword}
               onChange={(e) => {
                 setKeyword(e.target.value);
@@ -467,10 +639,144 @@ const QuarkHighValuePage: React.FC = () => {
                 ]}
               />
             )}
+            <Popover
+              trigger="click"
+              placement="bottomLeft"
+              open={notePopoverOpen}
+              onOpenChange={setNotePopoverOpen}
+              content={
+                <div style={{ width: 260 }}>
+                  <Input
+                    allowClear
+                    size="small"
+                    placeholder="搜索备注"
+                    value={noteOptionSearch}
+                    onChange={(e) => setNoteOptionSearch(e.target.value)}
+                    style={{ marginBottom: 8 }}
+                  />
+                  <Button
+                    type={noteFilter.mode === 'all' ? 'primary' : 'text'}
+                    block
+                    size="small"
+                    style={{ textAlign: 'left', marginBottom: 4 }}
+                    onClick={() => {
+                      setNoteFilter({ mode: 'all' });
+                      setSelectedRowKeys([]);
+                      setNotePopoverOpen(false);
+                    }}
+                  >
+                    全部备注
+                    <span style={{ float: 'right' }}>
+                      {noteOptions.total}
+                    </span>
+                  </Button>
+                  {noteOptions.emptyCount > 0 && (
+                    <Button
+                      type={noteFilter.mode === 'none' ? 'primary' : 'text'}
+                      block
+                      size="small"
+                      style={{ textAlign: 'left', marginBottom: 4 }}
+                      onClick={() => {
+                        setNoteFilter({ mode: 'none' });
+                        setSelectedRowKeys([]);
+                        setNotePopoverOpen(false);
+                      }}
+                    >
+                      无备注
+                      <span style={{ float: 'right' }}>
+                        {noteOptions.emptyCount}
+                      </span>
+                    </Button>
+                  )}
+                  <div
+                    style={{
+                      borderTop: `1px solid ${token.colorSplit}`,
+                      margin: '6px 0',
+                    }}
+                  />
+                  <div style={{ maxHeight: 220, overflowY: 'auto' }}>
+                    {noteOptions.options.filter((opt) =>
+                      opt.note
+                        .toLowerCase()
+                        .includes(noteOptionSearch.trim().toLowerCase()),
+                    ).length === 0 ? (
+                      <Text
+                        type="secondary"
+                        style={{ fontSize: 12, padding: 4, display: 'block' }}
+                      >
+                        暂无备注
+                      </Text>
+                    ) : (
+                      noteOptions.options
+                        .filter((opt) =>
+                          opt.note
+                            .toLowerCase()
+                            .includes(noteOptionSearch.trim().toLowerCase()),
+                        )
+                        .map((opt) => (
+                          <Button
+                            key={opt.note}
+                            type={
+                              noteFilter.mode === 'exact' &&
+                              noteFilter.note === opt.note
+                                ? 'primary'
+                                : 'text'
+                            }
+                            block
+                            size="small"
+                            style={{
+                              textAlign: 'left',
+                              marginBottom: 2,
+                              height: 'auto',
+                              minHeight: 26,
+                              whiteSpace: 'normal',
+                            }}
+                            onClick={() => {
+                              setNoteFilter({
+                                mode: 'exact',
+                                note: opt.note,
+                              });
+                              setSelectedRowKeys([]);
+                              setNotePopoverOpen(false);
+                            }}
+                          >
+                            <span
+                              style={{
+                                display: 'inline-block',
+                                maxWidth: 180,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                verticalAlign: 'bottom',
+                              }}
+                              title={opt.note}
+                            >
+                              {opt.note}
+                            </span>
+                            <span style={{ float: 'right' }}>{opt.count}</span>
+                          </Button>
+                        ))
+                    )}
+                  </div>
+                </div>
+              }
+            >
+              <Button
+                style={{ height: 36, borderRadius: 9 }}
+                type={noteFilter.mode !== 'all' ? 'primary' : 'default'}
+                icon={<FilterOutlined />}
+              >
+                {noteFilter.mode === 'exact'
+                  ? `备注：${noteFilter.note}`
+                  : noteFilter.mode === 'none'
+                    ? '备注：无备注'
+                    : '备注'}
+              </Button>
+            </Popover>
             {(keyword ||
               platform ||
               levelFilter ||
               orgFilter > 0 ||
+              noteFilter.mode !== 'all' ||
               statusFilter !== 'all') && (
               <Button
                 style={{ height: 36, borderRadius: 9 }}
@@ -479,6 +785,8 @@ const QuarkHighValuePage: React.FC = () => {
                   setPlatform('');
                   setLevelFilter('');
                   setOrgFilter(0);
+                  setNoteFilter({ mode: 'all' });
+                  setNoteOptionSearch('');
                   setStatusFilter('all');
                   setSelectedRowKeys([]);
                 }}
@@ -491,6 +799,32 @@ const QuarkHighValuePage: React.FC = () => {
             共 <b>{filteredItems.length.toLocaleString()}</b> 个高价值账号
           </Text>
         </Flex>
+        {linkMatchSummary && (
+          <Flex
+            align="center"
+            wrap
+            gap={8}
+            style={{ marginTop: 8, fontSize: 12 }}
+          >
+            <Text type="secondary">
+              批量链接匹配：
+              <b style={{ color: token.colorText }}>
+                {linkMatchSummary.matched}
+              </b>{' '}
+              / {linkMatchSummary.total} 条
+            </Text>
+            {linkMatchSummary.unmatched.length > 0 && (
+              <Tooltip
+                title={linkMatchSummary.unmatched.join('\n')}
+                placement="bottomLeft"
+              >
+                <Text type="warning" style={{ cursor: 'help' }}>
+                  未匹配 {linkMatchSummary.unmatched.length} 条（含格式异常或当前筛选下未命中）
+                </Text>
+              </Tooltip>
+            )}
+          </Flex>
+        )}
 
         {/* 对标原版勾选内联批量派单条 */}
         {access.canQuarkInternalAudit && activeSelectedIds.length > 0 && (
@@ -573,6 +907,24 @@ const QuarkHighValuePage: React.FC = () => {
               >
                 <Button loading={inlineBusy}>批量收回</Button>
               </Popconfirm>
+              <Button
+                onClick={() => {
+                  setBatchNoteValue('');
+                  setBatchNoteOpen(true);
+                }}
+              >
+                批量备注
+              </Button>
+              <Button
+                onClick={() => {
+                  setAssignIds(activeSelectedIds);
+                  setAssignMode('reassign');
+                  setAssignOrgId(undefined);
+                  setAssignNote('');
+                }}
+              >
+                批量改派
+              </Button>
             </Space>
             <a onClick={() => setSelectedRowKeys([])}>取消选择</a>
           </Flex>
@@ -849,10 +1201,11 @@ const QuarkHighValuePage: React.FC = () => {
                       <a
                         onClick={() => {
                           setAssignIds([r.id]);
+                          setAssignMode(r.assignedOrgId > 0 ? 'reassign' : 'assign');
                           setAssignOrgId(
                             r.assignedOrgId || supplierOrgs[0]?.id,
                           );
-                          setAssignNote(r.note || '');
+                          setAssignNote('');
                         }}
                       >
                         {r.assignedOrgId > 0 ? '改派' : '派单'}
@@ -1027,11 +1380,15 @@ const QuarkHighValuePage: React.FC = () => {
       <Modal
         centered
         destroyOnHidden
-        title={`派发高价值账号给供应商（共 ${assignIds.length} 个）`}
+        title={
+          assignMode === 'reassign'
+            ? `批量改派高价值账号（共 ${assignIds.length} 个）`
+            : `派发高价值账号给供应商（共 ${assignIds.length} 个）`
+        }
         open={assignIds.length > 0}
         confirmLoading={assigning}
         onCancel={() => setAssignIds([])}
-        okText="确认派单"
+        okText={assignMode === 'reassign' ? '确认改派' : '确认派单'}
         onOk={async () => {
           if (!assignOrgId) {
             message.warning('请选择接收派单的供应商机构');
@@ -1046,7 +1403,13 @@ const QuarkHighValuePage: React.FC = () => {
               supplierName: targetOrg?.name,
               note: assignNote,
             });
-            message.success('派单已完成，供应商登录后即可看到该名单');
+            if (assignMode === 'reassign') {
+              message.success(
+                `已改派 ${assignIds.length.toLocaleString()} 个高价值账号至「${targetOrg?.name || ''}」`,
+              );
+            } else {
+              message.success('派单已完成，供应商登录后即可看到该名单');
+            }
             setAssignIds([]);
             setSelectedRowKeys([]);
             await refreshAll();
@@ -1069,12 +1432,112 @@ const QuarkHighValuePage: React.FC = () => {
             />
           </div>
           <Space.Compact style={{ width: '100%' }}>
-            <Space.Addon>建联要求备注</Space.Addon>
+            <Space.Addon>
+              {assignMode === 'reassign' ? '改派说明' : '建联要求备注'}
+            </Space.Addon>
             <Input
+              placeholder="仅记录到流转轨迹，不修改列表中的账号备注"
               value={assignNote}
               onChange={(e) => setAssignNote(e.target.value)}
             />
           </Space.Compact>
+        </Flex>
+      </Modal>
+
+      {/* 批量备注弹窗（仅贝壳内部可见） */}
+      <Modal
+        centered
+        destroyOnHidden
+        title={`批量备注（已选 ${activeSelectedIds.length.toLocaleString()} 个高价值账号）`}
+        open={batchNoteOpen}
+        onCancel={() => setBatchNoteOpen(false)}
+        footer={[
+          <Button key="cancel" onClick={() => setBatchNoteOpen(false)}>
+            取消
+          </Button>,
+          <Popconfirm
+            key="clear"
+            title={`确认清空所选 ${activeSelectedIds.length.toLocaleString()} 个账号的备注？`}
+            onConfirm={async () => {
+              setBatchNoteSaving(true);
+              try {
+                const res = await quarkApi.batchUpdateQuarkHighValueNotes(
+                  activeSelectedIds,
+                  '',
+                );
+                message.success(
+                  `已清空 ${res.updated.toLocaleString()} 个账号的备注`,
+                );
+                setBatchNoteOpen(false);
+                setSelectedRowKeys([]);
+                await refreshAll();
+              } finally {
+                setBatchNoteSaving(false);
+              }
+            }}
+          >
+            <Button danger loading={batchNoteSaving}>
+              清空备注
+            </Button>
+          </Popconfirm>,
+          <Button
+            key="save"
+            type="primary"
+            loading={batchNoteSaving}
+            onClick={async () => {
+              setBatchNoteSaving(true);
+              try {
+                const res = await quarkApi.batchUpdateQuarkHighValueNotes(
+                  activeSelectedIds,
+                  batchNoteValue.trim(),
+                );
+                message.success(
+                  `已更新 ${res.updated.toLocaleString()} 个账号的备注`,
+                );
+                setBatchNoteOpen(false);
+                setSelectedRowKeys([]);
+                await refreshAll();
+              } finally {
+                setBatchNoteSaving(false);
+              }
+            }}
+          >
+            保存备注
+          </Button>,
+        ]}
+      >
+        <Flex vertical gap={12}>
+          <Alert
+            type="warning"
+            showIcon
+            title="保存后将统一覆盖所选账号的原备注；留空保存等同于清空备注。"
+          />
+          <TextArea
+            rows={4}
+            maxLength={500}
+            showCount
+            placeholder="请输入统一备注内容"
+            value={batchNoteValue}
+            onChange={(e) => setBatchNoteValue(e.target.value)}
+          />
+          {noteOptions.options.length > 0 && (
+            <div>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                已有备注快捷填入：
+              </Text>
+              <Flex wrap gap={6} style={{ marginTop: 6 }}>
+                {noteOptions.options.slice(0, 8).map((opt) => (
+                  <Tag
+                    key={opt.note}
+                    style={{ cursor: 'pointer', margin: 0 }}
+                    onClick={() => setBatchNoteValue(opt.note)}
+                  >
+                    {opt.note}（{opt.count}）
+                  </Tag>
+                ))}
+              </Flex>
+            </div>
+          )}
         </Flex>
       </Modal>
 

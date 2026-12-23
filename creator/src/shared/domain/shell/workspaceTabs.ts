@@ -40,6 +40,7 @@ export const ROUTE_TAB_META: Record<string, RouteMeta> = {
   '/quark/distribution': { title: '客户评级校准', iconKey: 'quark' },
   '/quark/auth': { title: '夸克授权', iconKey: 'quark' },
   '/quark/highvalue': { title: '高价值账号', iconKey: 'quark' },
+  '/quark/public-pool': { title: '公共账号池', iconKey: 'quark' },
   '/novel/books': { title: '书籍管理', iconKey: 'meituan' },
   '/novel/chapters': { title: '卷与章节', iconKey: 'meituan' },
   '/novel/reader': { title: '在线阅读', iconKey: 'meituan' },

@@ -25,6 +25,10 @@ import type {
   QuarkImportBatch,
   QuarkLibrarySummary,
   QuarkOrg,
+  QuarkPublicPoolImportResult,
+  QuarkPublicPoolItem,
+  QuarkPublicPoolListResult,
+  QuarkPublicPoolRequest,
   QuarkReviewDailyStats,
   QuarkReviewFilterOptions,
   QuarkReviewLog,
@@ -542,6 +546,38 @@ export const quarkApi = {
         data: payload,
       }),
     ),
+  batchUpdateQuarkHighValueNotes: (ids: number[], note: string) =>
+    unwrap(
+      request<ApiRes<{ updated: number }>>(
+        '/api/quark/high-value/notes/batch',
+        { method: 'POST', data: { ids, note } },
+      ),
+    ),
+  queryQuarkHighValue: (payload: {
+    orgId?: number;
+    platform?: string;
+    status?: string;
+    level?: string;
+    keyword?: string;
+    keywords?: string[];
+    links?: string[];
+    note?: string;
+    noteEmpty?: boolean;
+  }) =>
+    unwrap(
+      request<
+        ApiRes<{
+          items: QuarkHighValueItem[];
+          total: number;
+          linkMatches: Array<{
+            input: string;
+            matched: boolean;
+            normalizedUrl?: string;
+            reason?: string;
+          }>;
+        }>
+      >('/api/quark/high-value/query', { method: 'POST', data: payload }),
+    ),
   listQuarkHighValueEvents: (id: number) =>
     unwrap(
       request<ApiRes<QuarkHighValueEvent[]>>(
@@ -554,6 +590,100 @@ export const quarkApi = {
         method: 'DELETE',
       }),
     ),
+
+  // 公共账号池（内部导入审批，全部供应商可查看/导出/申请）
+  listQuarkPublicPool: (params?: {
+    platform?: string;
+    status?: string;
+    level?: string;
+    keyword?: string;
+    page?: number;
+    limit?: number;
+  }) =>
+    unwrap(
+      request<ApiRes<QuarkPublicPoolListResult>>('/api/quark/public-pool', {
+        params,
+      }),
+    ),
+  importQuarkPublicPool: (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return postFormData<QuarkPublicPoolImportResult>(
+      '/api/quark/public-pool/import',
+      fd,
+    );
+  },
+  listQuarkPublicPoolBatches: () =>
+    unwrap(
+      request<ApiRes<QuarkBatchItem[]>>('/api/quark/public-pool/batches'),
+    ),
+  listQuarkPublicPoolRequests: (params?: { status?: string }) =>
+    unwrap(
+      request<ApiRes<QuarkPublicPoolRequest[]>>(
+        '/api/quark/public-pool/requests',
+        { params },
+      ),
+    ),
+  listMyQuarkPublicPoolRequests: (params?: { status?: string }) =>
+    unwrap(
+      request<ApiRes<QuarkPublicPoolRequest[]>>(
+        '/api/quark/public-pool/my-requests',
+        { params },
+      ),
+    ),
+  createQuarkPublicPoolRequest: (
+    itemId: number,
+    payload: { requestNote?: string; note?: string },
+  ) =>
+    unwrap(
+      request<ApiRes<{ id: number }>>(
+        `/api/quark/public-pool/${itemId}/requests`,
+        { method: 'POST', data: payload },
+      ),
+    ),
+  cancelQuarkPublicPoolRequest: (requestId: number) =>
+    unwrap(
+      request<ApiRes<null>>(
+        `/api/quark/public-pool/requests/${requestId}/cancel`,
+        { method: 'POST' },
+      ),
+    ),
+  approveQuarkPublicPoolRequest: (requestId: number) =>
+    unwrap(
+      request<
+        ApiRes<{
+          syncAction: string;
+          prevOrgName: string;
+          nextOrgName: string;
+        }>
+      >(`/api/quark/public-pool/requests/${requestId}/approve`, {
+        method: 'POST',
+      }),
+    ),
+  rejectQuarkPublicPoolRequest: (
+    requestId: number,
+    payload: { reviewNote: string; offshelf?: boolean },
+  ) =>
+    unwrap(
+      request<ApiRes<null>>(
+        `/api/quark/public-pool/requests/${requestId}/reject`,
+        { method: 'POST', data: payload },
+      ),
+    ),
+  offshelfQuarkPublicPoolItem: (itemId: number, offshelfNote: string) =>
+    unwrap(
+      request<ApiRes<null>>(`/api/quark/public-pool/${itemId}/offshelf`, {
+        method: 'POST',
+        data: { offshelfNote },
+      }),
+    ),
+  restoreQuarkPublicPoolItem: (itemId: number) =>
+    unwrap(
+      request<ApiRes<null>>(`/api/quark/public-pool/${itemId}/restore`, {
+        method: 'POST',
+      }),
+    ),
+
   listQuarkBatches: (kind?: string) =>
     unwrap(
       request<ApiRes<QuarkBatchItem[]>>('/api/quark/batches', {

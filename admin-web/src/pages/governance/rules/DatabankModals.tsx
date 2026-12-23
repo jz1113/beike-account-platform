@@ -13,6 +13,11 @@ import {
   Upload,
 } from 'antd';
 import React, { useEffect, useMemo, useState } from 'react';
+import QuarkDedupScopeSelect, {
+  DEFAULT_QUARK_DEDUP_SCOPES,
+  formatQuarkDedupScopeLabel,
+  type QuarkDedupScope,
+} from '@/components/QuarkDedupScopeSelect';
 import { governanceApi } from '@/services/manage/governance';
 import {
   downloadPostWithAuth,
@@ -326,11 +331,15 @@ export const DatabankDedupModal: React.FC<DatabankDedupModalProps> = ({
   const [bizLine, setBizLine] = useState<ConcreteGovernanceBiz>(defaultBizLine);
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
+  const [dedupScopes, setDedupScopes] = useState<QuarkDedupScope[]>([
+    ...DEFAULT_QUARK_DEDUP_SCOPES,
+  ]);
 
   useEffect(() => {
     if (open) {
       setBizLine(defaultBizLine);
       setFile(null);
+      setDedupScopes([...DEFAULT_QUARK_DEDUP_SCOPES]);
     }
   }, [open, defaultBizLine]);
 
@@ -350,10 +359,20 @@ export const DatabankDedupModal: React.FC<DatabankDedupModalProps> = ({
 
   const handleCheck = async () => {
     if (!file) return;
+    if (bizLine === 'quark_account' && dedupScopes.length === 0) {
+      message.warning('请至少选择一个比对数据库');
+      return;
+    }
     setBusy(true);
     try {
       const fd = new FormData();
       fd.append('file', file);
+      if (bizLine === 'quark_account') {
+        fd.append(
+          'scopes',
+          dedupScopes.length >= 4 ? 'all' : dedupScopes.join(','),
+        );
+      }
       const outName = `${file.name.replace(/\.(xlsx|csv)$/i, '')}（查重结果）.xlsx`;
       await downloadPostWithAuth(
         `/api/governance/databank/${encodeURIComponent(bizLine)}/dedup-check`,
@@ -372,7 +391,11 @@ export const DatabankDedupModal: React.FC<DatabankDedupModalProps> = ({
       centered
       destroyOnHidden
       width={620}
-      title="只读批量查重工具（全库比对 · 不入库）"
+      title={
+        bizLine === 'quark_account'
+          ? `只读批量查重工具（${formatQuarkDedupScopeLabel(dedupScopes)} · 不入库）`
+          : '只读批量查重工具（全库比对 · 不入库）'
+      }
       onCancel={onClose}
       footer={[
         <Button key="close" onClick={onClose}>
@@ -381,7 +404,7 @@ export const DatabankDedupModal: React.FC<DatabankDedupModalProps> = ({
         <Button
           key="run"
           type="primary"
-          disabled={!file}
+          disabled={!file || (bizLine === 'quark_account' && dedupScopes.length === 0)}
           loading={busy}
           onClick={() => void handleCheck()}
         >
@@ -449,12 +472,19 @@ export const DatabankDedupModal: React.FC<DatabankDedupModalProps> = ({
           showIcon
           title={
             bizLine === 'quark_account'
-              ? '支持 .xlsx / .csv（含「主页链接 / 主页url」或「账号ID」列），将自动比对在途/已交付提报库、历史查重底库、夸克授权库与官方客户授权库，并在原表右侧追加「查重结果、查重说明、命中机构（供应商）、命中提报人」立即下载，全程只读不入库。'
+              ? `支持 .xlsx / .csv（含「主页链接 / 主页url」或「账号ID」列），当前将比对：${formatQuarkDedupScopeLabel(dedupScopes)}，并在原表右侧追加「查重结果、查重说明、命中机构（供应商）、命中提报人」立即下载，全程只读不入库。`
               : bizLine === 'meituan_novel'
                 ? '自动比对表格中的「书号 / 书名 / 作者名 / 源站链接」，同步校验历史底库与当前在库书目，完全只读不入库。'
                 : '自动比对表格中的「京东SKU编号 / 标题 / 线上内容ID」，同步校验历史底库与在库稿件表，完全只读不入库。'
           }
         />
+
+        {bizLine === 'quark_account' && (
+          <QuarkDedupScopeSelect
+            value={dedupScopes}
+            onChange={setDedupScopes}
+          />
+        )}
 
         <Upload.Dragger
           accept=".xlsx,.csv"

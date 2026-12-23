@@ -962,47 +962,301 @@ func (s *Store) ListQuarkHighValueFiltered(orgID int64, platform, status, keywor
 	return s.ListQuarkHighValueFilteredWithLevel(orgID, platform, status, "", keyword)
 }
 
-func (s *Store) ListQuarkHighValueFilteredWithLevel(orgID int64, platform, status, level, keyword string) ([]model.QuarkHighValueItem, error) {
+type QuarkHighValueFilter struct {
+	OrgID     int64
+	Platform  string
+	Status    string
+	Level     string
+	Keywords  []string
+	Links     []string
+	Note      string
+	NoteEmpty bool
+}
+
+func isHighValueLinkTerm(term string) bool {
+	lower := strings.ToLower(strings.TrimSpace(term))
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+}
+
+// ListQuarkHighValueByFilter 支持普通关键字、批量主页链接与备注精确筛选。
+// 返回 linkMatches 便于前端展示批量链接中已匹配与未匹配的明细。
+func (s *Store) ListQuarkHighValueByFilter(f QuarkHighValueFilter) ([]model.QuarkHighValueItem, []model.QuarkHighValueLinkMatch, error) {
 	conds := []string{"1=1"}
 	args := []any{}
-	if orgID != 0 {
+	if f.OrgID != 0 {
 		conds = append(conds, "assigned_org_id = ?")
-		args = append(args, orgID)
+		args = append(args, f.OrgID)
 	}
-	if p := quarknorm.NormalizePlatform(platform); p != "" {
+	if p := quarknorm.NormalizePlatform(f.Platform); p != "" {
 		conds = append(conds, "platform = ?")
 		args = append(args, p)
 	}
-	switch status {
+	switch strings.TrimSpace(f.Status) {
 	case "assigned":
 		conds = append(conds, "assigned_org_id > 0")
 	case "unassigned":
 		conds = append(conds, "assigned_org_id = 0")
 	}
-	if lvl := strings.TrimSpace(level); lvl != "" {
+	if lvl := strings.TrimSpace(f.Level); lvl != "" {
 		conds = append(conds, "account_level = ?")
 		args = append(args, lvl)
 	}
-	if q := strings.TrimSpace(keyword); q != "" {
-		like := "%" + q + "%"
-		conds = append(conds, "(nickname LIKE ? OR homepage LIKE ? OR external_id LIKE ? OR assigned_supplier LIKE ? OR account_level LIKE ?)")
-		args = append(args, like, like, like, like, like)
+	if f.NoteEmpty {
+		conds = append(conds, "TRIM(note) = ''")
+	} else if note := strings.TrimSpace(f.Note); note != "" {
+		conds = append(conds, "TRIM(note) = ?")
+		args = append(args, note)
+	}
+
+	keywordTerms := make([]string, 0, len(f.Keywords))
+	for _, t := range f.Keywords {
+		if v := strings.TrimSpace(t); v != "" && !isHighValueLinkTerm(v) {
+			keywordTerms = append(keywordTerms, v)
+		}
+	}
+	allLinks := make([]string, 0, len(f.Links)+len(f.Keywords))
+	allLinks = append(allLinks, f.Links...)
+	for _, t := range f.Keywords {
+		if v := strings.TrimSpace(t); isHighValueLinkTerm(v) {
+			allLinks = append(allLinks, v)
+		}
+	}
+	linkMatches := make([]model.QuarkHighValueLinkMatch, 0, len(allLinks))
+	type normalizedLink struct {
+		input     string
+		canonical string
+	}
+	validLinks := make([]normalizedLink, 0, len(allLinks))
+	seenLink := map[string]struct{}{}
+	for _, raw := range allLinks {
+		input := strings.TrimSpace(raw)
+		if input == "" {
+			continue
+		}
+		match := model.QuarkHighValueLinkMatch{Input: input}
+		_, canonical, _, err := quarknorm.NormalizeHomepage(input, true)
+		if err != nil {
+			match.Reason = err.Error()
+			linkMatches = append(linkMatches, match)
+			continue
+		}
+		match.NormalizedURL = canonical
+		linkMatches = append(linkMatches, match)
+		if _, ok := seenLink[canonical]; !ok {
+			seenLink[canonical] = struct{}{}
+			validLinks = append(validLinks, normalizedLink{input: input, canonical: canonical})
+		}
+	}
+
+	searchTerms := len(keywordTerms) + len(validLinks)
+	if searchTerms > 0 {
+		orConds := make([]string, 0, searchTerms+len(validLinks))
+		for _, kw := range keywordTerms {
+			like := "%" + kw + "%"
+			orConds = append(orConds, "(nickname LIKE ? OR homepage LIKE ? OR external_id LIKE ? OR assigned_supplier LIKE ? OR account_level LIKE ?)")
+			args = append(args, like, like, like, like, like)
+		}
+		if len(validLinks) > 0 {
+			ph := strings.TrimSuffix(strings.Repeat("?,", len(validLinks)), ",")
+			orConds = append(orConds, "url_key IN ("+ph+")")
+			for _, lk := range validLinks {
+				args = append(args, lk.canonical)
+			}
+		}
+		conds = append(conds, "("+strings.Join(orConds, " OR ")+")")
+	} else if len(f.Keywords) > 0 || len(f.Links) > 0 {
+		// 有搜索词但没有任何可用的普通关键字或合法链接时，明确返回空结果。
+		hasRawTerm := false
+		for _, t := range f.Keywords {
+			if strings.TrimSpace(t) != "" {
+				hasRawTerm = true
+				break
+			}
+		}
+		for _, t := range f.Links {
+			if strings.TrimSpace(t) != "" {
+				hasRawTerm = true
+				break
+			}
+		}
+		if hasRawTerm {
+			conds = append(conds, "1=0")
+		}
 	}
 	sqlText := `SELECT id, platform, nickname, homepage, url_key, external_id, account_level, assigned_org_id, assigned_supplier, assigned_at, note, updated_at FROM quark_high_value WHERE ` + strings.Join(conds, " AND ") + ` ORDER BY id DESC`
 	rows, err := s.db.Query(sqlText, args...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	list := make([]model.QuarkHighValueItem, 0)
+	hitURLKeys := map[string]bool{}
 	for rows.Next() {
 		var hv model.QuarkHighValueItem
 		if err := rows.Scan(&hv.ID, &hv.Platform, &hv.Nickname, &hv.Homepage, &hv.URLKey, &hv.ExternalID, &hv.AccountLevel, &hv.AssignedOrgID, &hv.AssignedSupplier, &hv.AssignedAt, &hv.Note, &hv.UpdatedAt); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		hitURLKeys[hv.URLKey] = true
 		list = append(list, hv)
 	}
-	return list, nil
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	for i := range linkMatches {
+		if linkMatches[i].NormalizedURL == "" {
+			continue
+		}
+		if hitURLKeys[linkMatches[i].NormalizedURL] {
+			linkMatches[i].Matched = true
+		} else {
+			linkMatches[i].Reason = "当前筛选条件下未命中高价值账号"
+		}
+	}
+	return list, linkMatches, nil
+}
+
+func (s *Store) ListQuarkHighValueFilteredWithLevel(orgID int64, platform, status, level, keyword string) ([]model.QuarkHighValueItem, error) {
+	keywords := make([]string, 0, 1)
+	if q := strings.TrimSpace(keyword); q != "" {
+		keywords = append(keywords, q)
+	}
+	list, _, err := s.ListQuarkHighValueByFilter(QuarkHighValueFilter{
+		OrgID:    orgID,
+		Platform: platform,
+		Status:   status,
+		Level:    level,
+		Keywords: keywords,
+	})
+	return list, err
+}
+
+func (s *Store) ListQuarkHighValueNoteOptions(orgID int64) ([]model.QuarkHighValueNoteOption, error) {
+	cond := ""
+	args := []any{}
+	if orgID != 0 {
+		cond = " WHERE assigned_org_id = ?"
+		args = append(args, orgID)
+	}
+	rows, err := s.db.Query(`
+		SELECT TRIM(note) AS n, COUNT(*) AS cnt
+		FROM quark_high_value`+cond+`
+		GROUP BY TRIM(note)
+		ORDER BY CASE WHEN TRIM(note) = '' THEN 1 ELSE 0 END, cnt DESC, n ASC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.QuarkHighValueNoteOption, 0)
+	for rows.Next() {
+		var opt model.QuarkHighValueNoteOption
+		if err := rows.Scan(&opt.Note, &opt.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, opt)
+	}
+	return out, rows.Err()
+}
+
+// BatchUpdateQuarkHighValueNote 批量统一覆盖或清空高价值账号备注，并写入流转轨迹。
+func (s *Store) BatchUpdateQuarkHighValueNote(ids []int64, note, actorName string) (int, error) {
+	note = strings.TrimSpace(note)
+	if len([]rune(note)) > 500 {
+		return 0, errors.New("备注最多 500 字")
+	}
+	seen := make(map[int64]struct{}, len(ids))
+	cleanIDs := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleanIDs = append(cleanIDs, id)
+	}
+	if len(cleanIDs) == 0 {
+		return 0, errors.New("请选择需要修改备注的高价值账号")
+	}
+	now := time.Now().UnixMilli()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	updated := 0
+	for start := 0; start < len(cleanIDs); start += 400 {
+		end := start + 400
+		if end > len(cleanIDs) {
+			end = len(cleanIDs)
+		}
+		chunk := cleanIDs[start:end]
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		qArgs := make([]any, 0, len(chunk))
+		for _, id := range chunk {
+			qArgs = append(qArgs, id)
+		}
+		rows, err := tx.Query(`SELECT id, assigned_supplier FROM quark_high_value WHERE id IN (`+ph+`)`, qArgs...)
+		if err != nil {
+			return 0, err
+		}
+		type rowInfo struct {
+			id   int64
+			from string
+		}
+		found := make([]rowInfo, 0, len(chunk))
+		for rows.Next() {
+			var ri rowInfo
+			if err := rows.Scan(&ri.id, &ri.from); err != nil {
+				rows.Close()
+				return 0, err
+			}
+			found = append(found, ri)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		rows.Close()
+		if len(found) == 0 {
+			continue
+		}
+		idsForUpdate := make([]any, 0, len(found)+2)
+		idsForUpdate = append(idsForUpdate, note, now)
+		for _, ri := range found {
+			idsForUpdate = append(idsForUpdate, ri.id)
+		}
+		res, err := tx.Exec(`UPDATE quark_high_value SET note = ?, updated_at = ? WHERE id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(found)), ",")+`)`, idsForUpdate...)
+		if err != nil {
+			return 0, err
+		}
+		aff, _ := res.RowsAffected()
+		updated += int(aff)
+		evNote := note
+		if evNote == "" {
+			evNote = "清空备注"
+		}
+		for evStart := 0; evStart < len(found); evStart += 100 {
+			evEnd := evStart + 100
+			if evEnd > len(found) {
+				evEnd = len(found)
+			}
+			slice := found[evStart:evEnd]
+			tuples := make([]string, 0, len(slice))
+			evArgs := make([]any, 0, len(slice)*7)
+			for _, ri := range slice {
+				tuples = append(tuples, "(?, ?, ?, ?, ?, ?, ?)")
+				evArgs = append(evArgs, ri.id, actorName, "批量备注", ri.from, ri.from, evNote, now)
+			}
+			if _, err := tx.Exec(`INSERT INTO quark_hv_events (account_id, actor_name, action, from_org, to_org, note, created_at) VALUES `+strings.Join(tuples, ","), evArgs...); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return updated, nil
 }
 
 type highValueRunner interface {
@@ -1134,9 +1388,11 @@ func (s *Store) AssignQuarkHighValueToOrg(ids []int64, orgID int64, supplierName
 		if err != nil || orgObj == nil || !orgObj.HasProject("quark_account") {
 			return errors.New("目标供应商机构不存在或未签约夸克引入业务")
 		}
-		if supplierName == "" {
-			supplierName = orgObj.Name
-		}
+		// 机构名称始终以服务端机构表为准，避免前端传入不一致的展示名称。
+		supplierName = orgObj.Name
+	} else {
+		// orgId=0 一律按收回公海处理，忽略前端传入的机构名。
+		supplierName = ""
 	}
 
 	assignedAt := now

@@ -304,6 +304,14 @@ var templateCatalog = []templateSpec{
 		Kind: "HIGH_VALUE", Title: "高价值账号", Filename: "high-value-template.xlsx",
 		Fields: []string{"昵称", "链接", "等级"}, Required: []string{"链接"}, Widths: []float64{24, 55, 16},
 	},
+	{
+		Kind: "PUBLIC_POOL", Title: "公共账号池", Filename: "public-pool-template.xlsx",
+		Fields: []string{"序号", "平台", "是否失效数据", "账号昵称", "主页链接", "跨平台昵称重复", "平台Id", "账号等级",
+			"粉丝总数", "作品总数", "审核状态", "重复状态", "提交时间", "上传状态", "机审不通过原因", "备注"},
+		Required:   []string{"平台"},
+		TextFields: []int{6}, Widths: []float64{10, 12, 14, 22, 36, 16, 20, 12, 14, 14, 16, 14, 22, 14, 32, 30},
+		Highlight: []int{3, 4, 6, 7, 10, 11, 14, 15},
+	},
 }
 
 func lookupTemplateSpec(kind string) (templateSpec, error) {
@@ -556,6 +564,15 @@ func (s *Store) LoadTemplateMatcher(kind string) (func([]string) ([]int, bool), 
 			}
 		}
 		versions = append(versions, compat)
+	} else if kind == "PUBLIC_POOL" {
+		// 兼容历史上使用「小红书号/抖音号」作为第 7 列表头的 16 列公共账号池数据。
+		compat := defaultTemplateColumns(sp)
+		for i := range compat {
+			if compat[i].Field == "平台Id" {
+				compat[i].Header = "小红书号/抖音号"
+			}
+		}
+		versions = append(versions, compat)
 	} else if kind == "HIGH_VALUE" {
 		// 兼容历史 2 列「昵称 / 链接」高价值导入模板
 		versions = append(versions, []model.ImportTemplateColumn{
@@ -634,7 +651,7 @@ func (s *Store) LoadTemplateMatcher(kind string) (func([]string) ([]int, bool), 
 				ambiguous = true
 			}
 		}
-		if (kind == "DISTRIBUTION" || kind == "HIGH_VALUE") && reordered != nil && !ambiguous {
+		if (kind == "DISTRIBUTION" || kind == "HIGH_VALUE" || kind == "PUBLIC_POOL") && reordered != nil && !ambiguous {
 			return reordered, true
 		}
 		return nil, false
@@ -1175,6 +1192,58 @@ type QuarkDedupResult struct {
 	Reporter string
 }
 
+const (
+	QuarkDedupScopeSubmission      = "submission"
+	QuarkDedupScopeHistory         = "history"
+	QuarkDedupScopeAuthorization   = "authorization"
+	QuarkDedupScopeCustomerAuthLib = "customer_authorization"
+)
+
+// QuarkDedupAllScopes 保持固定顺序，便于稳定的上报与界面回显。
+var QuarkDedupAllScopes = []string{
+	QuarkDedupScopeSubmission,
+	QuarkDedupScopeHistory,
+	QuarkDedupScopeAuthorization,
+	QuarkDedupScopeCustomerAuthLib,
+}
+
+// ParseQuarkDedupScopes 解析前端选择的比对库范围；缺省或 all 表示全库。
+func ParseQuarkDedupScopes(raw string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.EqualFold(trimmed, "all") {
+		return append([]string{}, QuarkDedupAllScopes...), nil
+	}
+	parts := strings.FieldsFunc(trimmed, func(r rune) bool {
+		return r == ',' || r == '，' || r == ';' || r == '；' || r == '\n' || r == ' '
+	})
+	selected := map[string]bool{}
+	for _, p := range parts {
+		v := strings.ToLower(strings.TrimSpace(p))
+		if v == "" {
+			continue
+		}
+		if v == "all" {
+			return append([]string{}, QuarkDedupAllScopes...), nil
+		}
+		switch v {
+		case QuarkDedupScopeSubmission, QuarkDedupScopeHistory, QuarkDedupScopeAuthorization, QuarkDedupScopeCustomerAuthLib:
+			selected[v] = true
+		default:
+			return nil, errors.New("不支持的比对库范围：" + p)
+		}
+	}
+	if len(selected) == 0 {
+		return nil, errors.New("请至少选择一个比对库")
+	}
+	out := make([]string, 0, len(selected))
+	for _, s := range QuarkDedupAllScopes {
+		if selected[s] {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
 func dedupKindHitLabel(kind, target string) string {
 	if kind == "HISTORY" {
 		return target + "命中历史查重库"
@@ -1239,12 +1308,45 @@ func (s *Store) LookupDedupHit(platform, accountID, urlKey string) (hit bool, de
 
 // LookupDedupHitsBatch 批量只读查询多条账号在全库（quark_dedup_keys + quark_accounts + quark_authorizations + quark_auth_library）中的查重命中状态与供应商归属
 func (s *Store) LookupDedupHitsBatch(queries []QuarkDedupQuery) []QuarkDedupResult {
+	return s.LookupDedupHitsBatchScoped(queries, nil)
+}
+
+// LookupDedupHitsBatchScoped 按选定数据源范围执行批量只读查重；scopes 为空表示全库。
+func (s *Store) LookupDedupHitsBatchScoped(queries []QuarkDedupQuery, scopes []string) []QuarkDedupResult {
 	results := make([]QuarkDedupResult, len(queries))
 	for i := range results {
 		results[i] = QuarkDedupResult{Detail: "未重复"}
 	}
 	if len(queries) == 0 {
 		return results
+	}
+	wantSubmission, wantHistory, wantAuth, wantCustomer := true, true, true, true
+	if len(scopes) > 0 {
+		wantSubmission, wantHistory, wantAuth, wantCustomer = false, false, false, false
+		for _, sc := range scopes {
+			switch sc {
+			case QuarkDedupScopeSubmission:
+				wantSubmission = true
+			case QuarkDedupScopeHistory:
+				wantHistory = true
+			case QuarkDedupScopeAuthorization:
+				wantAuth = true
+			case QuarkDedupScopeCustomerAuthLib:
+				wantCustomer = true
+			}
+		}
+	}
+	kindCond := ""
+	if !wantSubmission && !wantHistory {
+		kindCond = " AND 1=0"
+	} else if wantSubmission && !wantHistory {
+		kindCond = " AND i.kind <> 'HISTORY'"
+	} else if !wantSubmission && wantHistory {
+		kindCond = " AND i.kind = 'HISTORY'"
+	}
+	authCond := ""
+	if !wantAuth {
+		authCond = " AND 1=0"
 	}
 
 	type dedupHitInfo struct {
@@ -1380,7 +1482,7 @@ func (s *Store) LookupDedupHitsBatch(queries []QuarkDedupQuery) []QuarkDedupResu
 				LEFT JOIN quark_orgs o ON o.id = sr.org_id
 				LEFT JOIN quark_accounts a ON a.source_row_id = sr.id AND a.status <> 'REJECTED'
 				LEFT JOIN quark_orgs ao ON ao.id = a.org_id
-				WHERE d.platform = ? AND d.kind = 'ID' AND d.key_val IN (`+makePlaceholders(len(chunk))+`)`,
+				WHERE d.platform = ? AND d.kind = 'ID' AND d.key_val IN (`+makePlaceholders(len(chunk))+`)`+kindCond,
 				args...,
 			)
 			if err != nil {
@@ -1431,7 +1533,7 @@ func (s *Store) LookupDedupHitsBatch(queries []QuarkDedupQuery) []QuarkDedupResu
 				LEFT JOIN quark_orgs o ON o.id = sr.org_id
 				LEFT JOIN quark_accounts a ON a.source_row_id = sr.id AND a.status <> 'REJECTED'
 				LEFT JOIN quark_orgs ao ON ao.id = a.org_id
-				WHERE d.platform = ? AND d.kind = 'URL' AND d.key_val IN (`+makePlaceholders(len(chunk))+`)`,
+				WHERE d.platform = ? AND d.kind = 'URL' AND d.key_val IN (`+makePlaceholders(len(chunk))+`)`+kindCond,
 				args...,
 			)
 			if err != nil {
@@ -1480,7 +1582,7 @@ func (s *Store) LookupDedupHitsBatch(queries []QuarkDedupQuery) []QuarkDedupResu
 			LEFT JOIN quark_orgs o ON o.id = sr.org_id
 			LEFT JOIN quark_accounts a ON a.source_row_id = sr.id AND a.status <> 'REJECTED'
 			LEFT JOIN quark_orgs ao ON ao.id = a.org_id
-			WHERE d.kind = 'URL' AND d.key_val IN (`+makePlaceholders(len(chunk))+`)`,
+			WHERE d.kind = 'URL' AND d.key_val IN (`+makePlaceholders(len(chunk))+`)`+kindCond,
 			args...,
 		)
 		if err != nil {
@@ -1507,17 +1609,18 @@ func (s *Store) LookupDedupHitsBatch(queries []QuarkDedupQuery) []QuarkDedupResu
 	// 3. 第 2 层：批量查 quark_accounts（走 idx_qacc_url 索引，补全缺失键或历史库占键后的真实供应商提报记录）
 	accURLHits := map[string]dedupHitInfo{}
 	untypedAccURLHits := map[string]dedupHitInfo{}
-	for start := 0; start < len(allURLKeys); start += batchSize {
-		end := start + batchSize
-		if end > len(allURLKeys) {
-			end = len(allURLKeys)
-		}
-		chunk := allURLKeys[start:end]
-		args := make([]any, 0, len(chunk))
-		for _, k := range chunk {
-			args = append(args, k)
-		}
-		rows, err := s.db.Query(`
+	if wantSubmission {
+		for start := 0; start < len(allURLKeys); start += batchSize {
+			end := start + batchSize
+			if end > len(allURLKeys) {
+				end = len(allURLKeys)
+			}
+			chunk := allURLKeys[start:end]
+			args := make([]any, 0, len(chunk))
+			for _, k := range chunk {
+				args = append(args, k)
+			}
+			rows, err := s.db.Query(`
 			SELECT a.platform, a.url_key, a.org_id, COALESCE(o.name, ''), COALESCE(o.kind, ''), a.reporter
 			FROM quark_accounts a
 			LEFT JOIN quark_orgs o ON o.id = a.org_id
@@ -1525,34 +1628,35 @@ func (s *Store) LookupDedupHitsBatch(queries []QuarkDedupQuery) []QuarkDedupResu
 			ORDER BY CASE WHEN COALESCE(o.kind, '') = 'SUPPLIER' OR a.org_id > 1 THEN 0 ELSE 1 END,
 			         CASE WHEN a.status = 'EXPORTED' THEN 0 ELSE 1 END,
 			         a.id DESC`,
-			args...,
-		)
-		if err != nil {
-			continue
-		}
-		for rows.Next() {
-			var plat, uKey, orgName, orgKind, reporter string
-			var orgID int64
-			if rows.Scan(&plat, &uKey, &orgID, &orgName, &orgKind, &reporter) == nil && uKey != "" {
-				cand := dedupHitInfo{
-					hit:              true,
-					detail:           "主页链接命中在途/已交付提报库",
-					orgName:          strings.TrimSpace(orgName),
-					reporter:         strings.TrimSpace(reporter),
-					concreteSupplier: isConcreteQuarkSupplier(orgName, orgKind, orgID),
-				}
-				if plat != "" {
-					ck := plat + "\x00" + uKey
-					cur := accURLHits[ck]
-					mergeHit(&cur, cand, true)
-					accURLHits[ck] = cur
-				}
-				curUntyped := untypedAccURLHits[uKey]
-				mergeHit(&curUntyped, cand, true)
-				untypedAccURLHits[uKey] = curUntyped
+				args...,
+			)
+			if err != nil {
+				continue
 			}
+			for rows.Next() {
+				var plat, uKey, orgName, orgKind, reporter string
+				var orgID int64
+				if rows.Scan(&plat, &uKey, &orgID, &orgName, &orgKind, &reporter) == nil && uKey != "" {
+					cand := dedupHitInfo{
+						hit:              true,
+						detail:           "主页链接命中在途/已交付提报库",
+						orgName:          strings.TrimSpace(orgName),
+						reporter:         strings.TrimSpace(reporter),
+						concreteSupplier: isConcreteQuarkSupplier(orgName, orgKind, orgID),
+					}
+					if plat != "" {
+						ck := plat + "\x00" + uKey
+						cur := accURLHits[ck]
+						mergeHit(&cur, cand, true)
+						accURLHits[ck] = cur
+					}
+					curUntyped := untypedAccURLHits[uKey]
+					mergeHit(&curUntyped, cand, true)
+					untypedAccURLHits[uKey] = curUntyped
+				}
+			}
+			rows.Close()
 		}
-		rows.Close()
 	}
 
 	// 4. 第 3 层：批量查 quark_authorizations（走 idx_quark_auth_url 索引，补充授权认领供应商归属）
@@ -1573,7 +1677,7 @@ func (s *Store) LookupDedupHitsBatch(queries []QuarkDedupQuery) []QuarkDedupResu
 				SELECT LOWER(qa.external_id), qa.org_id, COALESCE(o.name, ''), COALESCE(o.kind, ''), qa.supplier_name, COALESCE(qa.source, ''), qa.reporter
 				FROM quark_authorizations qa
 				LEFT JOIN quark_orgs o ON o.id = qa.org_id
-				WHERE qa.platform = ? AND LOWER(qa.external_id) IN (`+makePlaceholders(len(chunk))+`)
+				WHERE qa.platform = ? AND LOWER(qa.external_id) IN (`+makePlaceholders(len(chunk))+`)`+authCond+`
 				ORDER BY CASE WHEN COALESCE(o.kind, '') = 'SUPPLIER' OR qa.org_id > 1 THEN 0 ELSE 1 END, qa.id DESC`,
 				args...,
 			)
@@ -1611,7 +1715,7 @@ func (s *Store) LookupDedupHitsBatch(queries []QuarkDedupQuery) []QuarkDedupResu
 				SELECT qa.url_key, qa.org_id, COALESCE(o.name, ''), COALESCE(o.kind, ''), qa.supplier_name, COALESCE(qa.source, ''), qa.reporter
 				FROM quark_authorizations qa
 				LEFT JOIN quark_orgs o ON o.id = qa.org_id
-				WHERE qa.platform = ? AND qa.url_key IN (`+makePlaceholders(len(chunk))+`)
+				WHERE qa.platform = ? AND qa.url_key IN (`+makePlaceholders(len(chunk))+`)`+authCond+`
 				ORDER BY CASE WHEN COALESCE(o.kind, '') = 'SUPPLIER' OR qa.org_id > 1 THEN 0 ELSE 1 END, qa.id DESC`,
 				args...,
 			)
@@ -1647,7 +1751,7 @@ func (s *Store) LookupDedupHitsBatch(queries []QuarkDedupQuery) []QuarkDedupResu
 			SELECT qa.url_key, qa.org_id, COALESCE(o.name, ''), COALESCE(o.kind, ''), qa.supplier_name, COALESCE(qa.source, ''), qa.reporter
 			FROM quark_authorizations qa
 			LEFT JOIN quark_orgs o ON o.id = qa.org_id
-			WHERE qa.url_key IN (`+makePlaceholders(len(chunk))+`)
+			WHERE qa.url_key IN (`+makePlaceholders(len(chunk))+`)`+authCond+`
 			ORDER BY CASE WHEN COALESCE(o.kind, '') = 'SUPPLIER' OR qa.org_id > 1 THEN 0 ELSE 1 END, qa.id DESC`,
 			args...,
 		)
@@ -1731,24 +1835,14 @@ func (s *Store) LookupDedupHitsBatch(queries []QuarkDedupQuery) []QuarkDedupResu
 		}
 
 		mergedHits[i] = cur
-		if cur.hit {
-			results[i] = QuarkDedupResult{
-				Hit:      true,
-				Detail:   cur.detail,
-				OrgName:  cur.orgName,
-				Reporter: cur.reporter,
-			}
-			continue
-		}
-
-		if idKey != "" && idPlat != "" {
+		if wantCustomer && idKey != "" && idPlat != "" {
 			ck := idPlat + "\x00" + idKey
 			if _, ok := libIDKeySeen[ck]; !ok {
 				libIDKeySeen[ck] = struct{}{}
 				libIDKeysByPlat[idPlat] = append(libIDKeysByPlat[idPlat], idKey)
 			}
 		}
-		if q.URLKey != "" {
+		if wantCustomer && q.URLKey != "" {
 			if urlPlat != "" {
 				ck := urlPlat + "\x00" + q.URLKey
 				if _, ok := libURLKeySeen[ck]; !ok {
@@ -1763,6 +1857,11 @@ func (s *Store) LookupDedupHitsBatch(queries []QuarkDedupQuery) []QuarkDedupResu
 	}
 
 	// 6. 第 4 层：官方客户授权库（quark_auth_library）兜底
+	if !wantCustomer {
+		libIDKeysByPlat = map[string][]string{}
+		libURLKeysByPlat = map[string][]string{}
+		libUntypedURLKeys = []string{}
+	}
 	libIDHits := map[string]struct{}{}
 	for plat, keys := range libIDKeysByPlat {
 		for start := 0; start < len(keys); start += batchSize {
@@ -1856,9 +1955,18 @@ func (s *Store) LookupDedupHitsBatch(queries []QuarkDedupQuery) []QuarkDedupResu
 		rows.Close()
 	}
 
-	// 7. 填充官方客户授权库命中结论
+	// 7. 按优先级合并结果：提报/历史/授权库优先，官方客户授权库兜底。
 	for i, q := range queries {
-		if results[i].Hit {
+		if cur := mergedHits[i]; cur.hit {
+			results[i] = QuarkDedupResult{
+				Hit:      true,
+				Detail:   cur.detail,
+				OrgName:  cur.orgName,
+				Reporter: cur.reporter,
+			}
+			continue
+		}
+		if !wantCustomer {
 			continue
 		}
 		idKey := effectiveIDs[i]
