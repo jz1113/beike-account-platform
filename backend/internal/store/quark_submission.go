@@ -2208,6 +2208,21 @@ func (s *Store) ListQuarkAccounts(f QuarkAccountFilter) ([]model.QuarkAccount, i
 	return out, total, rows.Err()
 }
 
+// releaseUnreleasedQuarkDedupKeys 终审或导出复核驳回时释放未导出的查重键；
+// 由历史库来源行承接的账号保留其历史占键，避免历史查重能力被误释放。
+func releaseUnreleasedQuarkDedupKeys(tx interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}, srcID int64) {
+	_, _ = tx.Exec(`
+		DELETE FROM quark_dedup_keys
+		WHERE source_row_id = ? AND export_id = 0
+		  AND NOT EXISTS (
+			SELECT 1 FROM quark_source_rows sr
+			JOIN quark_imports i ON i.id = sr.batch_id
+			WHERE sr.id = ? AND i.kind = 'HISTORY'
+		  )`, srcID, srcID)
+}
+
 // ReviewSingleQuarkAccount 单条终审（若驳回则释放该账号未导出的 dedup_keys 查重键）
 func (s *Store) ReviewSingleQuarkAccount(accountID, actorID int64, reviewer, decision, note string) error {
 	note = strings.TrimSpace(note)
@@ -2244,7 +2259,7 @@ func (s *Store) ReviewSingleQuarkAccount(accountID, actorID int64, reviewer, dec
 		return err
 	}
 	if decision == "REJECTED" {
-		_, _ = tx.Exec(`DELETE FROM quark_dedup_keys WHERE source_row_id = ? AND export_id = 0`, srcID)
+		releaseUnreleasedQuarkDedupKeys(tx, srcID)
 	}
 	return tx.Commit()
 }
@@ -2370,7 +2385,7 @@ func (s *Store) BatchReviewQuarkAccounts(ids []int64, expectedCount int, actorID
 			return 0, err
 		}
 		if decision == "REJECTED" {
-			_, _ = tx.Exec(`DELETE FROM quark_dedup_keys WHERE source_row_id = ? AND export_id = 0`, srcID)
+			releaseUnreleasedQuarkDedupKeys(tx, srcID)
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -2554,7 +2569,7 @@ func (s *Store) CreateDeliveryExport(actorID int64, actorName, requestKey, note 
 		if conflict > 0 || (seenBatch[idK] > 0 && seenBatch[idK] != c.src) || (seenBatch[urlK] > 0 && seenBatch[urlK] != c.src) {
 			rejected++
 			_, _ = tx.Exec(`UPDATE quark_accounts SET status = 'REJECTED', reason = '导出复核命中历史/其他机构查重键' WHERE id = ?`, c.id)
-			_, _ = tx.Exec(`DELETE FROM quark_dedup_keys WHERE source_row_id = ? AND export_id = 0`, c.src)
+			releaseUnreleasedQuarkDedupKeys(tx, c.src)
 			continue
 		}
 		seenBatch[idK] = c.src

@@ -614,3 +614,155 @@ func TestQuarkPublicPoolImportApplyApproveRejectOffshelfAndExport(t *testing.T) 
 		t.Fatalf("供应商导入应被 403 拒绝，实际=%d", noPermImp.Code)
 	}
 }
+
+func TestQuarkPublicPoolApproveOverHistoryDedupKey(t *testing.T) {
+	srv, st, secret := setupTestServer(t)
+	h := srv.Handler()
+	admin, err := st.GetUserByID(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokAdmin := makeAuthToken(t, secret, admin)
+
+	orgFanXin, err := st.SaveQuarkOrg(model.QuarkOrg{Name: "泛芯", Kind: "SUPPLIER", Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	supFanXin, err := st.CreateUser(model.User{
+		Username: "public_pool_fan_xin", Nickname: "泛芯运营", Role: "biz_uploader",
+		DeptCode: "supplier", BizLine: "quark_supplier", ProjectScopes: "quark_account",
+		AllowedProjects: []string{"quark_account"}, OrgID: orgFanXin, OrgName: "泛芯", Status: 1,
+	}, "Pass1234!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokFanXin := makeAuthToken(t, secret, supFanXin)
+
+	const (
+		histURL = "https://www.douyin.com/user/MS4wLjABAAAA_PP_YQ_YANZU"
+		histID  = "yqdzdyz"
+	)
+	histBatch, err := st.ImportAccountsWorkbook(
+		1, 0, admin.ID, admin.Nickname, "HISTORY", "history-before-pool.xlsx", "hist-before-pool-hash",
+		[][]string{
+			{"平台", "账号昵称", "主页链接", "id"},
+			{"抖音", "奥迪彦祖(奥迪工厂)", histURL, histID},
+		},
+		nil,
+	)
+	if err != nil || histBatch.Accepted != 1 {
+		t.Fatalf("导入历史库失败: batch=%+v err=%v", histBatch, err)
+	}
+
+	db, err := sql.Open("sqlite3", filepath.Join(filepath.Dir(st.DataDir()), "srv.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var histSrcID int64
+	if err := db.QueryRow(`SELECT id FROM quark_source_rows WHERE batch_id = ?`, histBatch.ID).Scan(&histSrcID); err != nil {
+		t.Fatalf("读取历史来源行失败: %v", err)
+	}
+	var histAccountCnt int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM quark_accounts WHERE platform = '抖音' AND LOWER(account_id) = ?`, histID).Scan(&histAccountCnt); err != nil {
+		t.Fatal(err)
+	}
+	if histAccountCnt != 0 {
+		t.Fatalf("历史库导入不应生成账号提报，实际=%d", histAccountCnt)
+	}
+
+	// 公共账号池导入同名账号：不因历史库占键而拒绝入池
+	header := []string{"序号", "平台", "是否失效数据", "账号昵称", "主页链接", "跨平台昵称重复", "平台Id", "账号等级", "粉丝总数", "作品总数", "审核状态", "重复状态", "提交时间", "上传状态", "机审不通过原因", "备注"}
+	xlsx := buildTestXlsxBytes(t, "公共账号池", [][]string{
+		header,
+		{"1", "抖音", "否", "奥迪彦祖(奥迪工厂)", histURL, "否", histID, "A", "66800", "88", "通过", "否", "2026-12-24", "成功", "", "历史库已有同名账号"},
+	})
+	impRec := doMultipartUploadWithFields(t, h, "/api/quark/public-pool/import", tokAdmin, "file", "public-pool-history.xlsx", xlsx, nil)
+	impData := decodeOKData(t, impRec)
+	if int(impData["created"].(float64)) != 1 || int(impData["rejected"].(float64)) != 0 {
+		t.Fatalf("公共账号池导入应成功，实际=%s", impRec.Body.String())
+	}
+	var itemID int64
+	if err := db.QueryRow(`SELECT id FROM quark_public_pool WHERE platform = '抖音' AND url_key = ?`, histURL).Scan(&itemID); err != nil {
+		t.Fatal(err)
+	}
+
+	// 供应商申请分发，管理员允许分发：命中历史查重键也必须成功写入账号提报
+	applyRec := doJSONRequest(t, h, http.MethodPost, fmt.Sprintf("/api/quark/public-pool/%d/requests", itemID), tokFanXin, map[string]any{"requestNote": "申请分发历史库账号"})
+	if applyRec.Code != http.StatusOK {
+		t.Fatalf("供应商申请分发失败: %d %s", applyRec.Code, applyRec.Body.String())
+	}
+	var reqID int64
+	if err := db.QueryRow(`SELECT id FROM quark_public_pool_requests WHERE item_id = ? AND status = 'PENDING'`, itemID).Scan(&reqID); err != nil {
+		t.Fatal(err)
+	}
+	apprRec := doJSONRequest(t, h, http.MethodPost, fmt.Sprintf("/api/quark/public-pool/requests/%d/approve", reqID), tokAdmin, nil)
+	if apprRec.Code != http.StatusOK {
+		t.Fatalf("允许分发失败（历史库查重键不应阻断）: %d %s", apprRec.Code, apprRec.Body.String())
+	}
+	apprData := decodeOKData(t, apprRec)
+	if !strings.Contains(apprData["syncAction"].(string), "新建账号提报") {
+		t.Fatalf("允许分发后应新建账号提报: %+v", apprData)
+	}
+
+	var acctID, acctOrg, acctSrcID int64
+	var acctStatus, acctReview string
+	if err := db.QueryRow(`SELECT id, org_id, source_row_id, status, review_state FROM quark_accounts WHERE platform = '抖音' AND url_key = ?`, histURL).
+		Scan(&acctID, &acctOrg, &acctSrcID, &acctStatus, &acctReview); err != nil {
+		t.Fatalf("审批通过后应自动生成账号提报: %v", err)
+	}
+	if acctOrg != orgFanXin || acctStatus != "READY" || acctReview != "PENDING" || acctSrcID != histSrcID {
+		t.Fatalf("新生成账号提报归属/状态/来源行异常: org=%d status=%s review=%s src=%d wantSrc=%d",
+			acctOrg, acctStatus, acctReview, acctSrcID, histSrcID)
+	}
+	for _, kp := range []struct{ kind, val string }{{"ID", histID}, {"URL", histURL}} {
+		var owner int64
+		if err := db.QueryRow(`SELECT source_row_id FROM quark_dedup_keys WHERE platform = '抖音' AND kind = ? AND key_val = ?`, kp.kind, kp.val).Scan(&owner); err != nil {
+			t.Fatalf("读取查重键 %s 失败: %v", kp.kind, err)
+		}
+		if owner != acctSrcID {
+			t.Fatalf("查重键 %s 应归属新账号来源行 %d，实际=%d", kp.kind, acctSrcID, owner)
+		}
+	}
+	histTotal, _, err := st.ListQuarkHistoryRecords("抖音", "奥迪彦祖", 1, 10)
+	if err != nil || len(histTotal) != 1 {
+		t.Fatalf("历史库记录不应因分发而丢失: len=%d err=%v", len(histTotal), err)
+	}
+
+	// 终审驳回：释放查重键时不能误删历史库占键，且可正常撤回待终审
+	if err := st.ReviewSingleQuarkAccount(acctID, admin.ID, admin.Nickname, "REJECTED", "终审驳回测试"); err != nil {
+		t.Fatalf("驳回账号失败: %v", err)
+	}
+	var retainedKeys int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM quark_dedup_keys WHERE platform = '抖音' AND ((kind = 'ID' AND key_val = ?) OR (kind = 'URL' AND key_val = ?)) AND source_row_id = ?`,
+		histID, histURL, histSrcID).Scan(&retainedKeys); err != nil {
+		t.Fatal(err)
+	}
+	if retainedKeys != 2 {
+		t.Fatalf("历史库占键不应因终审驳回被释放，期望 2 实际=%d", retainedKeys)
+	}
+	if err := st.RevertQuarkAccountReview(acctID, admin.ID, admin.Nickname); err != nil {
+		t.Fatalf("历史来源账号驳回后撤回待终审失败: %v", err)
+	}
+	if err := db.QueryRow(`SELECT status, review_state FROM quark_accounts WHERE id = ?`, acctID).Scan(&acctStatus, &acctReview); err != nil {
+		t.Fatal(err)
+	}
+	if acctStatus != "READY" || acctReview != "PENDING" {
+		t.Fatalf("撤回待终审后状态异常: status=%s review=%s", acctStatus, acctReview)
+	}
+
+	// 终审通过并交付导出：不应被历史查重键误判为导出冲突
+	if err := st.ReviewSingleQuarkAccount(acctID, admin.ID, admin.Nickname, "APPROVED", "通过"); err != nil {
+		t.Fatalf("终审通过失败: %v", err)
+	}
+	exp, err := st.CreateDeliveryExport(admin.ID, admin.Nickname, "public-pool-history-export", "", true)
+	if err != nil || exp.Accepted != 1 || exp.Rejected != 0 {
+		t.Fatalf("导出交付异常: exp=%+v err=%v", exp, err)
+	}
+	if err := db.QueryRow(`SELECT status FROM quark_accounts WHERE id = ?`, acctID).Scan(&acctStatus); err != nil {
+		t.Fatal(err)
+	}
+	if acctStatus != "EXPORTED" {
+		t.Fatalf("导出后账号状态应为 EXPORTED，实际=%s", acctStatus)
+	}
+}

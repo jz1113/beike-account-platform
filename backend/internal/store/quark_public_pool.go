@@ -582,19 +582,33 @@ func parsePublicPoolFollowers(raw string) *int64 {
 	return v
 }
 
-func ensurePublicPoolDedupKeyAvailable(tx publicPoolTx, platform, kind, key string) error {
+type publicPoolDedupOwner struct {
+	sourceRowID  int64
+	sourceExists bool
+}
+
+func lookupPublicPoolDedupOwner(tx publicPoolTx, platform, kind, key string) (publicPoolDedupOwner, bool, error) {
 	if key == "" {
-		return nil
+		return publicPoolDedupOwner{}, false, nil
 	}
-	var srcID int64
-	err := tx.QueryRow(`SELECT source_row_id FROM quark_dedup_keys WHERE platform = ? AND kind = ? AND key_val = ?`, platform, kind, key).Scan(&srcID)
-	if err == nil {
-		return errors.New("该账号命中全局查重库（历史库或已有提报已占用），无法写入账号提报")
-	}
+	var owner publicPoolDedupOwner
+	var exists int
+	err := tx.QueryRow(`
+		SELECT d.source_row_id,
+		       CASE WHEN sr.id IS NULL THEN 0 ELSE 1 END
+		FROM quark_dedup_keys d
+		LEFT JOIN quark_source_rows sr ON sr.id = d.source_row_id
+		WHERE d.platform = ? AND d.kind = ? AND d.key_val = ?`,
+		platform, kind, key,
+	).Scan(&owner.sourceRowID, &exists)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return publicPoolDedupOwner{}, false, nil
 	}
-	return err
+	if err != nil {
+		return publicPoolDedupOwner{}, false, err
+	}
+	owner.sourceExists = exists == 1
+	return owner, true, nil
 }
 
 func syncPublicPoolToSubmissionTx(tx publicPoolTx, item model.QuarkPublicPoolItem, req model.QuarkPublicPoolRequest, now int64) (string, string, error) {
@@ -622,17 +636,56 @@ func syncPublicPoolToSubmissionTx(tx publicPoolTx, item model.QuarkPublicPoolIte
 	var acctID, curOrgID, curGroupID int64
 	var curOrgName string
 	orderClause := ` ORDER BY CASE WHEN a.status <> 'REJECTED' THEN 0 ELSE 1 END, a.id DESC LIMIT 1`
+	accountFound := false
 	err = tx.QueryRow(`
 		SELECT a.id, a.org_id, a.group_id, COALESCE(o.name, '')
 		FROM quark_accounts a LEFT JOIN quark_orgs o ON o.id = a.org_id
 		WHERE a.platform = ? AND a.url_key = ?`+orderClause, platform, urlKey).Scan(&acctID, &curOrgID, &curGroupID, &curOrgName)
-	if errors.Is(err, sql.ErrNoRows) {
+	if err == nil {
+		accountFound = true
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return "", "", err
+	}
+	if !accountFound {
 		err = tx.QueryRow(`
 			SELECT a.id, a.org_id, a.group_id, COALESCE(o.name, '')
 			FROM quark_accounts a LEFT JOIN quark_orgs o ON o.id = a.org_id
 			WHERE a.platform = ? AND LOWER(a.account_id) = LOWER(?) AND a.account_id <> ''`+orderClause, platform, accountID).Scan(&acctID, &curOrgID, &curGroupID, &curOrgName)
+		if err == nil {
+			accountFound = true
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return "", "", err
+		}
 	}
-	if err == nil {
+	idKey := strings.ToLower(accountID)
+	idOwner, idKeyExists, err := lookupPublicPoolDedupOwner(tx, platform, "ID", idKey)
+	if err != nil {
+		return "", "", err
+	}
+	urlOwner, urlKeyExists, err := lookupPublicPoolDedupOwner(tx, platform, "URL", urlKey)
+	if err != nil {
+		return "", "", err
+	}
+	if !accountFound {
+		// 兼容查重键归属与提报账号字段存在归一化差异的历史数据：通过查重键反查已有提报账号，避免重复写入。
+		for _, owner := range []publicPoolDedupOwner{idOwner, urlOwner} {
+			if !owner.sourceExists {
+				continue
+			}
+			err = tx.QueryRow(`
+				SELECT a.id, a.org_id, a.group_id, COALESCE(o.name, '')
+				FROM quark_accounts a LEFT JOIN quark_orgs o ON o.id = a.org_id
+				WHERE a.source_row_id = ?`+orderClause, owner.sourceRowID).Scan(&acctID, &curOrgID, &curGroupID, &curOrgName)
+			if err == nil {
+				accountFound = true
+				break
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return "", "", err
+			}
+		}
+	}
+	if accountFound {
 		if curOrgName == "" {
 			curOrgName = fmt.Sprintf("机构#%d", curOrgID)
 		}
@@ -650,48 +703,71 @@ func syncPublicPoolToSubmissionTx(tx publicPoolTx, item model.QuarkPublicPoolIte
 		}
 		return "existing_reassigned", curOrgName, nil
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return "", "", err
+	var srcID int64
+	reuseSourceRow := (idKeyExists && idOwner.sourceExists) || (urlKeyExists && urlOwner.sourceExists)
+	if reuseSourceRow {
+		// 历史库/历史提报已经占用查重键但尚无账号提报：复用原来源行承接账号提报，
+		// 避免重复插入查重键冲突，同时保留历史库记录本身。
+		if idKeyExists && idOwner.sourceExists {
+			srcID = idOwner.sourceRowID
+		} else {
+			srcID = urlOwner.sourceRowID
+		}
+	} else {
+		fileHash := fmt.Sprintf("public-pool-%d-%d", req.ID, item.ID)
+		importID, err := tx.InsertReturningID(`
+			INSERT INTO quark_imports
+			(org_id, group_id, actor_id, actor_name, kind, filename, file_hash, state,
+			 min_followers_douyin, min_followers_xiaohongshu, min_followers_bilibili, min_works,
+			 total, accepted, rejected, duplicates, keys_added, created_at)
+			VALUES (?, 0, ?, ?, 'SUPPLIER', '公共账号池分发', ?, 'COMPLETED', 0, 0, 0, 0, 1, 1, 0, 0, 2, ?)`,
+			req.ApplicantOrgID, req.ApplicantUserID, req.ApplicantUser, fileHash, now)
+		if err != nil {
+			return "", "", err
+		}
+		rawBytes, _ := json.Marshal(map[string]any{
+			"source":     "PUBLIC_POOL",
+			"poolItemId": item.ID,
+			"platform":   platform,
+			"nickname":   nick,
+			"accountId":  accountID,
+			"homepage":   urlKey,
+		})
+		srcID, err = tx.InsertReturningID(`
+			INSERT INTO quark_source_rows
+			(batch_id, org_id, row_no, raw_json, platform, nickname, account_id, homepage, url_key,
+			 followers, works, category, reporter, outcome, reason)
+			VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 'ACCEPTED', '')`,
+			importID, req.ApplicantOrgID, string(rawBytes), platform, nick, accountID, urlKey, urlKey,
+			followers, works, req.ApplicantUser)
+		if err != nil {
+			return "", "", err
+		}
 	}
-	if err := ensurePublicPoolDedupKeyAvailable(tx, platform, "ID", strings.ToLower(accountID)); err != nil {
-		return "", "", err
-	}
-	if err := ensurePublicPoolDedupKeyAvailable(tx, platform, "URL", urlKey); err != nil {
-		return "", "", err
-	}
-	fileHash := fmt.Sprintf("public-pool-%d-%d", req.ID, item.ID)
-	importID, err := tx.InsertReturningID(`
-		INSERT INTO quark_imports
-		(org_id, group_id, actor_id, actor_name, kind, filename, file_hash, state,
-		 min_followers_douyin, min_followers_xiaohongshu, min_followers_bilibili, min_works,
-		 total, accepted, rejected, duplicates, keys_added, created_at)
-		VALUES (?, 0, ?, ?, 'SUPPLIER', '公共账号池分发', ?, 'COMPLETED', 0, 0, 0, 0, 1, 1, 0, 0, 2, ?)`,
-		req.ApplicantOrgID, req.ApplicantUserID, req.ApplicantUser, fileHash, now)
-	if err != nil {
-		return "", "", err
-	}
-	rawBytes, _ := json.Marshal(map[string]any{
-		"source":     "PUBLIC_POOL",
-		"poolItemId": item.ID,
-		"platform":   platform,
-		"nickname":   nick,
-		"accountId":  accountID,
-		"homepage":   urlKey,
-	})
-	srcID, err := tx.InsertReturningID(`
-		INSERT INTO quark_source_rows
-		(batch_id, org_id, row_no, raw_json, platform, nickname, account_id, homepage, url_key,
-		 followers, works, category, reporter, outcome, reason)
-		VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 'ACCEPTED', '')`,
-		importID, req.ApplicantOrgID, string(rawBytes), platform, nick, accountID, urlKey, urlKey,
-		followers, works, req.ApplicantUser)
-	if err != nil {
-		return "", "", err
-	}
-	for _, kp := range []struct{ kind, val string }{
-		{"ID", strings.ToLower(accountID)},
-		{"URL", urlKey},
+	for _, kp := range []struct {
+		kind   string
+		val    string
+		owner  publicPoolDedupOwner
+		exists bool
+	}{
+		{"ID", idKey, idOwner, idKeyExists},
+		{"URL", urlKey, urlOwner, urlKeyExists},
 	} {
+		if kp.exists {
+			if kp.owner.sourceRowID != srcID {
+				res, uErr := tx.Exec(`
+					UPDATE quark_dedup_keys SET source_row_id = ?
+					WHERE platform = ? AND kind = ? AND key_val = ? AND source_row_id = ?`,
+					srcID, platform, kp.kind, kp.val, kp.owner.sourceRowID)
+				if uErr != nil {
+					return "", "", uErr
+				}
+				if aff, _ := res.RowsAffected(); aff == 0 {
+					return "", "", errors.New("该账号命中全局查重库（并发或历史提报已占用），无法写入账号提报")
+				}
+			}
+			continue
+		}
 		res, kErr := tx.Exec(`
 			INSERT INTO quark_dedup_keys (platform, kind, key_val, source_row_id, export_id, confirmed)
 			VALUES (?, ?, ?, ?, 0, 0)
